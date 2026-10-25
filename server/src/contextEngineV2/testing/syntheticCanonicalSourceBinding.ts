@@ -5,6 +5,11 @@ import {
 import type { PrepareContextEngineShadowInput } from "../shadow/shadowInputPreparation.js";
 import type { ContextEngineShadowCanonicalInput } from "../shadow/shadowTypes.js";
 import type { EntityId, SnapshotId } from "../contracts/ids.js";
+import type { SourceSpan } from "../contracts/repository.js";
+import type { ReadFileRequest, ReadRangeRequest, RepositoryReaderPort, RepositoryReadFailure, RepositoryReadResult } from "../ports/repositoryReaderPort.js";
+import type { RepositorySearchPort, SearchResult } from "../ports/repositorySearchPort.js";
+import { pathMatchesNegativeConstraints } from "../domain/negativeConstraintMatcher.js";
+import { assertSourceSpanEvaluationConsistency } from "../domain/evaluationInvariants.js";
 import { boundaryRecord, boundaryDigest, boundaryHash, boundaryPath, PrimaryBoundaryError } from "../validation/realWorld/primaryBoundaryData.js";
 import { describeSyntheticSourceReadBasis } from "../validation/realWorld/primaryReadOnlyBoundary.js";
 import type { createPrimaryReadOnlyBoundary, SyntheticSourceReadPermit } from "../validation/realWorld/primaryReadOnlyBoundary.js";
@@ -29,9 +34,28 @@ export interface SyntheticCanonicalSourceWitness {
   }>[];
 }
 export class SyntheticCanonicalBindingError extends Error {
-  constructor(readonly code: "canonical_not_issued" | "canonical_mismatch" | "canonical_changed" | "mapping_mismatch" | "provenance_unavailable" | "binding_closed") {
+  constructor(readonly code: "canonical_not_issued" | "canonical_mismatch" | "canonical_changed" | "mapping_mismatch" | "provenance_unavailable" | "binding_closed" | "binding_cancelled") {
     super(code); this.name = "SyntheticCanonicalBindingError";
   }
+}
+
+/** In-process transport only; never serialize this object as a receipt. */
+export interface SyntheticCanonicalRepositoryView {
+  readonly reader: RepositoryReaderPort;
+  readonly search: RepositorySearchPort;
+  readonly searchCoverage: ReturnType<typeof createPrimarySyntheticRepositoryPorts>["searchCoverage"];
+  readonly executionAuthority: "none";
+  cancel(): void;
+}
+
+// S1 results must be closed, ordinary data before any identity is translated.
+function transportRecord(raw: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new SyntheticCanonicalBindingError("mapping_mismatch");
+  const keys = Object.getOwnPropertyNames(raw);
+  if (required.some((key) => !keys.includes(key)) || keys.some((key) => !required.includes(key) && !optional.includes(key))) {
+    throw new SyntheticCanonicalBindingError("mapping_mismatch");
+  }
+  return boundaryRecord(raw, keys);
 }
 
 // Capture only bounded plain DATA, never invoke toJSON/getters or copy callbacks.
@@ -98,7 +122,7 @@ export function createSyntheticCanonicalSourceBinding(raw: unknown) {
         file.digest !== digest || boundaryHash(file.content) !== digest) throw new PrimaryBoundaryError("source_mismatch");
     return file;
   }
-  function mapping(canonical: ContextEngineShadowCanonicalInput, snapshot: SyntheticReadSnapshot) {
+  function mapping(canonical: ContextEngineShadowCanonicalInput, snapshot: SyntheticReadSnapshot, verifyBytes = true) {
     const current = sourceBasis(), inventory = canonical.inventory, metadata = canonical.snapshot;
     if (inventory.truncated || inventory.totalFiles !== current.files.length || inventory.scannedFiles !== current.files.length ||
         inventory.files.length !== current.files.length || metadata.files.length !== current.files.length ||
@@ -114,7 +138,9 @@ export function createSyntheticCanonicalSourceBinding(raw: unknown) {
       throw new SyntheticCanonicalBindingError("mapping_mismatch");
     }
     return Object.freeze(current.files.map((file) => {
-      sourceFile(file.path, file.bytes, file.digest); // Actual authenticated UTF-8 bytes, not metadata inference.
+      // Preparation/full verification rehash bytes. Transport admission checks the
+      // sealed association first; prohibited/cancelled reads must not re-read bytes.
+      if (verifyBytes) sourceFile(file.path, file.bytes, file.digest);
       const row = inventoryByPath.get(file.path), canonicalFile = metadataByPath.get(file.path), source = sourceByPath.get(file.path);
       if (!row || !canonicalFile || !source || row.sizeBytes !== file.bytes || canonicalFile.sizeBytes !== file.bytes || source.sizeBytes !== file.bytes ||
           row.name !== file.path.split("/").at(-1) || canonicalFile.path !== file.path || canonicalFile.snapshotId !== metadata.id ||
@@ -123,6 +149,19 @@ export function createSyntheticCanonicalSourceBinding(raw: unknown) {
       return Object.freeze({ path: file.path, bytes: file.bytes, byteDigest: file.digest, metadataFingerprint: canonicalFile.contentFingerprint,
         sourceFileId: source.id, canonicalFileId: canonicalFile.id });
     }));
+  }
+  function verifyWitness(canonical: unknown, witness: unknown, verifyBytes: boolean) {
+    sourceBasis();
+    const record = witnesses.get(witness as object);
+    if (!record) throw new PrimaryBoundaryError("capability_rejected");
+    const state = canonicalState(canonical as ContextEngineShadowCanonicalInput);
+    if (canonical !== record.canonical) throw new SyntheticCanonicalBindingError("provenance_unavailable");
+    if (state !== record.state) throw new SyntheticCanonicalBindingError("canonical_changed");
+    const issued = witness as SyntheticCanonicalSourceWitness;
+    if (JSON.stringify(mapping(record.canonical, record.sourceSnapshot, verifyBytes)) !== JSON.stringify(issued.files)) {
+      throw new SyntheticCanonicalBindingError("mapping_mismatch");
+    }
+    return record;
   }
   return Object.freeze({
     prepare(rawRequest: unknown): Readonly<{ canonical: ContextEngineShadowCanonicalInput; witness: SyntheticCanonicalSourceWitness }> {
@@ -159,12 +198,132 @@ export function createSyntheticCanonicalSourceBinding(raw: unknown) {
       if (supplied.boundary !== boundary || supplied.permit !== permit || boundaryDigest(supplied.sourceDigest) !== basis.sourceDigest) {
         throw new PrimaryBoundaryError("source_mismatch");
       }
-      const state = canonicalState(supplied.canonical as ContextEngineShadowCanonicalInput);
-      if (supplied.canonical !== record.canonical) throw new SyntheticCanonicalBindingError("provenance_unavailable");
-      if (state !== record.state) throw new SyntheticCanonicalBindingError("canonical_changed");
-      const witness = supplied.witness as SyntheticCanonicalSourceWitness;
-      if (JSON.stringify(mapping(record.canonical, record.sourceSnapshot)) !== JSON.stringify(witness.files)) throw new SyntheticCanonicalBindingError("mapping_mismatch");
-      return witness;
+      verifyWitness(supplied.canonical, supplied.witness, true);
+      return supplied.witness as SyntheticCanonicalSourceWitness;
+    },
+    createRepositoryView(rawView: unknown): Readonly<SyntheticCanonicalRepositoryView> {
+      sourceBasis();
+      const supplied = boundaryRecord(rawView, ["canonical", "witness"]);
+      const record = verifyWitness(supplied.canonical, supplied.witness, false);
+      const canonical = record.canonical, witness = supplied.witness as SyntheticCanonicalSourceWitness;
+      const ports = createPrimarySyntheticRepositoryPorts({ boundary, permit, sourceDigest: basis.sourceDigest,
+        negativeConstraints: canonical.negativeConstraints });
+      if (JSON.stringify(ports.snapshot) !== JSON.stringify(record.sourceSnapshot)) throw new SyntheticCanonicalBindingError("mapping_mismatch");
+      let cancelled = false;
+      function active() {
+        // This check MUST precede sourceBasis, witness verification and S1 calls.
+        if (closed) throw new SyntheticCanonicalBindingError("binding_closed");
+        if (cancelled) throw new SyntheticCanonicalBindingError("binding_cancelled");
+      }
+      function current() { active(); verifyWitness(canonical, witness, false); }
+      function mismatch(): never { throw new SyntheticCanonicalBindingError("mapping_mismatch"); }
+      function failure(request: ReadFileRequest, reason: RepositoryReadFailure["reason"]): RepositoryReadFailure {
+        return Object.freeze({ status: "failure", snapshotId: request.snapshotId, fileId: request.fileId, path: request.path,
+          reason, message: `Repository read failed: ${reason}.` });
+      }
+      async function read(rawRequest: unknown, range: boolean): Promise<RepositoryReadResult> {
+        current();
+        const value = boundaryRecord(rawRequest, range
+          ? ["snapshotId", "fileId", "path", "expectedFingerprint", "maxBytes", "startLine", "endLine"]
+          : ["snapshotId", "fileId", "path", "expectedFingerprint", "maxBytes"]);
+        if ([value.snapshotId, value.fileId, value.path, value.expectedFingerprint].some((field) => typeof field !== "string") ||
+            typeof value.maxBytes !== "number" || (range && (typeof value.startLine !== "number" || typeof value.endLine !== "number"))) {
+          throw new PrimaryBoundaryError("invalid_input");
+        }
+        boundaryPath(value.path);
+        const request = value as unknown as ReadFileRequest | ReadRangeRequest;
+        const row = witness.files.find((file) => file.canonicalFileId === request.fileId);
+        if (!row) return failure(request, "not_found");
+        if (request.snapshotId !== canonical.snapshot.id || request.path !== row.path || request.expectedFingerprint !== row.metadataFingerprint) {
+          return failure(request, "fingerprint_mismatch");
+        }
+        const descriptor = canonical.snapshot.files.find((file) => file.id === row.canonicalFileId)!;
+        if (!descriptor.readable || descriptor.generated || descriptor.secretRisk !== "none" ||
+            pathMatchesNegativeConstraints(row.path, canonical.negativeConstraints)) return failure(request, "restricted");
+        const sourceRequest: ReadFileRequest = { snapshotId: witness.sourceSnapshotId, fileId: row.sourceFileId,
+          path: row.path, expectedFingerprint: row.byteDigest, maxBytes: request.maxBytes };
+        const rawResult = range
+          ? await ports.reader.readRange({ ...sourceRequest, startLine: (request as ReadRangeRequest).startLine, endLine: (request as ReadRangeRequest).endLine })
+          : await ports.reader.readFile(sourceRequest);
+        current(); // Cancellation/closure/canonical mutation during await vetoes publication.
+        const result = transportRecord(rawResult, ["status", "snapshotId", "fileId", "path"],
+          ["reason", "message", "retryable", "content", "contentFingerprint", "bytesRead", "startLine", "endLine"]);
+        if (result.snapshotId !== sourceRequest.snapshotId || result.fileId !== sourceRequest.fileId || result.path !== row.path) mismatch();
+        if (result.status === "failure") {
+          transportRecord(rawResult, ["status", "snapshotId", "fileId", "path", "reason", "message"], ["retryable"]);
+          const reasons: readonly RepositoryReadFailure["reason"][] = ["not_found", "unreadable", "binary", "restricted", "fingerprint_mismatch", "range_invalid", "byte_limit"];
+          if (typeof result.reason !== "string" || !reasons.includes(result.reason as RepositoryReadFailure["reason"])) mismatch();
+          if (result.message !== `Repository read failed: ${result.reason}.` ||
+              (result.retryable !== undefined && typeof result.retryable !== "boolean")) mismatch();
+          return Object.freeze({ ...failure(request, result.reason as RepositoryReadFailure["reason"]),
+            ...(result.retryable === undefined ? {} : { retryable: result.retryable as boolean }) });
+        }
+        transportRecord(rawResult, ["status", "snapshotId", "fileId", "path", "content", "contentFingerprint", "bytesRead", "startLine", "endLine"]);
+        if (result.status !== "success" || result.contentFingerprint !== row.byteDigest) mismatch();
+        // Byte provenance is re-established only AFTER the access/lifecycle gates.
+        // S1 independently hashes the full file even when returning a range.
+        const original = sourceFile(row.path, row.bytes, row.byteDigest);
+        // Match S1's UTF-8 decoding (including BOM handling) without confusing
+        // decoded text length with the original authenticated byte count.
+        const decoded = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(original.content, "utf8"));
+        const lines = decoded.split(/\r\n|\n|\r/u);
+        const startLine = range ? (request as ReadRangeRequest).startLine : 1;
+        const endLine = range ? (request as ReadRangeRequest).endLine : lines.length;
+        const content = range ? lines.slice(startLine - 1, endLine).join("\n") : decoded;
+        const bytesRead = range ? Buffer.byteLength(content, "utf8") : original.bytes;
+        // The 16-MiB ceiling is S1's existing per-request limit, not a CE2 budget.
+        if (!Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine) || startLine < 1 || endLine < startLine || endLine > lines.length ||
+            !Number.isSafeInteger(request.maxBytes) || request.maxBytes < row.bytes || request.maxBytes > 16 * 1024 * 1024 ||
+            result.content !== content || result.startLine !== startLine || result.endLine !== endLine ||
+            result.bytesRead !== bytesRead || bytesRead > request.maxBytes) mismatch();
+        return Object.freeze({ status: "success", snapshotId: canonical.snapshot.id, fileId: descriptor.id, path: descriptor.normalizedPath,
+          content, contentFingerprint: descriptor.contentFingerprint, bytesRead: result.bytesRead as number, startLine, endLine });
+      }
+      async function search(rawQuery: unknown, operation: keyof RepositorySearchPort): Promise<SearchResult[]> {
+        current();
+        const query = boundaryRecord(rawQuery, ["snapshotId", "query", "limit"]);
+        if (typeof query.snapshotId !== "string" || typeof query.query !== "string" || typeof query.limit !== "number") throw new PrimaryBoundaryError("invalid_input");
+        if (query.snapshotId !== canonical.snapshot.id) throw new PrimaryBoundaryError("source_mismatch");
+        const results = await ports.search[operation]({ snapshotId: witness.sourceSnapshotId, query: query.query, limit: query.limit });
+        current();
+        if (!Array.isArray(results) || Object.getPrototypeOf(results) !== Array.prototype ||
+            Reflect.ownKeys(results).length !== results.length + 1 || results.length > witness.files.length ||
+            results.length > (Number.isSafeInteger(query.limit) && query.limit > 0 ? query.limit : 0)) mismatch();
+        const translated: SearchResult[] = [];
+        for (let index = 0; index < results.length; index += 1) {
+          const field = Object.getOwnPropertyDescriptor(results, String(index));
+          if (!field || !("value" in field) || !field.enumerable) mismatch();
+          const result = transportRecord(field.value, ["kind", "snapshotId", "path"], ["entityId", "source"]);
+          const row = witness.files.find((file) => file.path === result.path);
+          if (result.kind !== "lead" || result.snapshotId !== witness.sourceSnapshotId || !row ||
+              (result.entityId !== undefined && result.entityId !== row.sourceFileId) ||
+              pathMatchesNegativeConstraints(row.path, canonical.negativeConstraints)) mismatch();
+          let source: SourceSpan | undefined;
+          if (result.source !== undefined) {
+            const span = transportRecord(result.source, ["kind", "snapshotId", "fileId", "path", "startLine", "startColumn", "endLine", "endColumn", "contentFingerprint"], ["excerptHash"]);
+            try { assertSourceSpanEvaluationConsistency({ span: span as unknown as SourceSpan, snapshotId: witness.sourceSnapshotId }); }
+            catch { mismatch(); }
+            if (span.fileId !== row.sourceFileId || span.path !== row.path || span.contentFingerprint !== row.byteDigest) mismatch();
+            source = { ...(span as unknown as SourceSpan), snapshotId: canonical.snapshot.id,
+              fileId: row.canonicalFileId, contentFingerprint: row.metadataFingerprint };
+          }
+          // Keep original ordering, optionality, spans and coordinates; never add leads.
+          translated.push({ kind: "lead", snapshotId: canonical.snapshot.id, path: row.path,
+            ...(result.entityId === undefined ? {} : { entityId: row.canonicalFileId }), ...(source === undefined ? {} : { source }) });
+        }
+        return translated;
+      }
+      const reader: RepositoryReaderPort = Object.freeze({
+        readFile(request: ReadFileRequest) { return read(request, false); },
+        readRange(request: ReadRangeRequest) { return read(request, true); },
+      });
+      const searchPort = Object.freeze<RepositorySearchPort>({
+        searchPaths(query) { return search(query, "searchPaths"); },
+        searchText(query) { return search(query, "searchText"); },
+        searchSymbols(query) { return search(query, "searchSymbols"); },
+      });
+      return Object.freeze<SyntheticCanonicalRepositoryView>({ reader, search: searchPort, searchCoverage: ports.searchCoverage, executionAuthority: "none",
+        cancel() { cancelled = true; ports.cancel(); } });
     },
     close() { closed = true; }, // Revokes association only, never B1 read authority.
   });

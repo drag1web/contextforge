@@ -14,6 +14,10 @@ import type {
   RepositorySearchPort,
 } from "../../ports/index.js";
 import type { ProjectInventory } from "../../../scanner/projectInventoryScanner.js";
+import {
+  assertQualifiedInMemoryRepositorySource, qualifiedSourceBytes, qualifiedSourceFileSize, QualifiedInMemorySourceError,
+  type QualifiedInMemoryRepositorySource,
+} from "../../../scanner/qualifiedInMemoryRepositorySource.js";
 
 export interface LiveShadowRepositoryAdapterInput {
   projectRoot: string;
@@ -22,6 +26,7 @@ export interface LiveShadowRepositoryAdapterInput {
   negativeConstraints: readonly NegativeConstraint[];
   cancellation: InvestigationCancellationPort;
   abortSignal?: AbortSignal;
+  qualifiedSource?: QualifiedInMemoryRepositorySource;
 }
 
 function inventoryContentPreview(content: string): string {
@@ -63,6 +68,8 @@ const MAX_PHYSICAL_READ_BYTES = 16 * 1024 * 1024;
 export function createLiveShadowRepositoryAdapter(
   input: LiveShadowRepositoryAdapterInput,
 ): { reader: RepositoryReaderPort; search: RepositorySearchPort } {
+  const qualifiedSource = input.qualifiedSource;
+  if (qualifiedSource !== undefined) assertQualifiedInMemoryRepositorySource(qualifiedSource, input.projectRoot);
   const search = createLiveRepositorySearch(input);
   const descriptorsById = new Map(input.snapshot.files.map((file) => [file.id, file]));
   const inventoryByPath = new Map(
@@ -71,6 +78,7 @@ export function createLiveShadowRepositoryAdapter(
 
   async function read(request: ReadFileRequest | ReadRangeRequest): Promise<RepositoryReadResult> {
     if (input.cancellation.isCancellationRequested()) return failure(request, "restricted");
+    if (qualifiedSource !== undefined) assertQualifiedInMemoryRepositorySource(qualifiedSource, input.projectRoot);
     const normalized = normalizePath(request.path);
     const descriptor = descriptorsById.get(request.fileId);
     if (
@@ -101,17 +109,25 @@ export function createLiveShadowRepositoryAdapter(
     }
     let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
     try {
-      handle = await fs.open(absolute, "r");
-      if (input.cancellation.isCancellationRequested() || input.abortSignal?.aborted) return failure(request, "restricted");
-      const stat = await handle.stat();
-      if (input.cancellation.isCancellationRequested() || input.abortSignal?.aborted) return failure(request, "restricted");
-      if (!stat.isFile() || stat.size !== descriptor.sizeBytes) return failure(request, "fingerprint_mismatch");
-      const physicalLimit = descriptor.sizeBytes;
-      const bytes = Buffer.alloc(physicalLimit);
-      if (input.cancellation.isCancellationRequested() || input.abortSignal?.aborted) return failure(request, "restricted");
-      const readResult = physicalLimit === 0
-        ? { bytesRead: 0 }
-        : await handle.read(bytes, 0, physicalLimit, 0);
+      let bytes: Buffer, readResult: { bytesRead: number };
+      if (qualifiedSource !== undefined) {
+        if (qualifiedSourceFileSize(qualifiedSource, normalized) !== descriptor.sizeBytes) return failure(request, "fingerprint_mismatch");
+        bytes = qualifiedSourceBytes(qualifiedSource, normalized, request.maxBytes);
+        if (bytes.length !== descriptor.sizeBytes) return failure(request, "fingerprint_mismatch");
+        readResult = { bytesRead: bytes.length };
+      } else {
+        handle = await fs.open(absolute, "r");
+        if (input.cancellation.isCancellationRequested() || input.abortSignal?.aborted) return failure(request, "restricted");
+        const stat = await handle.stat();
+        if (input.cancellation.isCancellationRequested() || input.abortSignal?.aborted) return failure(request, "restricted");
+        if (!stat.isFile() || stat.size !== descriptor.sizeBytes) return failure(request, "fingerprint_mismatch");
+        const physicalLimit = descriptor.sizeBytes;
+        bytes = Buffer.alloc(physicalLimit);
+        if (input.cancellation.isCancellationRequested() || input.abortSignal?.aborted) return failure(request, "restricted");
+        readResult = physicalLimit === 0
+          ? { bytesRead: 0 }
+          : await handle.read(bytes, 0, physicalLimit, 0);
+      }
       if (input.cancellation.isCancellationRequested() || input.abortSignal?.aborted) return failure(request, "restricted");
       if (readResult.bytesRead !== descriptor.sizeBytes) return failure(request, "fingerprint_mismatch");
       const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -148,7 +164,8 @@ export function createLiveShadowRepositoryAdapter(
         path: normalized, content, contentFingerprint: descriptor.contentFingerprint,
         bytesRead: readResult.bytesRead, startLine: 1, endLine: lineCount(content),
       };
-    } catch {
+    } catch (error) {
+      if (error instanceof QualifiedInMemorySourceError) throw error;
       return failure(request, "unreadable");
     } finally {
       await handle?.close().catch(() => undefined);

@@ -130,12 +130,20 @@ export interface SyntheticSourceReadBasis {
 }
 // Authenticate the issuer itself before a port can call its methods. This is
 // source-read authority only; no execution state or caller callback is stored.
-const sourceReadIssuers = new WeakMap<object, (permit: unknown) => SyntheticSourceReadBasis>();
+const sourceReadIssuers = new WeakMap<object, (permit: unknown, expected?: Admission) => SyntheticSourceReadBasis>();
 
 export function describeSyntheticSourceReadBasis(boundary: unknown, permit: unknown): SyntheticSourceReadBasis {
   const describe = sourceReadIssuers.get(boundary as object);
   if (!describe) throw new PrimaryBoundaryError("capability_rejected");
   return describe(permit);
+}
+
+/** Validate the original request/permit association; mint NO execution authority. */
+export function assertSyntheticSourceReadAdmission(raw: unknown): void {
+  const input = boundaryRecord(raw, ["boundary", "permit", "request"]);
+  const describe = sourceReadIssuers.get(input.boundary as object);
+  if (!describe) throw new PrimaryBoundaryError("capability_rejected");
+  describe(input.permit, check(input.request));
 }
 
 function check(raw: unknown): Admission {
@@ -189,10 +197,14 @@ export function createPrimaryReadOnlyBoundary() {
       return readRestrictedSyntheticFile(admission.source, admission.authorization, admission.capability, path);
     },
   });
-  sourceReadIssuers.set(boundary, (permit) => {
+  sourceReadIssuers.set(boundary, (permit, expected) => {
     const admission = permits.get(permit as object);
     if (!admission) throw new PrimaryBoundaryError("capability_rejected");
+    if (expected && (expected.source !== admission.source || expected.authorization !== admission.authorization ||
+        expected.capability !== admission.capability || expected.policy !== admission.policy)) throw new PrimaryBoundaryError("capability_rejected");
     assertRestrictedPrimaryAdmission(admission.source, admission.source.sourceDigest, admission.authorization, admission.capability);
+    if (expected && sources.get(admission.source)!.some((file) =>
+      Buffer.byteLength(file.content, "utf8") !== file.bytes || boundaryHash(file.content) !== file.digest)) throw new PrimaryBoundaryError("source_mismatch");
     return Object.freeze({ sourceDigest: admission.source.sourceDigest,
       files: Object.freeze(sources.get(admission.source)!.map(({ path, bytes, digest }) => Object.freeze({ path, bytes, digest }))),
     });
