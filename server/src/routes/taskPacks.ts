@@ -3181,6 +3181,9 @@ export async function prepareTaskPackWithPipeline(
                 })),
                 structuredTargets: taskIntent.structuredIntent.primaryTargets,
                 protectedScopes: taskIntent.structuredIntent.protectedScopes,
+                // Current backend instance after reuse/analysis, clarification,
+                // grounding and review; never a field from the HTTP request.
+                retrievalIntent: taskIntent,
                 executionBasis: primaryBasis,
                 createdAt: new Date().toISOString(),
               },

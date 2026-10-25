@@ -4,6 +4,16 @@ import type { ExplicitTargetConstraint, NegativeConstraint } from "../contracts/
 import type { InvestigationBudget } from "../contracts/investigation.js";
 import type { RepositorySnapshot } from "../contracts/repository.js";
 import type { InvestigationRunnerResult } from "../application/investigationRunnerTypes.js";
+import type { RetrievalBasis } from "../application/retrievalBasis.js";
+
+export type RetrievalBasisNonactivationReason = "intent_bounds" | "intent_text_profile" |
+  "snapshot_source_profile" | "metadata_bounds" | "metadata_text_profile" | "metadata_sensitive" |
+  "preparation_bounds" | "relative_path_profile";
+export type CanonicalRetrievalBasisPreparation = Readonly<{
+  status: "prepared"; projectionSchemaVersion: 1; projectionAlgorithmVersion: 1;
+  intentIdentity: string; inputCount: number; proposedCount: number; omittedCount: number;
+  selectionPolicy: "field_round_robin_v1";
+}> | Readonly<{ status: "not_activated"; reason: RetrievalBasisNonactivationReason }>;
 
 export type ContextEngineMode = "disabled" | "shadow" | "canary" | "primary";
 
@@ -101,6 +111,9 @@ export interface ContextEngineShadowCanonicalInput {
   snapshotFingerprint: string;
   configurationFingerprint: string;
   executionBasis: ContextEngineShadowExecutionBasis;
+  /** Optional transport only. Never an explicit target, fact or execution right. */
+  readonly retrievalBasis?: RetrievalBasis;
+  readonly retrievalBasisPreparation?: CanonicalRetrievalBasisPreparation;
 }
 
 export interface ContextEngineShadowPolicy {
