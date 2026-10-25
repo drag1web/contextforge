@@ -30,6 +30,7 @@ import {
 import { pathMatchesNegativeConstraints } from "./negativeConstraintMatcher.js";
 import { DOCUMENT_IDENTITY_PREDICATE } from "./documentIdentity.js";
 import { CONFIGURATION_IDENTITY_PREDICATE } from "./configurationIdentity.js";
+import { selectDeterministicTaskTerms } from "./deterministicTaskTerms.js";
 import {
   SOURCE_IDENTITY_PREDICATE,
   isExactExplicitSourceTarget,
@@ -44,23 +45,6 @@ const ZERO_COST = {
   plannerRounds: 0,
   wallTimeMs: 0,
 } as const;
-
-const GENERIC_STOP_WORDS = new Set([
-  "add",
-  "change",
-  "create",
-  "find",
-  "implementation",
-  "implement",
-  "owner",
-  "repository",
-  "requested",
-  "task",
-  "the",
-  "this",
-  "where",
-  "which",
-]);
 
 type SeedDimension = InvestigationQuestion["category"];
 
@@ -150,18 +134,6 @@ function questionText(category: SeedDimension): string {
   }
 }
 
-function safeTaskTokens(task: string): string[] {
-  const matches = task.match(/[\p{L}_$][\p{L}\p{N}_.$-]{2,}/gu) ?? [];
-  const safe = matches
-    .map((value) => value.trim())
-    .filter(
-      (value) =>
-        !GENERIC_STOP_WORDS.has(value.toLowerCase()) &&
-        !isSecretLikeSemanticLiteral(value),
-    );
-  return sortedUnique(safe).slice(0, 3);
-}
-
 function requirementFor(
   category: SeedDimension,
   seedKey: unknown,
@@ -226,7 +198,7 @@ export function createDeterministicInvestigationInterpreter(): DeterministicInve
       const knowledgeGaps: DeterministicInvestigationSeed["knowledgeGaps"] = [];
       const operationCandidates: InvestigationOperation[] = [];
       const rationale: InvestigationSeedRationale[] = [];
-      const taskTokens = safeTaskTokens(request.task.normalizedTask);
+      const taskTokens = selectDeterministicTaskTerms(request.task.normalizedTask);
 
       const addDimension = (input: {
         category: SeedDimension;

@@ -39,6 +39,7 @@ import {
 } from "./operationIdentity.js";
 import { pathMatchesNegativeConstraints } from "./negativeConstraintMatcher.js";
 import { isOperationRetryEligible } from "./operationRetryPolicy.js";
+import { selectDeterministicTaskTerms } from "./deterministicTaskTerms.js";
 
 const POLICY_FIELDS = [
   "maxOperationsPerRound",
@@ -96,22 +97,9 @@ const SOURCE_ORDER: Readonly<Record<GroundedOperationSource, number>> = {
   task_token: 6,
   caller_seed: 7,
 };
-const GENERIC_STOP_WORDS = new Set([
-  "add",
-  "change",
-  "create",
-  "find",
-  "implementation",
-  "implement",
-  "owner",
-  "repository",
-  "requested",
-  "task",
-  "the",
-  "this",
-  "where",
-  "which",
-]);
+// The registered production manifest extractor supports package.json only.
+// Keep this metadata-only predicate free of extractor/parser initialization.
+const SUPPORTED_MANIFEST_PATH = /(?:^|\/)package\.json$/iu;
 
 interface GroundedCandidate {
   operation: InvestigationOperation;
@@ -186,18 +174,6 @@ function validateOperationRecords(state: DeterministicPlannerState): void {
       }
     }
   }
-}
-
-function safeTaskTokens(task: string | undefined): string[] {
-  if (!task) return [];
-  return sortedUnique(
-    (task.match(/[\p{L}_$][\p{L}\p{N}_.$-]{2,}/gu) ?? [])
-      .filter(
-        (value) =>
-          !GENERIC_STOP_WORDS.has(value.toLowerCase()) &&
-          !isSecretLikeSemanticLiteral(value),
-      ),
-  ).slice(0, 3);
 }
 
 function fileForPath(
@@ -292,7 +268,8 @@ function operationIsGrounded(
     case "read_range":
     case "parse_file":
     case "inspect_manifest":
-      return fileForPath(state, operation.path) !== undefined &&
+      return (operation.type !== "inspect_manifest" || SUPPORTED_MANIFEST_PATH.test(operation.path)) &&
+        fileForPath(state, operation.path) !== undefined &&
         !pathMatchesNegativeConstraints(operation.path, state.negativeConstraints);
     case "follow_relationship":
       return state.entities.some((entity) => entity.id === operation.fromEntityId) &&
@@ -373,7 +350,7 @@ function synthesizeGroundedCandidates(
     }
   }
 
-  const taskTokens = safeTaskTokens(state.taskUnderstanding?.normalizedTask);
+  const taskTokens = selectDeterministicTaskTerms(state.taskUnderstanding?.normalizedTask);
   for (const question of openQuestions.filter((item) => item.priority === "critical")) {
     const token = taskTokens[0];
     if (!token) continue;
@@ -404,7 +381,7 @@ function synthesizeGroundedCandidates(
   if (manifestQuestions.length > 0) {
     for (const file of state.snapshot.files.filter((candidate) =>
       candidate.kind === "configuration" &&
-      /(?:^|\/)(?:package|tsconfig)\.json$/u.test(candidate.normalizedPath) &&
+      SUPPORTED_MANIFEST_PATH.test(candidate.normalizedPath) &&
       !pathMatchesNegativeConstraints(
         candidate.normalizedPath,
         state.negativeConstraints,
