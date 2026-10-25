@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { prepareRetrievalCandidateOperations } from "../application/retrievalCandidateOperationBridge.js";
 
 import {
   createContextProjectionService,
@@ -54,6 +55,7 @@ export function executeLiveTaskPackPrimaryInvestigation(
   input: Parameters<TaskPackPrimaryRuntimeDependencies["execute"]>[0],
 ): Promise<InvestigationRunnerResult> {
   const { canonical, abortSignal, deadlineMonotonicMs } = input;
+  const retrievalOperations = prepareRetrievalCandidateOperations(canonical);
   return createLiveContextEngineExecution({
     projectRoot: canonical.projectRoot,
     inventory: canonical.inventory,
@@ -77,7 +79,7 @@ export function executeLiveTaskPackPrimaryInvestigation(
         purpose: "implementation_context",
       },
       questions: [], claims: [], hypotheses: [], entities: [], facts: [], evidence: [], findings: [],
-      contradictions: [], knowledgeGaps: [], operationCandidates: [],
+      contradictions: [], knowledgeGaps: [], operationCandidates: [...retrievalOperations.operations],
       budget: canonical.executionBasis.policy.budget,
       plannerPolicy: canonical.executionBasis.plannerPolicy,
       deadlineMonotonicMs: Math.ceil(deadlineMonotonicMs),

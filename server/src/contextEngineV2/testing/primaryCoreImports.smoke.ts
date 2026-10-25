@@ -69,6 +69,148 @@ function tokenIdentity(value: string): string {
   }
   return sha(JSON.stringify(tokens));
 }
+
+// Audit the actual assembly AST, never import/execute it. This closed inventory
+// is the reviewed assembly, not a configurable exception list or a new issuer.
+function reviewedPrimaryHandoff(ast: ts.SourceFile) {
+  assert.ok(ast.text.length <= 20000, "bounded_primary_assembly");
+  const imports = ast.statements.filter(ts.isImportDeclaration);
+  const originalImportsWithBridge = [
+    'import { createHash, randomUUID } from "node:crypto";',
+    'import { prepareRetrievalCandidateOperations } from "../application/retrievalCandidateOperationBridge.js";',
+    'import { createContextProjectionService, type InvestigationRunnerResult, } from "../application/index.js";',
+    'import { createLegacyTaskFileSelectionProjection, } from "../adapters/legacySelection/index.js";',
+    'import type { InvestigationId, InvestigationRequestId } from "../contracts/index.js";',
+    'import { createLiveContextEngineExecution } from "../facade/liveContextEngineRuntime.js";',
+    'import { assertContextEngineShadowInputEquivalent, createContextEngineShadowExecutionTracker, isPreparedContextEngineShadowInput, settleContextEngineShadowExecution, } from "../shadow/index.js";',
+    'import { contextEngineShadowConfigurationFingerprint } from "../shadow/shadowExecutionBasis.js";',
+    'import type { ContextEngineShadowExecutionBasis } from "../shadow/index.js";',
+    'import { createTaskPackPrimaryServiceCore } from "./taskPackPrimaryCore.js";',
+    'import { validateTaskPackPrimaryDecision } from "./primaryInvariant.js";',
+    'import type { TaskPackPrimaryDecision, TaskPackPrimaryResolution, TaskPackPrimaryRuntimeDependencies, TaskPackPrimaryRuntimeInput, } from "./retirementTypes.js";',
+  ];
+  assert.equal(imports.length, originalImportsWithBridge.length, "exact_assembly_imports");
+  imports.forEach((node, index) => assert.equal(tokenIdentity(node.getText(ast)), tokenIdentity(originalImportsWithBridge[index]!)));
+  const declarations = ast.statements.filter((node) => !ts.isImportDeclaration(node));
+  const names = declarations.map((node) => {
+    if (ts.isFunctionDeclaration(node)) { assert.ok(node.name); return node.name.text; }
+    assert.ok(ts.isVariableStatement(node) && (node.declarationList.flags & ts.NodeFlags.Const));
+    assert.equal(node.declarationList.declarations.length, 1, "no_extra_assembly_binding");
+    const name = node.declarationList.declarations[0]!.name;
+    assert.ok(ts.isIdentifier(name)); return name.text;
+  });
+  assert.deepEqual(names, ["defaultClock", "defaultTaskPackPrimaryExecutionTracker", "stableId", "createTaskPackPrimaryService",
+    "executeLiveTaskPackPrimaryInvestigation", "defaultDependencies", "runLiveTaskPackPrimary",
+    "closeTaskPackPrimaryExecutionTracker", "unavailableFingerprint", "createTaskPackPrimaryPreparationFailure"], "no_extra_assembly_execution");
+  function directImport(module: string, name: string): ts.Identifier {
+    const found = imports.filter((node) => ts.isStringLiteral(node.moduleSpecifier) && node.moduleSpecifier.text === module);
+    assert.equal(found.length, 1, "unique_direct_import");
+    const clause = found[0]!.importClause;
+    assert.ok(clause && !clause.isTypeOnly && !clause.name && clause.namedBindings && ts.isNamedImports(clause.namedBindings));
+    assert.equal(clause.namedBindings.elements.length, 1, "single_direct_import_binding");
+    const binding = clause.namedBindings.elements[0]!;
+    assert.ok(!binding.isTypeOnly && !binding.propertyName && binding.name.text === name, "unaliasable_direct_import");
+    return binding.name;
+  }
+  const bridgeImport = directImport("../application/retrievalCandidateOperationBridge.js", "prepareRetrievalCandidateOperations");
+  const liveImport = directImport("../facade/liveContextEngineRuntime.js", "createLiveContextEngineExecution");
+  const functions = ast.statements.filter((node): node is ts.FunctionDeclaration =>
+    ts.isFunctionDeclaration(node) && node.name?.text === "executeLiveTaskPackPrimaryInvestigation");
+  assert.equal(functions.length, 1, "unique_live_execution_function");
+  const declaration = functions[0]!;
+  assert.ok(declaration.body && !declaration.asteriskToken && !declaration.typeParameters);
+  assert.equal(declaration.modifiers?.length, 1);
+  assert.equal(declaration.modifiers![0]!.kind, ts.SyntaxKind.ExportKeyword);
+  assert.equal(declaration.parameters.length, 1);
+  assert.equal(tokenIdentity(declaration.parameters[0]!.getText(ast)),
+    tokenIdentity('input: Parameters<TaskPackPrimaryRuntimeDependencies["execute"]>[0]'));
+  assert.ok(declaration.type);
+  assert.equal(tokenIdentity(declaration.type.getText(ast)), tokenIdentity("Promise<InvestigationRunnerResult>"));
+  const body = declaration.body;
+  assert.equal(body.statements.length, 3, "only_original_statements_plus_one_handoff");
+  const bridgeStatement = body.statements[1]!;
+  assert.ok(ts.isVariableStatement(bridgeStatement) && !bridgeStatement.modifiers &&
+    (bridgeStatement.declarationList.flags & ts.NodeFlags.Const), "handoff_before_live_return");
+  assert.equal(tokenIdentity(bridgeStatement.getText(ast)),
+    tokenIdentity("const retrievalOperations = prepareRetrievalCandidateOperations(canonical);"), "exact_handoff_declaration");
+  assert.equal(bridgeStatement.declarationList.declarations.length, 1);
+  const bridge = bridgeStatement.declarationList.declarations[0]!;
+  assert.ok(ts.isIdentifier(bridge.name) && bridge.name.text === "retrievalOperations" && !bridge.type && !bridge.exclamationToken);
+  assert.ok(bridge.initializer && ts.isCallExpression(bridge.initializer));
+  const bridgeCall = bridge.initializer;
+  assert.ok(ts.isIdentifier(bridgeCall.expression) && bridgeCall.expression.text === "prepareRetrievalCandidateOperations" &&
+    !bridgeCall.questionDotToken && !bridgeCall.typeArguments, "direct_bridge_call");
+  assert.equal(bridgeCall.arguments.length, 1);
+  const canonicalArgument = bridgeCall.arguments[0]!;
+  assert.ok(ts.isIdentifier(canonicalArgument) && canonicalArgument.text === "canonical", "current_canonical_only");
+  const liveReturn = body.statements[2]!;
+  assert.ok(ts.isReturnStatement(liveReturn) && liveReturn.expression && ts.isCallExpression(liveReturn.expression));
+  const liveCall = liveReturn.expression;
+  assert.ok(ts.isIdentifier(liveCall.expression) && liveCall.expression.text === "createLiveContextEngineExecution" &&
+    !liveCall.questionDotToken && !liveCall.typeArguments);
+  assert.equal(liveCall.arguments.length, 1);
+  const assemblyInput = liveCall.arguments[0]!;
+  assert.ok(ts.isObjectLiteralExpression(assemblyInput));
+  const runnerProperty = reviewedObjectProperty(assemblyInput, "runnerInput");
+  assert.ok(ts.isObjectLiteralExpression(runnerProperty.initializer));
+  const runnerInput = runnerProperty.initializer;
+  const operationCandidates = reviewedObjectProperty(runnerInput, "operationCandidates");
+  const initializer = operationCandidates.initializer;
+  assert.ok(ts.isArrayLiteralExpression(initializer) && initializer.elements.length === 1);
+  const spread = initializer.elements[0]!;
+  assert.ok(ts.isSpreadElement(spread));
+  const member = spread.expression;
+  assert.ok(ts.isPropertyAccessExpression(member) && !member.questionDotToken && member.name.text === "operations" &&
+    ts.isIdentifier(member.expression) && member.expression.text === "retrievalOperations", "exact_bridge_proposal_spread");
+  assert.equal(tokenIdentity(initializer.getText(ast)), tokenIdentity("[...retrievalOperations.operations]"), "exact_proposal_initializer");
+  const occurrences = new Map<string, ts.Identifier[]>([
+    ["prepareRetrievalCandidateOperations", []], ["retrievalOperations", []], ["createLiveContextEngineExecution", []],
+  ]);
+  let visited = 0, operationProperties = 0;
+  function visit(node: ts.Node): void {
+    assert.ok(++visited <= 10000, "bounded_handoff_ast");
+    if (ts.isIdentifier(node)) occurrences.get(node.text)?.push(node);
+    if (ts.isPropertyAssignment(node) &&
+      (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) && node.name.text === "operationCandidates") operationProperties += 1;
+    ts.forEachChild(node, visit);
+  }
+  visit(ast);
+  assert.equal(operationProperties, 1, "single_operation_candidate_property");
+  for (const [name, expected] of [
+    ["prepareRetrievalCandidateOperations", [bridgeImport, bridgeCall.expression]],
+    ["retrievalOperations", [bridge.name, member.expression]],
+    ["createLiveContextEngineExecution", [liveImport, liveCall.expression]],
+  ] as const) {
+    const actual = occurrences.get(name)!;
+    assert.equal(actual.length, 2, "no_duplicate_or_shadowed_handoff_binding");
+    assert.ok(actual.every((node) => expected.some((allowed) => node === allowed)));
+  }
+  assert.ok(bridgeStatement.end < liveReturn.getStart(ast), "handoff_precedes_assembly");
+  return { body, bridgeStatement, bridgeCall, bridgeImport: imports[1]!, liveReturn, liveCall, runnerInput, operationCandidates };
+}
+function reviewedObjectProperty(object: ts.ObjectLiteralExpression, name: string): ts.PropertyAssignment {
+  assert.ok(object.properties.every((node) => !ts.isSpreadAssignment(node) && !ts.isComputedPropertyName(node.name)), "no_hidden_property_override");
+  const found = object.properties.filter((node) => !ts.isSpreadAssignment(node) &&
+    (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) && node.name.text === name);
+  assert.equal(found.length, 1, "unique_reviewed_property");
+  const property = found[0]!;
+  assert.ok(ts.isPropertyAssignment(property) && ts.isIdentifier(property.name), "direct_reviewed_property");
+  return property;
+}
+function restoreReviewedPrimaryBody(ast: ts.SourceFile): string {
+  const { body, bridgeStatement, operationCandidates } = reviewedPrimaryHandoff(ast);
+  const start = body.getStart(ast), end = body.end;
+  // Positions and text use the SAME normalized SourceFile. Descending edits
+  // preserve earlier offsets; no regex/global replacement or AST/source writes.
+  const edits = [
+    { start: operationCandidates.initializer.getStart(ast), end: operationCandidates.initializer.end, text: "[]" },
+    { start: bridgeStatement.getStart(ast), end: bridgeStatement.end, text: "" },
+  ];
+  assert.ok(start <= edits[1]!.start && edits[1]!.end < edits[0]!.start && edits[0]!.end <= end, "disjoint_body_only_edits");
+  let comparison = ast.text.slice(start, end);
+  for (const edit of edits) comparison = comparison.slice(0, edit.start - start) + edit.text + comparison.slice(edit.end - start);
+  return comparison;
+}
 let scenarios = 0;
 function check(name: string, run: () => void) { run(); scenarios += 1; process.stdout.write(`PASS ${name}\n`); }
 
@@ -192,8 +334,60 @@ check("live execution, preparation failure and tracker cleanup bodies are unchan
     unavailableFingerprint: "cb190d726379bf3f698a8d5f607528377e9a640074521a8ec707e2da522632ff",
     createTaskPackPrimaryPreparationFailure: "df4154dc5edbd1518823ade8ef8dac312b274733f95df8d7714a819b6b2b5a05",
   };
-  for (const [name, digest] of Object.entries(expected)) assert.equal(tokenIdentity(functionNode(assembly, name).body!.getText()), digest);
+  for (const [name, digest] of Object.entries(expected)) {
+    const body = name === "executeLiveTaskPackPrimaryInvestigation"
+      ? restoreReviewedPrimaryBody(source(assembly).ast)
+      : functionNode(assembly, name).body!.getText();
+    assert.equal(tokenIdentity(body), digest);
+  }
 });
+check("M2B bridge import resolves directly without entering the pure core closure", () => {
+  assert.equal(resolve(assembly, "../application/retrievalCandidateOperationBridge.js"),
+    "contextEngineV2/application/retrievalCandidateOperationBridge.ts");
+  assert.ok(!safe.local.includes("contextEngineV2/application/retrievalCandidateOperationBridge.ts"));
+});
+// Future executable negative checks inspect mutated IN-MEMORY source only.
+// They never write the assembly or invoke the bridge/live execution function.
+function rejectHandoffMutation(name: string, mutate: (ast: ts.SourceFile, handoff: ReturnType<typeof reviewedPrimaryHandoff>) => string): void {
+  check(name, () => {
+    const ast = source(assembly).ast, text = mutate(ast, reviewedPrimaryHandoff(ast));
+    assert.ok(text.length <= 20000, "bounded_negative_handoff_fixture");
+    const fixture = ts.createSourceFile("inert-handoff-fixture.ts", text, ts.ScriptTarget.Latest, true);
+    assert.throws(() => assert.equal(tokenIdentity(restoreReviewedPrimaryBody(fixture)),
+      "6d1c6a35e48a8e3b15e64f42aca12b9c80f5fce94834ec513d04d170cc297706"));
+  });
+}
+function replaceFixtureNode(ast: ts.SourceFile, node: ts.Node, text: string): string {
+  return ast.text.slice(0, node.getStart(ast)) + text + ast.text.slice(node.end);
+}
+rejectHandoffMutation("M2B rejects missing bridge declaration", (ast, h) => replaceFixtureNode(ast, h.bridgeStatement, ""));
+rejectHandoffMutation("M2B rejects duplicate bridge calls", (ast, h) => replaceFixtureNode(ast, h.bridgeStatement,
+  h.bridgeStatement.getText(ast) + " prepareRetrievalCandidateOperations(canonical);"));
+rejectHandoffMutation("M2B rejects substituted canonical arguments", (ast, h) => replaceFixtureNode(ast, h.bridgeCall.arguments[0]!, "input.canonical"));
+rejectHandoffMutation("M2B rejects aliased bridge imports", (ast, h) => replaceFixtureNode(ast, h.bridgeImport,
+  'import { prepareRetrievalCandidateOperations as otherBridge } from "../application/retrievalCandidateOperationBridge.js";'));
+rejectHandoffMutation("M2B rejects replaced bridge modules", (ast, h) => replaceFixtureNode(ast, h.bridgeImport,
+  'import { prepareRetrievalCandidateOperations } from "../application/otherBridge.js";'));
+rejectHandoffMutation("M2B rejects shadowed bridge bindings", (ast, h) => replaceFixtureNode(ast, h.body.statements[0]!,
+  h.body.statements[0]!.getText(ast) + " const prepareRetrievalCandidateOperations = otherBridge;"));
+rejectHandoffMutation("M2B rejects independent extra operations", (ast, h) => replaceFixtureNode(ast, h.operationCandidates.initializer,
+  "[...retrievalOperations.operations, extraOperation]"));
+rejectHandoffMutation("M2B rejects duplicate operationCandidates fields", (ast, h) => replaceFixtureNode(ast, h.operationCandidates,
+  h.operationCandidates.getText(ast) + ", operationCandidates: []"));
+rejectHandoffMutation("M2B rejects extra body statements", (ast, h) => replaceFixtureNode(ast, h.bridgeStatement,
+  h.bridgeStatement.getText(ast) + " const unrelated = 1;"));
+rejectHandoffMutation("M2B rejects additional live construction outside the function", (ast) =>
+  ast.text + "\nconst additionalExecution = createLiveContextEngineExecution({});\n");
+rejectHandoffMutation("M2B rejects changed request budgets", (ast, h) => {
+  const request = reviewedObjectProperty(h.runnerInput, "request").initializer;
+  assert.ok(ts.isObjectLiteralExpression(request));
+  return replaceFixtureNode(ast, reviewedObjectProperty(request, "budget").initializer,
+    "{ ...canonical.executionBasis.policy.budget, maxFileReads: 99 }");
+});
+rejectHandoffMutation("M2B rejects extended deadlines", (ast, h) => replaceFixtureNode(ast,
+  reviewedObjectProperty(h.runnerInput, "deadlineMonotonicMs").initializer, "Math.ceil(deadlineMonotonicMs + 1)"));
+rejectHandoffMutation("M2B rejects handoff moved after the live assembly", (ast, h) => replaceFixtureNode(ast, h.body,
+  "{ " + h.body.statements[0]!.getText(ast) + " " + h.liveReturn.getText(ast) + " " + h.bridgeStatement.getText(ast) + " }"));
 check("default clock, capacity 4 tracker, default dependencies and run exports are unchanged", () => {
   const expected: Readonly<Record<string, string>> = {
     defaultClock: "550bad000ed88a0b4ff2ceb9330f4fb5f701718c7b0cadbf1045ba7dcf02a57f",
