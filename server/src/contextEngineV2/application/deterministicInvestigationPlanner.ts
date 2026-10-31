@@ -6,7 +6,7 @@ import type {
   InvestigationQuestion,
   RepositoryEntity,
 } from "../contracts/index.js";
-import { evaluateEvidenceRequirement } from "../domain/index.js";
+import { canFitOperationCost, evaluateEvidenceRequirement } from "../domain/index.js";
 import { isRepositoryRelativePath } from "../domain/invariant.js";
 import {
   assertCanonicalUtcTimestamp,
@@ -18,6 +18,7 @@ import {
   cloneDomainValue,
   sortedUnique,
   stableCompare,
+  stableSerialize,
 } from "../domain/investigationDomainSupport.js";
 import { isSecretLikeSemanticLiteral } from "../domain/semanticLiteralSafety.js";
 import { compareQueuedOperations } from "./deterministicOperationQueue.js";
@@ -28,6 +29,8 @@ import type {
   DeterministicPlannerPolicy,
   DeterministicPlannerState,
   GroundedOperationSource,
+  ActiveNumericNavigationSource,
+  NumericNavigationProjection,
 } from "./investigationRunnerTypes.js";
 import { InvestigationRunnerError } from "./investigationRunnerTypes.js";
 import { withCanonicalOperationCost } from "./operationCost.js";
@@ -92,6 +95,7 @@ const SOURCE_ORDER: Readonly<Record<GroundedOperationSource, number>> = {
   explicit_symbol: 1,
   search_lead: 2,
   graph_fact: 3,
+  numeric_navigation: 1.5,
   knowledge_gap: 4,
   snapshot_manifest: 5,
   task_token: 6,
@@ -104,6 +108,81 @@ const SUPPORTED_MANIFEST_PATH = /(?:^|\/)package\.json$/iu;
 interface GroundedCandidate {
   operation: InvestigationOperation;
   source: GroundedOperationSource;
+  /** Set only after current private-source validation, never read from a DTO. */
+  continuation?: true;
+}
+
+/** Deliberately the explicit-extension subset, not TS/Node module resolution.
+ * No basename search, extension guessing, package resolution or external I/O. */
+export function resolveExplicitRelativeImport(
+  sourcePath: string, specifier: string, files: readonly FileDescriptor[],
+): FileDescriptor | undefined {
+  if (!isRepositoryRelativePath(sourcePath) || specifier.length > 512 || isSecretLikeSemanticLiteral(specifier) ||
+    !/\.[cm]?[jt]sx?$/u.test(sourcePath) || !(specifier.startsWith("./") || specifier.startsWith("../")) ||
+    /[\\%?#:*\p{Cc}\p{Cf}]/u.test(specifier) || specifier.endsWith("/")) return undefined;
+  const parts = sourcePath.split("/").slice(0, -1);
+  for (const part of specifier.split("/")) {
+    if (part === ".") continue;
+    if (part === "..") { if (!parts.length) return undefined; parts.pop(); }
+    else { if (!part) return undefined; parts.push(part); }
+  }
+  const path = parts.join("/");
+  if (!isRepositoryRelativePath(path) || !/\.[cm]?[jt]sx?$/u.test(path)) return undefined;
+  const targets = files.filter((file) => file.normalizedPath === path && file.path === path);
+  return targets.length === 1 ? targets[0] : undefined;
+}
+
+function validNumericNavigationProjection(lead: NumericNavigationProjection, state: DeterministicPlannerState): boolean {
+  if ((lead.profile !== "request_owned_numeric_navigation_projection/1" && lead.profile !== "request_owned_numeric_decision_navigation_projection/1") || lead.snapshotId !== state.snapshotId ||
+    lead.source.snapshotId !== state.snapshotId || state.repositoryChanged ||
+    lead.acceptance !== "unaccepted_local_candidate" || lead.authority !== "none") return false;
+  const source = fileForPath(state, lead.source.path);
+  const target = resolveExplicitRelativeImport(lead.source.path, lead.moduleSpecifier, state.snapshot.files);
+  if (!source || source.id !== lead.source.fileId || source.contentFingerprint !== lead.source.contentFingerprint ||
+    !target || target.id !== lead.targetFileId || target.normalizedPath !== lead.targetPath || target.snapshotId !== state.snapshotId ||
+    target.contentFingerprint !== lead.targetFingerprint || !target.readable || target.generated || target.secretRisk !== "none" ||
+    target.id === source.id || pathMatchesNegativeConstraints(target.normalizedPath, state.negativeConstraints)) return false;
+  const continuation = lead.continuation;
+  if (continuation && continuation.type !== "read_file" && continuation.type !== "parse_file") return false;
+  const targetRecords = state.operationRecords.filter((r) =>
+    (r.operation.type === "read_file" || r.operation.type === "parse_file") && r.operation.path === target.normalizedPath);
+  if (continuation?.type === "parse_file") {
+    const predecessor = targetRecords[0];
+    if (targetRecords.length !== 1 || !predecessor || predecessor.operation.id !== continuation.readOperationId ||
+      predecessor.operation.type !== "read_file" || predecessor.status !== "completed" ||
+      predecessor.actualCost?.fileReads !== 1 || predecessor.actualCost.fileBytes !== target.sizeBytes ||
+      stableSerialize(predecessor.operation.questionIds) !== stableSerialize(lead.questionIds) ||
+      stableSerialize(predecessor.operation.hypothesisIds) !== stableSerialize(lead.hypothesisIds) ||
+      state.operationRecords.findIndex((r) => r.operation.id === lead.parseOperationId) >= state.operationRecords.indexOf(predecessor)) return false;
+  } else if (targetRecords.length || state.operationCandidates.some((op) =>
+    (op.type === "read_file" || op.type === "parse_file") && op.path === target.normalizedPath)) return false;
+  const reads = state.operationRecords.filter((r) => r.operation.id === lead.readOperationId && r.status === "completed" && r.operation.type === "read_file" && r.operation.path === source.normalizedPath);
+  const parses = state.operationRecords.filter((r) => r.operation.id === lead.parseOperationId && r.status === "completed" && r.operation.type === "parse_file" && r.operation.path === source.normalizedPath);
+  if (reads.length !== 1 || parses.length !== 1) return false;
+  const read = reads[0]!, parse = parses[0]!;
+  if (state.operationRecords.indexOf(read) >= state.operationRecords.indexOf(parse) || read.actualCost?.fileBytes !== lead.source.sourceBytes ||
+    parse.actualCost?.fileBytes !== 0 || parse.actualCost.fileReads !== 0 ||
+    stableSerialize(lead.questionIds) !== stableSerialize(parse.operation.questionIds) ||
+    stableSerialize(lead.hypothesisIds) !== stableSerialize(parse.operation.hypothesisIds)) return false;
+  const ids = [lead.numericFactId, lead.definitionFactId, lead.relationshipFactId];
+  if (!ids.every((id) => parse.producedFactIds.some((producedId) => producedId === id))) return false;
+  const numeric = state.facts.find((f) => f.id === lead.numericFactId && f.status === "active" && f.provenance.operationId === lead.parseOperationId);
+  const definition = state.facts.find((f) => f.id === lead.definitionFactId && f.status === "active" && f.kind === "relation" && f.predicate === "contains" && f.provenance.operationId === lead.parseOperationId);
+  const relationship = state.facts.find((f) => f.id === lead.relationshipFactId && f.status === "active" && f.kind === "relation" && f.predicate === "imports" && f.provenance.operationId === lead.parseOperationId);
+  const value = numeric?.kind === "fact" && numeric.object.type === "json" ? numeric.object.value : undefined;
+  // Metadata-only dispatch: no new extractor/parser in the default closure.
+  const expectedProfile = lead.profile === "request_owned_numeric_decision_navigation_projection/1" ? "numeric_decision_return/1" : "numeric_guard_return/1";
+  if (!numeric || !definition || !relationship || relationship.kind !== "relation" || !value || typeof value !== "object" || Array.isArray(value) ||
+    numeric.predicate !== expectedProfile || (expectedProfile === "numeric_decision_return/1" && value.schema !== expectedProfile) || !("sourceTextSha256" in value) || !("sourceBytes" in value) ||
+    value.sourceTextSha256 !== lead.source.sourceTextSha256 || value.sourceBytes !== lead.source.sourceBytes ||
+    relationship.subject.fileId !== source.id || relationship.object.attributes?.moduleSpecifier !== lead.moduleSpecifier ||
+    relationship.source.kind !== "source_span" || relationship.source.fileId !== source.id || relationship.source.snapshotId !== state.snapshotId ||
+    relationship.source.contentFingerprint !== source.contentFingerprint) return false;
+  // A read is useful only if the bounded read->parse pair can still fit.
+  // This is not a reservation or permission to preempt critical work.
+  return canFitOperationCost(state.budgetState, continuation?.type === "parse_file"
+    ? { operations: 1, fileReads: 0, fileBytes: 0, parsedFiles: 1, relationshipHops: 0, plannerRounds: 1, wallTimeMs: 0 }
+    : { operations: 2, fileReads: 1, fileBytes: target.sizeBytes, parsedFiles: 1, relationshipHops: 0, plannerRounds: 2, wallTimeMs: 0 });
 }
 
 function validatePolicy(policy: DeterministicPlannerPolicy): void {
@@ -298,6 +377,7 @@ function operationIsGrounded(
 
 function synthesizeGroundedCandidates(
   state: DeterministicPlannerState,
+  navigation: readonly NumericNavigationProjection[] = [],
 ): GroundedCandidate[] {
   const candidates: GroundedCandidate[] = state.operationCandidates.map((raw) => {
     const operation = validateOperation(raw, state.snapshotId);
@@ -480,6 +560,25 @@ function synthesizeGroundedCandidates(
     }
   }
 
+  // Only the constructor-owned active source can supply these projections.
+  // Defensively recheck their data against the cloned current planning state.
+  for (const lead of navigation.slice(0, 16)) {
+    if (!validNumericNavigationProjection(lead, state)) continue;
+    const type = lead.continuation?.type ?? "read_file";
+    const common = {
+      path: lead.targetPath,
+      questionIds: [...lead.questionIds], hypothesisIds: [...lead.hypothesisIds], priority: 85,
+      estimatedCost: { operations: 1, fileReads: type === "read_file" ? 1 : 0, fileBytes: 0, parsedFiles: type === "parse_file" ? 1 : 0, relationshipHops: 0, plannerRounds: 0, wallTimeMs: 0 },
+      safetyClassification: "safe" as const,
+    };
+    const candidate = type === "read_file"
+      ? createCandidate(state, "numeric_navigation", { ...common, type: "read_file",
+        reason: "Inspect an exact source import from a current admitted local behavior candidate; ownership remains unproven." })
+      : createCandidate(state, "search_lead", { ...common, type: "parse_file",
+        reason: "Extract deterministic facts from snapshot-verified content." });
+    candidates.push({ ...candidate, continuation: true });
+  }
+
   const byTarget = new Map<string, GroundedCandidate[]>();
   for (const candidate of candidates) {
     if (!operationIsGrounded(candidate.operation, state)) continue;
@@ -495,7 +594,7 @@ function synthesizeGroundedCandidates(
       const source = [...group]
         .map((candidate) => candidate.source)
         .sort((left, right) => SOURCE_ORDER[left] - SOURCE_ORDER[right])[0]!;
-      return { operation, source };
+      return { operation, source, ...(group.some((candidate) => candidate.continuation) ? { continuation: true as const } : {}) };
     })
     .sort((left, right) => compareQueuedOperations(left.operation, right.operation));
 }
@@ -565,6 +664,9 @@ function operationTier(
       }).satisfied,
     )) return 4;
   }
+  // Revalidated request-owned continuation follows all existing tiers 0..4;
+  // only optional relationship expansion/context may yield to it.
+  if (candidate.continuation) return 4.5;
   if (operation.type === "follow_relationship") return 5;
   if (operation.questionIds.some((id) => {
     const category = questionsById.get(id)?.category;
@@ -580,6 +682,7 @@ function rationaleForTier(tier: number | undefined): string {
     case 2: return "Resolve a blocking deterministic contradiction.";
     case 3: return "Resolve a blocking repository knowledge gap.";
     case 4: return "Gather required evidence for the highest-priority open hypothesis.";
+    case 4.5: return "Complete a revalidated request-owned source read/parse continuation.";
     case 5: return "Expand an exact active repository relationship.";
     case 6: return "Gather bounded test or constraint evidence.";
     case 7: return "Gather optional grounded repository context.";
@@ -664,22 +767,28 @@ function planFromGroundedCandidates(
 
 function prepareNextOperations(
   rawState: Readonly<DeterministicPlannerState>,
+  navigationSource?: ActiveNumericNavigationSource,
 ): DeterministicInvestigationPlannerStep {
+  // Authenticate against original request-owned references BEFORE DTO cloning.
+  const navigation = navigationSource?.(rawState) ?? [];
   const state = cloneDomainValue(rawState as DeterministicPlannerState);
   validatePolicy(state.policy);
   validateOperationRecords(state);
-  const candidates = synthesizeGroundedCandidates(state);
+  const candidates = synthesizeGroundedCandidates(state, navigation);
   return cloneDomainValue({
-    groundedOperationCandidates: candidates.map((candidate) => candidate.operation),
+    // Do not downgrade unselected private continuations to ordinary seeds.
+    // The active request source must reissue/revalidate them next round.
+    groundedOperationCandidates: candidates.filter((candidate) => !candidate.continuation).map((candidate) => candidate.operation),
     plan: planFromGroundedCandidates(state, candidates),
   });
 }
 
-export function createDeterministicInvestigationPlanner(): DeterministicInvestigationPlanner {
+export function createDeterministicInvestigationPlanner(navigationSource?: ActiveNumericNavigationSource): DeterministicInvestigationPlanner {
+  const prepare = (state: Readonly<DeterministicPlannerState>) => prepareNextOperations(state, navigationSource);
   return {
-    prepareNextOperations,
+    prepareNextOperations: prepare,
     proposeNextOperations(rawState) {
-      return prepareNextOperations(rawState).plan;
+      return prepare(rawState).plan;
     },
   };
 }

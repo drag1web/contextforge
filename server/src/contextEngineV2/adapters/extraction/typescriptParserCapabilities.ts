@@ -20,3 +20,15 @@ export type TypeScriptParserCapabilities = Readonly<Pick<
   typeof import("typescript"),
   TypeScriptParserFunction | "ScriptTarget" | "ScriptKind" | "SyntaxKind"
 >>;
+
+// Separate opt-in profile. Never append these to the default inventory above.
+export const NUMERIC_GUARD_PARSER_FUNCTIONS = Object.freeze([
+  "createSourceFile", "forEachChild", "isFunctionDeclaration", "isIdentifier",
+  "isIfStatement", "isBinaryExpression", "isReturnStatement", "isNumericLiteral",
+  "isPrefixUnaryExpression", "isBlock",
+] as const);
+export type NumericGuardParserFunction = typeof NUMERIC_GUARD_PARSER_FUNCTIONS[number];
+export type NumericGuardParserCapabilities = Readonly<Pick<
+  typeof import("typescript"),
+  NumericGuardParserFunction | "ScriptTarget" | "ScriptKind" | "SyntaxKind"
+>>;

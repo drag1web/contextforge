@@ -6,6 +6,7 @@ import ts from "typescript";
 import type { ClockPort, FactExtractorPort } from "../../ports/index.js";
 import { createTypeScriptJavaScriptFactExtractorCore } from "./typescriptJavaScriptFactExtractorCore.js";
 import { TYPESCRIPT_PARSER_FUNCTIONS, type TypeScriptParserCapabilities } from "./typescriptParserCapabilities.js";
+import { NUMERIC_GUARD_PARSER_FUNCTIONS, type NumericGuardParserCapabilities } from "./typescriptParserCapabilities.js";
 
 const APPROVED_VERSION = "6.0.3";
 const APPROVED_RUNTIME_SHA256 = "569177652966bd528c319171c7dd22860dbf72bde116cbc4f644f1d02bb12e39";
@@ -35,6 +36,8 @@ export interface GenuineTypeScriptParserCustodian {
   admit(): GenuineParserGrant;
   capabilities(session: GenuineParserSessionHandle, custody: GenuineParserCustodyHandle): TypeScriptParserCapabilities;
   createExtractor(session: GenuineParserSessionHandle, custody: GenuineParserCustodyHandle, clock: ClockPort): FactExtractorPort;
+  /** Explicit capability issuance only; no numeric extractor in the default closure. */
+  numericGuardCapabilities(session: GenuineParserSessionHandle, custody: GenuineParserCustodyHandle): NumericGuardParserCapabilities;
   state(session: GenuineParserSessionHandle, custody: GenuineParserCustodyHandle): GenuineParserSessionState;
   revoke(session: GenuineParserSessionHandle, custody: GenuineParserCustodyHandle): void;
   expire(session: GenuineParserSessionHandle, custody: GenuineParserCustodyHandle): void;
@@ -130,6 +133,19 @@ export function createGenuineTypeScriptParserCustodian(): GenuineTypeScriptParse
         supports(input) { active(admitted); return core.supports(input); },
         async extract(input) { active(admitted); return core.extract(input); },
       } satisfies FactExtractorPort);
+    },
+    numericGuardCapabilities(session: GenuineParserSessionHandle, custody: GenuineParserCustodyHandle) {
+      const admitted = record(session, custody); active(admitted);
+      // Enumerated trusted exports only, captured on explicit profile selection.
+      // Reuse this custodian's verified enums, session and lifetime; no new loader.
+      const guarded = NUMERIC_GUARD_PARSER_FUNCTIONS.map((name) => {
+        const implementation = ts[name];
+        if (typeof implementation !== "function") fail("parser_admission_evidence_invalid");
+        return [name, (...args: unknown[]) => {
+          active(admitted); return Reflect.apply(implementation, ts, args);
+        }] as const;
+      });
+      return Object.freeze(Object.assign(Object.create(null), enums, Object.fromEntries(guarded))) as NumericGuardParserCapabilities;
     },
     state(session: GenuineParserSessionHandle, custody: GenuineParserCustodyHandle) { return record(session, custody).state; },
     revoke(session: GenuineParserSessionHandle, custody: GenuineParserCustodyHandle) {

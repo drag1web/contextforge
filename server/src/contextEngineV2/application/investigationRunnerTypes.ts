@@ -69,6 +69,7 @@ export type GroundedOperationSource =
   | "snapshot_manifest"
   | "knowledge_gap"
   | "graph_fact"
+  | "numeric_navigation"
   | "search_lead"
   | "caller_seed";
 
@@ -252,7 +253,61 @@ export interface InvestigationRunnerDependencies {
   planner?: DeterministicInvestigationPlanner;
   actionPlanner?: InvestigationPlanner;
   plannerSignal?: AbortSignal;
+  /** Trusted, request-local assembly instrumentation; never an external proof DTO.
+   * The ordinary assembly does not install this seam. It grants no evidence or
+   * planner authority and its implementation must release custody in close(). */
+  ownedAdmission?: RunnerOwnedAdmission;
 }
+
+export interface RunnerOwnedAdmission {
+  /** Private active-scope planner, never reconstructed from a result DTO. */
+  readonly planner?: DeterministicInvestigationPlanner;
+  begin(input: InvestigationRunnerInput, seed: DeterministicInvestigationSeed): void;
+  completed(event: {
+    input: InvestigationRunnerInput;
+    record: InvestigationOperationRecord;
+    records: readonly InvestigationOperationRecord[];
+    facts: readonly FactRecord[];
+    trace: readonly InvestigationRunnerTraceEvent[];
+    /** Only candidates actually ingested by this operation's atomic commit. */
+    committedCandidates: readonly InvestigationOperation[];
+    verifiedWholeFileRead?: import("../ports/repositoryReaderPort.js").RepositoryReadSuccess;
+  }): void;
+  close(): void;
+}
+
+/** Navigation data only. Eligibility is supplied by a private active source at
+ * planner construction, not by possession/copying of this serialization. */
+export interface NumericNavigationProjection {
+  readonly profile: "request_owned_numeric_navigation_projection/1" | "request_owned_numeric_decision_navigation_projection/1";
+  readonly requestId: string;
+  readonly investigationId: string;
+  readonly snapshotId: string;
+  readonly objectiveId: string;
+  readonly originalTaskSha256: string;
+  readonly normalizedTaskSha256: string;
+  readonly source: import("../adapters/extraction/numericGuardFactExtractorCore.js").NumericGuardSourceIdentity;
+  readonly numericFactId: string;
+  readonly definitionFactId: string;
+  readonly readOperationId: string;
+  readonly parseOperationId: string;
+  readonly relationshipFactId: string;
+  readonly moduleSpecifier: string;
+  readonly targetFileId: string;
+  readonly targetPath: string;
+  readonly targetFingerprint: string;
+  /** Revalidated by the private active source each round, never a bearer token.
+   * Omitted on legacy read projections. Parse requires the actual owned read. */
+  readonly continuation?:
+    | Readonly<{ type: "read_file" }>
+    | Readonly<{ type: "parse_file"; readOperationId: string }>;
+  readonly parserRuntimeSha256: string;
+  readonly questionIds: readonly InvestigationQuestion["id"][];
+  readonly hypothesisIds: readonly InvestigationHypothesis["id"][];
+  readonly acceptance: "unaccepted_local_candidate";
+  readonly authority: "none";
+}
+export type ActiveNumericNavigationSource = (state: Readonly<DeterministicPlannerState>) => readonly NumericNavigationProjection[];
 
 export interface InvestigationRunnerResult {
   investigationId: InvestigationId;

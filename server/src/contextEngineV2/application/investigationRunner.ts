@@ -1904,7 +1904,7 @@ export function createInvestigationRunner(
   dependencies: InvestigationRunnerDependencies,
 ): InvestigationRunner {
   const deterministicPlanner: DeterministicInvestigationPlanner =
-    dependencies.planner ?? createDeterministicInvestigationPlanner();
+    dependencies.planner ?? dependencies.ownedAdmission?.planner ?? createDeterministicInvestigationPlanner();
   const planner = dependencies.actionPlanner ?? {
     async proposeNextOperations(state: Parameters<DeterministicInvestigationPlanner["proposeNextOperations"]>[0]) {
       return deterministicPlanner.proposeNextOperations(state);
@@ -1912,6 +1912,10 @@ export function createInvestigationRunner(
   };
   return {
     async run(rawInput) {
+      // Only a trusted explicit assembly installs this request-local seam.
+      // Always close it, including input rejection and cancellation paths.
+      const ownedAdmission = dependencies.ownedAdmission;
+      try {
       let input: InvestigationRunnerInput;
       try {
         input = validateInitialInput(rawInput);
@@ -1961,6 +1965,7 @@ export function createInvestigationRunner(
             operationCandidates: [],
             rationale: [],
           };
+      ownedAdmission?.begin(input, seed);
       const initialQuestions = mergeRecords(
         input.questions,
         seed.questions,
@@ -2679,6 +2684,19 @@ export function createInvestigationRunner(
             producedFactIds: record.producedFactIds,
             producedEvidenceIds: record.producedEvidenceIds,
           });
+          if (ownedAdmission) {
+            checkCancellation(true);
+            const file = operation.type === "parse_file"
+              ? fileForPath(input.snapshot.files, operation.path) : undefined;
+            ownedAdmission.completed({
+              input, record, records: state.operationRecords, facts: state.facts,
+              trace: state.trace,
+              committedCandidates: outcome.status === "completed" ? outcome.candidates : [],
+              ...(file && readCache.has(file.id)
+                ? { verifiedWholeFileRead: readCache.get(file.id)!.result } : {}),
+            });
+            checkCancellation(true);
+          }
           stop = checkStop("after_ingestion");
           if (!stop) stop = checkStop("after_budget");
           operation = queue.dequeue();
@@ -2705,6 +2723,9 @@ export function createInvestigationRunner(
         );
       }
       return finalResult(input, state, stop);
+      } finally {
+        ownedAdmission?.close();
+      }
     },
   };
 }

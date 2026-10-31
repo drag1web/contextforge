@@ -4,7 +4,7 @@ import { isSecretLikeSemanticLiteral } from "../domain/semanticLiteralSafety.js"
 // Retain the previous English exclusions; add common English/Russian request
 // scaffolding so alphabetic order and generic imperatives do not choose queries.
 const LOW_INFORMATION_WORDS = new Set([
-  "add", "change", "create", "find", "implementation", "implement", "owner",
+  "add", "change", "create", "find", "locate", "discover", "implementation", "implement", "owner",
   "repository", "requested", "task", "the", "this", "where", "which",
   "please", "need", "needs", "should", "would", "could", "must", "determine",
   "update", "fix", "show", "make", "with", "into", "and", "for", "from",
