@@ -170,7 +170,7 @@ export async function constructSyntheticProductionRunnerAssembly(
     });
   } catch {
     // Never propagate factory errors/causes or private dependency objects.
-    fail();
+    return fail();
   } finally {
     closed = true;
     ports?.cancel();

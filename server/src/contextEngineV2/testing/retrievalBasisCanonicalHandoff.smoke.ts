@@ -217,7 +217,7 @@ function main(): void {
       assert.deepEqual(d.retrievalBasisPreparation, { status: "not_activated", reason: "metadata_bounds" }); equivalent(d);
       const h = fixture(); h.inventory.files[0]!.semanticFacts!.translationEntries[0]!.value = "First\rSecond";
       assert.deepEqual(prepare(h.input).retrievalBasisPreparation, { status: "not_activated", reason: "metadata_text_profile" });
-      const broken = fixture(); Object.assign(broken.inventory.files[0]!.semanticFacts, { declarations: null });
+      const broken = fixture(); Object.assign(broken.inventory.files[0]!.semanticFacts!, { declarations: null });
       assert.throws(() => prepare(broken.input)); // Malformed metadata is never an eligibility fallback.
       const unicode = fixture(); unicode.inventory.files[0]!.semanticFacts!.translationEntries[0]!.value = "\ud800";
       assert.throws(() => prepare(unicode.input));
