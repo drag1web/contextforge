@@ -26,6 +26,9 @@ import type { InvestigationRunnerDependencies, InvestigationRunnerInput, Investi
 import type { TaskBehaviorObjective } from "../application/taskBehaviorObjective.js";
 import type { TaskSourceWitnessCandidate } from "../application/sourceBehaviorWitness.js";
 import type { GenuineParserIdentity } from "../adapters/extraction/genuineTypeScriptParserAdmission.js";
+import { createSourceSpan, type SourceOffsets } from "../adapters/extraction/extractionSupport.js";
+import { canonicalFiniteDecimal } from "../application/taskBehaviorObjective.js";
+import type { NumericDiscoveryCitation, NumericDiscoveryPreview, NumericDiscoveryPreviewObservation } from "../application/numericDiscoveryPreview.js";
 
 export interface OwnedNumericWitnessRunnerOptions {
   clock: InvestigationRunnerDependencies["clock"];
@@ -86,10 +89,14 @@ export interface OwnedNumericDiscoveryCandidate extends OwnedNumericDecisionCand
 export interface OwnedNumericDiscoveryRun extends Omit<OwnedNumericDecisionRun, "candidates"> {
   readonly candidates: readonly OwnedNumericDiscoveryCandidate[];
 }
+export interface OwnedNumericDiscoveryPreviewRun extends OwnedNumericDiscoveryRun {
+  readonly preview: NumericDiscoveryPreview;
+}
 interface OwnedRunnerControl { revoke(): void; isLiveCandidate(value: unknown): boolean }
 type BooleanRunner = OwnedRunnerControl & { run(input: InvestigationRunnerInput, originalTask: string): Promise<OwnedNumericWitnessRun> };
 type DecisionRunner = OwnedRunnerControl & { run(input: InvestigationRunnerInput, originalTask: string): Promise<OwnedNumericDecisionRun> };
 type DiscoveryRunner = OwnedRunnerControl & { run(input: InvestigationRunnerInput, originalTask: string): Promise<OwnedNumericDiscoveryRun> };
+type DiscoveryPreviewRunner = OwnedRunnerControl & { run(input: InvestigationRunnerInput, originalTask: string): Promise<OwnedNumericDiscoveryPreviewRun> };
 type AnyOwnedCandidate = OwnedNumericNavigationCandidate | OwnedNumericDecisionCandidate | OwnedNumericDiscoveryCandidate;
 type OwnedObjective = TaskBehaviorObjective | NumericDecisionObjective | NumericDecisionDiscoveryObjective;
 const sha = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
@@ -119,6 +126,8 @@ class RequestScope {
   readonly #live = new Set<object>();
   readonly #summaries: AnyOwnedCandidate[] = [];
   readonly #refusals = new Set<string>();
+  #previewCapture: { observation: NumericDiscoveryPreviewObservation; facts: readonly string[]; deadline: number } | undefined;
+  #previewCitationInvalid = false;
   #input: InvestigationRunnerInput | undefined;
   #seed: DeterministicInvestigationSeed | undefined;
   #closed = false;
@@ -128,7 +137,7 @@ class RequestScope {
   #projections = 0;
   readonly extractor: FactExtractorPort;
   readonly hooks: RunnerOwnedAdmission;
-  constructor(readonly options: OwnedNumericWitnessRunnerOptions, readonly objective: OwnedObjective, readonly continuation = false) {
+  constructor(readonly options: OwnedNumericWitnessRunnerOptions, readonly objective: OwnedObjective, readonly continuation = false, readonly previewEnabled = false) {
     let core: FactExtractorPort;
     try {
       this.active();
@@ -372,16 +381,122 @@ class RequestScope {
       readExecutionKey: predecessor.operation.deduplicationKey, parseExecutionKey: operation.deduplicationKey,
       questionIds: q, hypothesisIds: h,
       acceptance: "unaccepted_local_candidate" as const, authority: "none" as const, owner: "not_established" as const, nativeEvidence: "not_promoted" as const };
+    let discoveryCandidate: OwnedNumericDiscoveryCandidate | undefined;
     const candidate: AnyOwnedCandidate = discovery
-      ? freeze<OwnedNumericDiscoveryCandidate>({ ...shared, profile: "request_owned_numeric_decision_navigation/1",
+      ? (discoveryCandidate = freeze<OwnedNumericDiscoveryCandidate>({ ...shared, profile: "request_owned_numeric_decision_navigation/1",
         producer: discovery.observation.producer, semantics: discovery.observation.semantics, ranges: discovery.observation.ranges,
-        objectiveProfile: NUMERIC_DECISION_DISCOVERY_PROFILE, discovery: discovery.relevance })
+        objectiveProfile: NUMERIC_DECISION_DISCOVERY_PROFILE, discovery: discovery.relevance }))
       : witness.profile === NUMERIC_DECISION_PROFILE
       ? freeze<OwnedNumericDecisionCandidate>({ ...shared, profile: "request_owned_numeric_decision_navigation/1",
         producer: witness.producer, semantics: witness.semantics, ranges: witness.ranges })
       : freeze<OwnedNumericNavigationCandidate>({ ...shared, profile: "request_owned_numeric_navigation/1",
         producer: witness.producer, semantics: witness.semantics });
     this.#live.add(candidate); this.#summaries.push(candidate);
+    if (this.previewEnabled && discoveryCandidate !== undefined) this.capturePreview(discoveryCandidate, raw.input, event);
+  }
+  /** Only called after original issuance/session/read/purpose/atomic-commit
+   * admission above. No caller-supplied report or citation enters this method. */
+  private capturePreview(candidate: OwnedNumericDiscoveryCandidate, input: ExtractorInput, event: Commit): void {
+    this.active();
+    const content = input.content, ranges = candidate.ranges, source = candidate.source;
+    const valid = (range: Readonly<SourceOffsets>) => Number.isSafeInteger(range.start) && Number.isSafeInteger(range.end) &&
+      range.start >= 0 && range.end > range.start && range.end <= content.length &&
+      range.start >= ranges.function.start && range.end <= ranges.function.end;
+    const context = { input, extractorId: candidate.producer.id, extractorVersion: candidate.producer.version,
+      method: candidate.producer.method, observedAt: this.options.clock.nowIso() };
+    const citation = (range: Readonly<SourceOffsets>): NumericDiscoveryCitation => {
+      const span = createSourceSpan(context, range);
+      return { source, offsets: { unit: "utf16_code_units", start: range.start, end: range.end, endExclusive: true },
+        coordinates: { unit: "one_based_utf16_columns", startLine: span.startLine, startColumn: span.startColumn,
+          endLine: span.endLine, endColumn: span.endColumn, endExclusive: true }, normalizedSpanSha256: span.excerptHash!.slice(7) };
+    };
+    const ids = [candidate.factId, candidate.definitionFactId, ...candidate.discovery.contextFactIds];
+    const facts = ids.map((id) => event.facts.find((fact) => fact.id === id));
+    if (!this.isLive(candidate) || this.#previewCapture || sha(content) !== source.sourceTextSha256 ||
+      Buffer.byteLength(content, "utf8") !== source.sourceBytes || !valid(ranges.function) || !valid(ranges.parameter) || !valid(ranges.otherwise) ||
+      ranges.branches.length !== candidate.semantics.branches.length || ranges.branches.length < 2 || ranges.branches.length > 6 ||
+      facts.some((fact) => !fact || fact.source.kind !== "source_span") ||
+      !same(facts[0]!.source, createSourceSpan(context, ranges.function)) ||
+      !same(facts[1]!.source, createSourceSpan(context, ranges.function)) ||
+      canonicalFiniteDecimal(content.slice(ranges.otherwise.start, ranges.otherwise.end)) !== candidate.semantics.otherwise ||
+      ranges.branches.some((range, index) => {
+        const branch = candidate.semantics.branches[index]!;
+        return !valid(range.condition) || !valid(range.threshold) || !valid(range.returnValue) ||
+          range.threshold.start < range.condition.start || range.threshold.end > range.condition.end || range.returnValue.start < range.condition.end ||
+          (index > 0 && range.condition.start < ranges.branches[index - 1]!.returnValue.end) || range.returnValue.end > ranges.otherwise.start ||
+          canonicalFiniteDecimal(content.slice(range.threshold.start, range.threshold.end)) !== branch.upperExclusive ||
+          canonicalFiniteDecimal(content.slice(range.returnValue.start, range.returnValue.end)) !== branch.output ||
+          content.slice(range.condition.start, range.condition.end).replace(/\s+/gu, "") !==
+            candidate.discovery.parameterIdentifier + "<" + content.slice(range.threshold.start, range.threshold.end);
+      })) { this.#previewCitationInvalid = true; return; }
+    // Context facts have independently committed, same-parse source spans.
+    // Convert coordinates back to offsets, then require an exact round trip.
+    const contextCitations: NumericDiscoveryPreviewObservation["relevance"]["context"][number][] = [];
+    const offset = (line: number, column: number): number => {
+      if (!Number.isSafeInteger(line) || !Number.isSafeInteger(column) || line < 1 || column < 1) return -1;
+      let current = 1, start = 0;
+      for (let i = 0; i < content.length && current < line; i += 1) if (content[i] === "\n") { current += 1; start = i + 1; }
+      const end = content.indexOf("\n", start), value = start + column - 1;
+      return current === line && value <= (end < 0 ? content.length : end) ? value : -1;
+    };
+    for (const fact of facts.slice(2)) {
+      if (!fact || fact.source.kind !== "source_span") { this.#previewCitationInvalid = true; return; }
+      const span = fact.source, range = { start: offset(span.startLine, span.startColumn), end: offset(span.endLine, span.endColumn) };
+      if (range.start < 0 || range.end <= range.start || range.end > content.length || !same(span, createSourceSpan(context, range))) {
+        this.#previewCitationInvalid = true; return;
+      }
+      contextCitations.push({ factId: fact.id, predicate: fact.predicate, citation: citation(range) });
+    }
+    const observation: NumericDiscoveryPreviewObservation = {
+      task: { originalSha256: candidate.originalTaskSha256, normalizedSha256: candidate.normalizedTaskSha256,
+        runnerSha256: candidate.runnerTaskSha256, objectiveId: candidate.objectiveId, objectiveProfile: candidate.objectiveProfile },
+      requestId: candidate.requestId, investigationId: candidate.investigationId, snapshotId: candidate.snapshotId,
+      lineage: { factId: candidate.factId, definitionFactId: candidate.definitionFactId, readOperationId: candidate.readOperationId,
+        parseOperationId: candidate.parseOperationId, extractorId: candidate.producer.id, extractorVersion: candidate.producer.version },
+      declaration: { identifier: candidate.discovery.functionIdentifier, parameterIdentifier: candidate.discovery.parameterIdentifier, citation: citation(ranges.function) },
+      domain: "finite_number", branches: candidate.semantics.branches.map((branch, index) => ({ ordinal: index + 1, comparator: "<",
+        threshold: branch.upperExclusive, output: branch.output, condition: citation(ranges.branches[index]!.condition),
+        thresholdCitation: citation(ranges.branches[index]!.threshold), outputCitation: citation(ranges.branches[index]!.returnValue) })),
+      otherwise: { output: candidate.semantics.otherwise, outputCitation: citation(ranges.otherwise) },
+      relevance: { basis: "parsed_declarations_and_committed_same_file_calls", inputRoleTokens: candidate.discovery.inputRoleTokens,
+        outputRoleTokens: candidate.discovery.outputRoleTokens, contextIdentifiers: candidate.discovery.contextIdentifiers,
+        context: contextCitations, valuesProvidedByTask: false } };
+    this.#previewCapture = freeze({ deadline: event.input.deadlineMonotonicMs!, facts: facts.map((fact) => stableSerialize(fact)), observation });
+  }
+  /** Settlement only adds the actual stop/coverage metadata to a capture made
+   * while live. It cannot mint from the returned (cloned) investigation DTO. */
+  private preview(investigation: InvestigationRunnerResult): NumericDiscoveryPreview {
+    const unavailable = (reason: Extract<NumericDiscoveryPreview, { status: "unavailable" }>["reason"]): NumericDiscoveryPreview =>
+      freeze({ profile: "numeric_discovery_preview/1", status: "unavailable", reason, stopReason: investigation.stop.reason, authority: "none" });
+    const capture = this.#previewCapture;
+    if (this.options.signal?.aborted || this.options.cancellation.isCancellationRequested() ||
+      (capture && this.options.clock.monotonicMs() >= capture.deadline)) return unavailable("request_not_completed");
+    if (this.#previewCitationInvalid) return unavailable("source_citation_invalid");
+    if (!capture || this.#summaries.length !== 1) return unavailable("no_unique_admitted_observation");
+    const o = capture.observation, ids = [o.lineage.factId, o.lineage.definitionFactId, ...o.relevance.context.map((fact) => fact.factId)];
+    const records = investigation.operationRecords;
+    const reads = records.filter((r) => r.operation.id === o.lineage.readOperationId && r.operation.type === "read_file" && r.status === "completed");
+    const parses = records.filter((r) => r.operation.id === o.lineage.parseOperationId && r.operation.type === "parse_file" && r.status === "completed");
+    if (investigation.investigationId !== o.investigationId || investigation.snapshotId !== o.snapshotId || reads.length !== 1 || parses.length !== 1 ||
+      investigation.budgetState.usage.parsedFiles !== 1 || records.indexOf(reads[0]!) >= records.indexOf(parses[0]!) ||
+      ids.some((id, index) => {
+        const facts = investigation.facts.filter((f) => f.id === id);
+        return facts.length !== 1 || stableSerialize(facts[0]) !== capture.facts[index] || !parses[0]!.producedFactIds.some((produced) => produced === id);
+      })) return unavailable("settled_lineage_mismatch");
+    const numericIds = [o.lineage.factId, o.lineage.definitionFactId];
+    const evidence = investigation.evidence.filter((e) => e.factIds.some((id) => numericIds.includes(id))), evidenceIds = evidence.map((e) => e.id);
+    if (investigation.safeToProject !== false || investigation.stop.safeToProject !== false ||
+      !evidence.some((e) => e.factIds.some((id) => id === o.lineage.factId)) ||
+      evidence.some((e) => e.role !== "context_only" || e.claimId !== undefined) ||
+      investigation.claims.some((claim) => claim.derivation.inputFactIds.some((id) => numericIds.includes(id)) || claim.supportingEvidenceIds.some((id) => evidenceIds.includes(id))) ||
+      investigation.hypotheses.some((h) => h.supportingEvidenceIds.some((id) => evidenceIds.includes(id))) ||
+      investigation.claims.some((claim) => claim.type === "implementation_owner" && claim.status === "supported") ||
+      investigation.questions.some((q) => q.status === "answered") || investigation.findings.some((f) => f.status === "confirmed")) return unavailable("native_authority_conflict");
+    return freeze({ profile: "numeric_discovery_preview/1", status: "available", observation: o,
+      inspection: { admittedFiles: 1, fullyParsedFiles: 1, scope: "one_admitted_source_file", uniqueness: "supported_matches_in_this_file_only",
+        wholeRepositoryCoverage: "not_established", otherImplementations: "not_excluded", unsupportedSourceForms: "not_excluded" },
+      stopReason: investigation.stop.reason, authority: "none", acceptance: "unaccepted_local_candidate", owner: "not_established",
+      nativeTaskAnswer: "not_established", safeToProject: false, lifecycle: "settled_display_data_only" });
   }
   isLive(value: unknown): boolean {
     return !this.#closed && !this.options.signal?.aborted && !this.options.cancellation.isCancellationRequested() &&
@@ -468,7 +583,8 @@ class RequestScope {
     this.#ownedRecords.clear(); this.#input = undefined; this.#seed = undefined;
     this.#custodian.revoke(this.#grant.session, this.#grant.custody);
   }
-  report(investigation: InvestigationRunnerResult): OwnedNumericWitnessRun | OwnedNumericDecisionRun | OwnedNumericDiscoveryRun {
+  discardPreview(): void { this.#previewCapture = undefined; }
+  report(investigation: InvestigationRunnerResult): OwnedNumericWitnessRun | OwnedNumericDecisionRun | OwnedNumericDiscoveryRun | OwnedNumericDiscoveryPreviewRun {
     if (!this.#closed || this.#custodian.state(this.#grant.session, this.#grant.custody) !== "revoked") fail("numeric_admission_cleanup");
     const shared = { investigation, refusals: Object.freeze([...this.#refusals]), parserCalls: this.#calls, closed: true as const, parserRevoked: true as const,
       ...(this.continuation ? { navigation: Object.freeze({ astParses: this.#astParses, relationshipFacts: this.#relationshipFacts, projections: this.#projections }) } : {}) };
@@ -476,7 +592,9 @@ class RequestScope {
       const candidates = this.#summaries.filter((candidate): candidate is OwnedNumericDiscoveryCandidate =>
         "discovery" in candidate && "objectiveProfile" in candidate && candidate.objectiveProfile === NUMERIC_DECISION_DISCOVERY_PROFILE);
       if (candidates.length !== this.#summaries.length) fail("numeric_admission_profile_mismatch");
-      return Object.freeze({ ...shared, candidates: Object.freeze(candidates) });
+      const preview = this.previewEnabled ? this.preview(investigation) : undefined;
+      this.#previewCapture = undefined;
+      return Object.freeze({ ...shared, candidates: Object.freeze(candidates), ...(preview ? { preview } : {}) });
     }
     if (this.objective.profile === NUMERIC_DECISION_OBJECTIVE_PROFILE) {
       const candidates = this.#summaries.filter((candidate): candidate is OwnedNumericDecisionCandidate => candidate.profile === "request_owned_numeric_decision_navigation/1");
@@ -513,11 +631,17 @@ export function createOwnedNumericDecisionDiscoveryRunner(options: OwnedNumericW
   return createOwnedRunner(options, true, true, true);
 }
 
+/** Separate opt-in capture, not report/candidate conversion. */
+export function createOwnedNumericDiscoveryPreviewCaptureRunner(options: OwnedNumericWitnessRunnerOptions): DiscoveryPreviewRunner {
+  return createOwnedRunner(options, true, true, true, true);
+}
+
 function createOwnedRunner(options: OwnedNumericWitnessRunnerOptions, continuation: boolean): BooleanRunner;
 function createOwnedRunner(options: OwnedNumericWitnessRunnerOptions, continuation: true, decision: true): DecisionRunner;
 function createOwnedRunner(options: OwnedNumericWitnessRunnerOptions, continuation: true, decision: true, discovery: true): DiscoveryRunner;
-function createOwnedRunner(options: OwnedNumericWitnessRunnerOptions, continuation: boolean, decision = false, discovery = false):
-  OwnedRunnerControl & { run(input: InvestigationRunnerInput, originalTask: string): Promise<OwnedNumericWitnessRun | OwnedNumericDecisionRun | OwnedNumericDiscoveryRun> } {
+function createOwnedRunner(options: OwnedNumericWitnessRunnerOptions, continuation: true, decision: true, discovery: true, preview: true): DiscoveryPreviewRunner;
+function createOwnedRunner(options: OwnedNumericWitnessRunnerOptions, continuation: boolean, decision = false, discovery = false, preview = false):
+  OwnedRunnerControl & { run(input: InvestigationRunnerInput, originalTask: string): Promise<OwnedNumericWitnessRun | OwnedNumericDecisionRun | OwnedNumericDiscoveryRun | OwnedNumericDiscoveryPreviewRun> } {
   if (!options || typeof options !== "object" || isProxy(options) || Object.getPrototypeOf(options) !== Object.prototype ||
     Reflect.ownKeys(options).some((key) => typeof key !== "string" ||
       !["clock", "cancellation", "repositoryReader", "repositorySearch", "signal"].includes(key) ||
@@ -526,12 +650,12 @@ function createOwnedRunner(options: OwnedNumericWitnessRunnerOptions, continuati
   let used = false, revoked = false;
   let scope: RequestScope | undefined;
   return Object.freeze({
-    async run(input: InvestigationRunnerInput, originalTask: string): Promise<OwnedNumericWitnessRun | OwnedNumericDecisionRun | OwnedNumericDiscoveryRun> {
+    async run(input: InvestigationRunnerInput, originalTask: string): Promise<OwnedNumericWitnessRun | OwnedNumericDecisionRun | OwnedNumericDiscoveryRun | OwnedNumericDiscoveryPreviewRun> {
       if (used || revoked) fail("numeric_admission_closed");
       used = true;
       const parsed = discovery ? parseNumericDecisionDiscoveryObjective(originalTask) : decision ? parseNumericDecisionObjective(originalTask) : parseTaskBehaviorObjective(originalTask);
       if (parsed.status !== "accepted") fail("numeric_admission_objective");
-      scope = new RequestScope(captured, parsed.objective, continuation);
+      scope = new RequestScope(captured, parsed.objective, continuation, preview);
       try {
         const runner = createInvestigationRunner({ clock: captured.clock, cancellation: captured.cancellation,
           repositoryReader: captured.repositoryReader, repositorySearch: captured.repositorySearch,
@@ -539,9 +663,10 @@ function createOwnedRunner(options: OwnedNumericWitnessRunnerOptions, continuati
           plannerSignal: captured.signal, ownedAdmission: scope.hooks });
         const result = await runner.run(input);
         return scope.report(result);
-      } finally { scope.close(); }
+      } catch (error) { scope.discardPreview(); throw error; }
+      finally { scope.close(); }
     },
-    revoke() { revoked = true; scope?.close(); },
+    revoke() { revoked = true; scope?.discardPreview(); scope?.close(); },
     isLiveCandidate(value: unknown): boolean { return scope?.isLive(value) ?? false; },
   });
 }
