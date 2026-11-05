@@ -69,6 +69,7 @@ import type {
 import { createDeterministicInvestigationPlanner } from "./deterministicInvestigationPlanner.js";
 import { deriveGroundedOperationCandidates } from "./deterministicInvestigationPlanner.js";
 import { createDeterministicInvestigationInterpreter } from "./deterministicInvestigationInterpreter.js";
+import { createRequestPurposeInvestigation, type RequestPurposeScope } from "./requestPurpose.js";
 import { createDeterministicOperationQueue } from "./deterministicOperationQueue.js";
 import { evaluateInvestigationQuestions } from "./deterministicQuestionEvaluator.js";
 import { assertExtractionResultBoundToInput } from "./extractionResultBoundary.js";
@@ -215,6 +216,8 @@ interface OperationOutcome {
   repositoryChanged: boolean;
   safetyBlocked: boolean;
   error?: InvestigationOperationRecord["error"];
+  /** Internal opaque staging handles, never copied into a result/diagnostic. */
+  purposeContributors?: readonly object[];
 }
 
 function safeOperationError(
@@ -1312,6 +1315,7 @@ async function executeOperation(
   operation: InvestigationOperation,
   readCache: Map<FileDescriptor["id"], ReadCacheEntry>,
   checkpoint: () => void,
+  purpose?: { scope: RequestPurposeScope; ticket: object },
 ): Promise<OperationOutcome> {
   checkpoint();
   const constrainedPath =
@@ -1389,6 +1393,7 @@ async function executeOperation(
           ),
       )
       .slice(0, input.plannerPolicy.searchResultLimit);
+    purpose?.scope.stageSearchSelection(purpose.ticket, results);
     const outcome = emptyOutcome(operation);
     outcome.consideredPaths = results.map((result) => result.path);
     outcome.evidence = results
@@ -1480,6 +1485,7 @@ async function executeOperation(
       fileBytes: result.bytesRead,
     });
     if (operation.type === "read_file") {
+      purpose?.scope.stageRead(purpose.ticket, result);
       readCache.set(file.id, { result: cloneDomainValue(result) });
       const ownerClaimIds = new Set(state.claims
         .filter((claim) => claim.type === "implementation_owner")
@@ -1560,6 +1566,7 @@ async function executeOperation(
       };
     }
     let cached = readCache.get(file.id)?.result;
+    if (purpose && operation.type === "parse_file") purpose.scope.validateParse(purpose.ticket, cached);
     let readBytes = 0;
     let fileReads = 0;
     if (!cached) {
@@ -1725,6 +1732,7 @@ async function executeOperation(
     const outcome = emptyOutcome(operation);
     outcome.entities = entities;
     outcome.facts = facts;
+    if (purpose && operation.type === "parse_file") outcome.purposeContributors = purpose.scope.stageParsedFacts(purpose.ticket, facts);
     outcome.evidence = evidence;
     outcome.consideredPaths = [file.normalizedPath];
     outcome.readPaths = fileReads > 0 ? [file.normalizedPath] : [];
@@ -1915,6 +1923,8 @@ export function createInvestigationRunner(
       // Only a trusted explicit assembly installs this request-local seam.
       // Always close it, including input rejection and cancellation paths.
       const ownedAdmission = dependencies.ownedAdmission;
+      let purposeScope: RequestPurposeScope | undefined;
+      let purposeSubject: InvestigationRunnerResult | Error | undefined;
       try {
       let input: InvestigationRunnerInput;
       try {
@@ -1955,8 +1965,14 @@ export function createInvestigationRunner(
         checkCancellation(true);
       };
       checkCancellation(true);
+      const interpretedPurpose = input.request && !ownedAdmission
+        ? createRequestPurposeInvestigation(input, {
+            cancelled: () => dependencies.cancellation.isCancellationRequested() || dependencies.plannerSignal?.aborted === true,
+            now: () => dependencies.clock.monotonicMs(),
+          }) : undefined;
+      purposeScope = interpretedPurpose?.scope;
       const seed = input.request
-        ? createDeterministicInvestigationInterpreter().interpret(input.request)
+        ? interpretedPurpose?.seed ?? createDeterministicInvestigationInterpreter().interpret(input.request)
         : {
             questions: [],
             claims: [],
@@ -1966,6 +1982,12 @@ export function createInvestigationRunner(
             rationale: [],
           };
       ownedAdmission?.begin(input, seed);
+      const requestPlanner = purposeScope
+        ? createDeterministicInvestigationPlanner(undefined, operation => purposeScope!.canPlan(operation))
+        : deterministicPlanner;
+      const requestActionPlanner = purposeScope && !dependencies.planner && !dependencies.actionPlanner
+        ? { proposeNextOperations: async (state: Parameters<DeterministicInvestigationPlanner["proposeNextOperations"]>[0]) => requestPlanner.proposeNextOperations(state) }
+        : planner;
       const initialQuestions = mergeRecords(
         input.questions,
         seed.questions,
@@ -2251,7 +2273,8 @@ export function createInvestigationRunner(
           decision: "stop",
           stopReason: stop.reason,
         });
-        return finalResult(input, state, stop);
+        purposeSubject = finalResult(input, state, stop);
+        return purposeSubject;
       }
 
       while (!stop) {
@@ -2273,7 +2296,7 @@ export function createInvestigationRunner(
         const plannerState = plannerStateFor(input, state);
         const preparedStep = dependencies.actionPlanner === undefined &&
           dependencies.planner === undefined
-          ? deterministicPlanner.prepareNextOperations?.(plannerState)
+          ? requestPlanner.prepareNextOperations?.(plannerState)
           : undefined;
         let plan: DeterministicInvestigationPlan;
         if (preparedStep) {
@@ -2284,7 +2307,7 @@ export function createInvestigationRunner(
           plan = preparedStep.plan;
         } else {
           refreshGroundedOperationCandidates(input, state);
-          plan = await planner.proposeNextOperations(
+          plan = await requestActionPlanner.proposeNextOperations(
             plannerStateFor(input, state),
             dependencies.plannerSignal,
           );
@@ -2374,6 +2397,7 @@ export function createInvestigationRunner(
           });
           const operationStartedAt = dependencies.clock.nowIso();
           assertCanonicalUtcTimestamp(operationStartedAt, "Operation start timestamp");
+          const purposeTicket = purposeScope?.start(operation);
           let outcome: OperationOutcome;
           try {
             outcome = await executeOperation(
@@ -2383,6 +2407,7 @@ export function createInvestigationRunner(
               operation,
               readCache,
               checkpoint,
+              purposeScope && purposeTicket ? { scope: purposeScope, ticket: purposeTicket } : undefined,
             );
             checkCancellation(true);
           } catch (error) {
@@ -2684,6 +2709,10 @@ export function createInvestigationRunner(
             producedFactIds: record.producedFactIds,
             producedEvidenceIds: record.producedEvidenceIds,
           });
+          if (purposeScope && purposeTicket) {
+            checkCancellation(true);
+            purposeScope.finish(purposeTicket, record, outcome.status === "completed" ? outcome.candidates : [], producedFacts, outcome.purposeContributors);
+          }
           if (ownedAdmission) {
             checkCancellation(true);
             const file = operation.type === "parse_file"
@@ -2722,8 +2751,13 @@ export function createInvestigationRunner(
           "Investigation runner ended without a canonical stop decision.",
         );
       }
-      return finalResult(input, state, stop);
+      purposeSubject = finalResult(input, state, stop);
+      return purposeSubject;
+      } catch (error) {
+        if (error instanceof Error) purposeSubject = error;
+        throw error;
       } finally {
+        purposeScope?.settle(purposeSubject);
         ownedAdmission?.close();
       }
     },

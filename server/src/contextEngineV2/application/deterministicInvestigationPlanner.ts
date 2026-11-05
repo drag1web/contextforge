@@ -314,7 +314,7 @@ function normalizeModuleQuery(value: string): string | null {
   return final && final.length > 0 ? final : null;
 }
 
-function moduleSpecifierFromFact(fact: FactRecord): string | null {
+export function moduleSpecifierFromFact(fact: FactRecord): string | null {
   if (fact.kind !== "relation") return null;
   const value = fact.object.attributes?.moduleSpecifier;
   return typeof value === "string" ? normalizeModuleQuery(value) : null;
@@ -768,13 +768,15 @@ function planFromGroundedCandidates(
 function prepareNextOperations(
   rawState: Readonly<DeterministicPlannerState>,
   navigationSource?: ActiveNumericNavigationSource,
+  purposeEligible?: (operation: InvestigationOperation) => boolean,
 ): DeterministicInvestigationPlannerStep {
   // Authenticate against original request-owned references BEFORE DTO cloning.
   const navigation = navigationSource?.(rawState) ?? [];
   const state = cloneDomainValue(rawState as DeterministicPlannerState);
   validatePolicy(state.policy);
   validateOperationRecords(state);
-  const candidates = synthesizeGroundedCandidates(state, navigation);
+  const candidates = synthesizeGroundedCandidates(state, navigation)
+    .filter(candidate => purposeEligible?.(candidate.operation) ?? true);
   return cloneDomainValue({
     // Do not downgrade unselected private continuations to ordinary seeds.
     // The active request source must reissue/revalidate them next round.
@@ -783,8 +785,11 @@ function prepareNextOperations(
   });
 }
 
-export function createDeterministicInvestigationPlanner(navigationSource?: ActiveNumericNavigationSource): DeterministicInvestigationPlanner {
-  const prepare = (state: Readonly<DeterministicPlannerState>) => prepareNextOperations(state, navigationSource);
+export function createDeterministicInvestigationPlanner(
+  navigationSource?: ActiveNumericNavigationSource,
+  purposeEligible?: (operation: InvestigationOperation) => boolean,
+): DeterministicInvestigationPlanner {
+  const prepare = (state: Readonly<DeterministicPlannerState>) => prepareNextOperations(state, navigationSource, purposeEligible);
   return {
     prepareNextOperations: prepare,
     proposeNextOperations(rawState) {
