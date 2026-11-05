@@ -53,7 +53,7 @@ const OUTCOMES = new Set([
   "insufficient_evaluation_data", "v2_execution_failure",
 ]);
 const STOP_REASONS = new Set([
-  "sufficient_evidence", "clarification_required", "no_grounded_lead", "contradictory_evidence",
+  "sufficient_evidence", "clarification_required", "no_grounded_lead", "no_productive_continuation", "contradictory_evidence",
   "operation_budget_exhausted", "file_budget_exhausted", "byte_budget_exhausted",
   "time_budget_exhausted", "planner_round_budget_exhausted", "repository_snapshot_truncated",
   "repository_changed", "safety_blocked", "internal_error",

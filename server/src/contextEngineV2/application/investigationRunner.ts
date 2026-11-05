@@ -2248,11 +2248,14 @@ export function createInvestigationRunner(
           InvestigationRunnerTraceEvent,
           { type: "stop_checked" }
         >["stage"],
+        eligibleDeterministicOperationsExhausted = false,
       ): InvestigationStop | null => {
+        checkCancellation(true);
         synchronizeWallTime();
         const decision = stopPolicy.evaluate(
           stopState(input, state),
           state.validationContext,
+          eligibleDeterministicOperationsExhausted,
         );
         state.trace.push({
           type: "stop_checked",
@@ -2345,7 +2348,17 @@ export function createInvestigationRunner(
         if (!plan.productive) {
           state.searchExhausted = true;
           state.budgetState = applyOperationCost(state.budgetState, plannerRoundCost);
-          stop = checkStop("after_planning");
+          // This synchronous request-owned Planner applies purpose, retry and
+          // resolved-gap policy before a positive-size selection. Prior queue work,
+          // graph commits and purpose delegation have all been awaited here.
+          // Empty custom/asynchronous or owned-admission plans prove no exhaustion.
+          const eligibleDeterministicOperationsExhausted =
+            purposeScope !== undefined && ownedAdmission === undefined &&
+            dependencies.planner === undefined && dependencies.actionPlanner === undefined &&
+            preparedStep !== undefined && plan.operations.length === 0 &&
+            !state.operationRecords.some((record) =>
+              record.status === "proposed" || record.status === "scheduled" || record.status === "running");
+          stop = checkStop("after_planning", eligibleDeterministicOperationsExhausted);
           continue;
         }
         stop = checkStop("after_planning");

@@ -66,6 +66,8 @@ export interface StopPolicy {
   evaluate(
     state: Readonly<StopPolicyState>,
     validatedContext?: ValidatedDomainContext,
+    /** Trusted Runner scheduling observation, never purpose or source authority. */
+    eligibleDeterministicOperationsExhausted?: boolean,
   ): StopDecision;
 }
 
@@ -597,7 +599,10 @@ export function createStopPolicy(
   envelopeDiagnostics?: ValidatedDomainEnvelopeDiagnostics,
 ): StopPolicy {
   return {
-    evaluate(rawState, validatedContext) {
+    evaluate(rawState, validatedContext, eligibleDeterministicOperationsExhausted = false) {
+      if (typeof eligibleDeterministicOperationsExhausted !== "boolean") {
+        throw new InvestigationDomainError("invalid_record", "Deterministic exhaustion must be boolean.");
+      }
       const state = validateState(
         rawState as StopPolicyState,
         validatedContext,
@@ -766,6 +771,21 @@ export function createStopPolicy(
           false,
           blockingGaps,
           [],
+        );
+      }
+      if (
+        eligibleDeterministicOperationsExhausted &&
+        state.searchExhausted &&
+        currentSupportingEvidence &&
+        blockingContradictions.length === 0
+      ) {
+        return stop(
+          state,
+          "no_productive_continuation",
+          "Supporting evidence remains, but no eligible grounded deterministic continuation is available.",
+          false,
+          blockingGaps,
+          blockingContradictions,
         );
       }
       return {

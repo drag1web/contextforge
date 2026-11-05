@@ -22,7 +22,7 @@ const EXTRACTORS = ["typescript-javascript-fact-extractor", "package-manifest-fa
 const TYPES = ["search_paths", "search_text", "search_symbols", "read_file", "read_range", "parse_file",
   "inspect_manifest", "follow_relationship", "evaluate_absence", "inspect_git_context"] as const;
 const STATUSES = ["proposed", "scheduled", "running", "completed", "failed", "skipped", "blocked", "deduplicated"] as const;
-const STOPS = ["sufficient_evidence", "clarification_required", "no_grounded_lead", "contradictory_evidence", "operation_budget_exhausted",
+const STOPS = ["sufficient_evidence", "clarification_required", "no_grounded_lead", "no_productive_continuation", "contradictory_evidence", "operation_budget_exhausted",
   "file_budget_exhausted", "byte_budget_exhausted", "time_budget_exhausted", "planner_round_budget_exhausted", "repository_snapshot_truncated",
   "repository_changed", "safety_blocked", "internal_error"] as const;
 const COSTS = ["operations", "fileReads", "fileBytes", "parsedFiles", "relationshipHops", "plannerRounds", "wallTimeMs"] as const;

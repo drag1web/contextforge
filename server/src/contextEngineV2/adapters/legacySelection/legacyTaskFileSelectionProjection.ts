@@ -101,6 +101,7 @@ const STOP_REASONS = new Set([
   "sufficient_evidence",
   "clarification_required",
   "no_grounded_lead",
+  "no_productive_continuation",
   "contradictory_evidence",
   "operation_budget_exhausted",
   "file_budget_exhausted",
