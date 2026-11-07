@@ -69,7 +69,7 @@ import type {
 import { createDeterministicInvestigationPlanner } from "./deterministicInvestigationPlanner.js";
 import { deriveGroundedOperationCandidates } from "./deterministicInvestigationPlanner.js";
 import { createDeterministicInvestigationInterpreter } from "./deterministicInvestigationInterpreter.js";
-import { createRequestPurposeInvestigation, type RequestPurposeScope } from "./requestPurpose.js";
+import { createRequestPurposeInvestigation, RequestPurposeError, type RequestPurposeScope } from "./requestPurpose.js";
 import { createDeterministicOperationQueue } from "./deterministicOperationQueue.js";
 import { evaluateInvestigationQuestions } from "./deterministicQuestionEvaluator.js";
 import { assertExtractionResultBoundToInput } from "./extractionResultBoundary.js";
@@ -1212,6 +1212,23 @@ function failedOutcome(
   };
 }
 
+function safetyBlockedOutcome(snapshotId: SnapshotId, operation: InvestigationOperation): OperationOutcome {
+  return {
+    ...failedOutcome(operation, "safety_blocked", "Operation is not permitted by its safety classification."),
+    status: "blocked",
+    safetyBlocked: true,
+    gaps: [
+      operationGap(
+        snapshotId,
+        operation,
+        "safety_restricted",
+        "A grounded repository operation is blocked by access safety policy.",
+        ["authorization", "finding", "projection"],
+      ),
+    ],
+  };
+}
+
 async function executeRead(
   dependencies: InvestigationRunnerDependencies,
   input: InvestigationRunnerInput,
@@ -1354,20 +1371,7 @@ async function executeOperation(
     );
   }
   if (operation.safetyClassification !== "safe") {
-    return {
-      ...failedOutcome(operation, "safety_blocked", "Operation is not permitted by its safety classification."),
-      status: "blocked",
-      safetyBlocked: true,
-      gaps: [
-        operationGap(
-          input.snapshot.id,
-          operation,
-          "safety_restricted",
-          "A grounded repository operation is blocked by access safety policy.",
-          ["authorization", "finding", "projection"],
-        ),
-      ],
-    };
+    return safetyBlockedOutcome(input.snapshot.id, operation);
   }
   if (
     operation.type === "search_paths" ||
@@ -2410,10 +2414,26 @@ export function createInvestigationRunner(
           });
           const operationStartedAt = dependencies.clock.nowIso();
           assertCanonicalUtcTimestamp(operationStartedAt, "Operation start timestamp");
-          const purposeTicket = purposeScope?.start(operation);
+          let purposeTicket: object | undefined;
+          let deniedRead: OperationOutcome | undefined;
+          try {
+            purposeTicket = purposeScope?.start(operation);
+          } catch (error) {
+            // Start checks causal issuance and lifecycle before descriptor access.
+            // Only canonicalize this denial when the snapshot proves the read is blocked.
+            if (!(error instanceof RequestPurposeError) ||
+              error.reason !== "unauthorized_source_selection" ||
+              operation.type !== "read_file" || operation.safetyClassification !== "blocked") throw error;
+            const file = fileForPath(input.snapshot.files, operation.path);
+            if (file?.secretRisk !== "known" || file.snapshotId !== input.snapshot.id ||
+              file.path !== operation.path ||
+              pathMatchesNegativeConstraints(operation.path, input.request?.negativeConstraints ?? [])) throw error;
+            deniedRead = safetyBlockedOutcome(input.snapshot.id, operation);
+            deniedRead.actualCost = canonicalCost(operation, { fileReads: 0, fileBytes: 0 });
+          }
           let outcome: OperationOutcome;
           try {
-            outcome = await executeOperation(
+            outcome = deniedRead ?? await executeOperation(
               dependencies,
               input,
               state,

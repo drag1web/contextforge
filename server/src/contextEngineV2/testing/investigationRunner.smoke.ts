@@ -3022,6 +3022,84 @@ scenario("107. wildcard negative path blocks search lead read and parse", async 
   );
 });
 
+// Shared by the four request-owned denial scenarios below.
+async function assertDeniedRead(
+  input: InvestigationRunnerInput,
+  reason: "missing_causal_issuance" | "unauthorized_source_selection",
+  options: Parameters<typeof createRunnerHarness>[1] = {},
+): Promise<void> {
+  const { RequestPurposeError, inspectRequestPurpose } = await import("../application/requestPurpose.js");
+  let parserCalls = 0;
+  const { runner, adapter, graphStore } = createRunnerHarness(input.snapshot, {
+    ...options,
+    factExtractor: {
+      id: "fixture.denied-read",
+      version: "1",
+      supports: () => true,
+      async extract() {
+        parserCalls++;
+        throw new Error("Denied source must not reach the extractor.");
+      },
+    },
+  });
+  await assertRejects(() => runner.run(input), (error) => {
+    if (!(error instanceof RequestPurposeError) || error.code !== "invalid_input" || error.reason !== reason) {
+      return false;
+    }
+    const audit = inspectRequestPurpose(error);
+    assert.ok(audit);
+    assert.equal(audit.requestId, input.request?.requestId);
+    assert.equal(audit.investigationId, input.investigationId);
+    assert.equal(audit.snapshotId, input.snapshot.id);
+    const readId = readOperation(input.snapshot).id;
+    assert.equal(audit.events.some((event) =>
+      event.type === "interpretation_root" && event.operationId === readId
+    ), reason === "unauthorized_source_selection");
+    assert.ok(audit.events.some((event) => event.type === "purpose_rejected" && event.reason === reason));
+    assert.equal(audit.events.some((event) => event.type === "purpose_issued"), false);
+    assert.equal(audit.state, "settled");
+    assert.equal(audit.retainedTickets, 0);
+    assert.equal(audit.retainedSources, 0);
+    assert.equal(audit.retainedContributors, 0);
+    return true;
+  });
+  assert.equal(adapter.callCounts.readFile, 0);
+  assert.equal(adapter.callCounts.readRange, 0);
+  assert.equal(parserCalls, 0);
+  const trace = await graphStore.exportTrace(input.snapshot.id);
+  assert.deepEqual(trace.entities, []);
+  assert.deepEqual(trace.facts, []);
+}
+
+async function assertDeniedExactRead(
+  fixture: ReturnType<typeof repositoryFixture>,
+  path: string,
+  task: string,
+): Promise<void> {
+  const request = requestFor(fixture.snapshot, { task, explicitTargets: [{ kind: "path", path }] });
+  // Match the structured fixture's request and Planner policy while keeping the
+  // adapter and graph accessible after the Runner rejects.
+  const selectedBudget = budget({
+    maxOperations: 60,
+    maxFileReads: 30,
+    maxParsedFiles: 30,
+    maxRelationshipHops: 20,
+    maxPlannerRounds: 40,
+  });
+  request.budget = selectedBudget;
+  await assertDeniedRead(baseInput(fixture.snapshot, {
+    request,
+    budget: selectedBudget,
+    plannerPolicy: {
+      maxOperationsPerRound: 1,
+      searchResultLimit: 20,
+      maxFailedOperationRetries: 1,
+    },
+  }), "unauthorized_source_selection", {
+    adapter: new InMemoryRepositoryInvestigationAdapter(fixture.snapshot, fixture.adapterFiles),
+  });
+}
+
 scenario("108. exact negative path blocks caller-seeded read at execution boundary", async () => {
   const source = snapshot({ suffix: "negative-exact", path: "src/private.ts" });
   const candidate = readOperation(source);
@@ -3043,11 +3121,10 @@ scenario("108. exact negative path blocks caller-seeded read at execution bounda
       productive: state.operationRecords.length === 0,
     }),
   };
-  const { adapter } = await runInput(baseInput(source, {
+  await assertDeniedRead(baseInput(source, {
     request,
     operationCandidates: [candidate],
-  }), { planner });
-  assert.equal(adapter.callCounts.readFile, 0);
+  }), "missing_causal_issuance", { planner });
 });
 
 scenario("109. excluded path is removed from derived operation candidates", () => {
@@ -5278,13 +5355,12 @@ scenario("181. vague documentation task gains no exact-document authority", asyn
 });
 
 scenario("182. generated documentation target remains non-editable", async () => {
-  const { result } = await runExactDocumentationFixture({
-    suffix: "document-generated",
-    path: "docs/generated.md",
-    generated: true,
-  });
-  assert.equal(result.facts.some((fact) => fact.predicate === DOCUMENT_IDENTITY_PREDICATE), false);
-  assert.equal(result.findings.some((finding) => finding.authorizationHint === "eligible"), false);
+  const path = "docs/generated.md";
+  const fixture = repositoryFixture("document-generated", [
+    { path, content: "# Documentation\n\nCurrent guidance.\n", kind: "documentation", generated: true },
+    { path: "src/application.ts", content: "export const application = true;\n", kind: "source" },
+  ]);
+  await assertDeniedExactRead(fixture, path, `Update ${path} with bounded documentation text.`);
 });
 
 scenario("183. explicit negative document path blocks document identity", async () => {
@@ -5426,12 +5502,12 @@ scenario("192. vague configuration task gains no exact-configuration authority",
 });
 
 scenario("193. generated configuration target remains non-editable", async () => {
-  const { result } = await runExactConfigurationFixture({
-    suffix: "configuration-generated",
-    path: "config/generated.json",
-    generated: true,
-  });
-  assert.equal(result.facts.some((fact) => fact.predicate === CONFIGURATION_IDENTITY_PREDICATE), false);
+  const path = "config/generated.json";
+  const fixture = repositoryFixture("configuration-generated", [
+    { path, content: '{"maxItems":25}\n', kind: "configuration", generated: true },
+    { path: "src/application.ts", content: "export const application = true;\n", kind: "source" },
+  ]);
+  await assertDeniedExactRead(fixture, path, `In ${path} set maxItems to 50.`);
 });
 
 scenario("194. secret-bearing configuration target cannot obtain configuration identity", async () => {
@@ -5791,19 +5867,32 @@ scenario("211. genuine different-file symbol ambiguity remains fail closed", asy
 });
 
 scenario("212. unsafe exact source files cannot produce source identity", async () => {
-  const generated = await runExactSourceFixture({ suffix: "source-generated", generated: true });
+  const path = "src/example.ts";
+  for (const [suffix, descriptor] of [
+    ["source-generated", { generated: true }],
+    ["source-unreadable", { readable: false }],
+  ] as const) {
+    const fixture = repositoryFixture(suffix, [{
+      path,
+      content: "export function targetFunction() { return true; }\n",
+      kind: "source",
+      ...descriptor,
+    }]);
+    await assertDeniedExactRead(fixture, path, `In ${path} change the bounded implementation.`);
+  }
+
   const secret = await runExactSourceFixture({ suffix: "source-secret", secretRisk: "known" });
-  const unreadable = await runExactSourceFixture({ suffix: "source-unreadable", readable: false });
+  assert.equal(secret.result.stop.reason, "safety_blocked");
   const negative = await runExactSourceFixture({
     suffix: "source-negative",
     task: "Edit src/example.ts, but do not modify src/example.ts.",
     negativeConstraints: [{ kind: "path", pattern: "src/example.ts" }],
   });
-  for (const run of [generated, secret, unreadable, negative]) {
+  for (const run of [secret, negative]) {
+    assert.equal(run.adapter.callCounts.readFile, 0);
     assert.equal(run.result.facts.some((fact) => fact.predicate === SOURCE_IDENTITY_PREDICATE), false);
   }
   assert.equal(secret.result.findings.some((finding) => finding.authorizationHint === "eligible"), false);
-  assert.equal(unreadable.result.findings.some((finding) => finding.authorizationHint === "eligible"), false);
   assert.equal(negative.result.findings.some((finding) => finding.authorizationHint === "eligible"), false);
 });
 

@@ -32,6 +32,7 @@ interface Grant {
 interface ImportContributor {
   id: string; producer: Execution; fact: FactRecord; factDigest: string;
   source: SourceBinding; target: SourceBinding; operation: InvestigationOperation;
+  searchOperation: InvestigationOperation;
 }
 interface Execution {
   operation: InvestigationOperation; receiptId: string; parents: string[];
@@ -161,8 +162,18 @@ class RequestPurposeScope {
       operation.hypothesisIds.some(id => !hypotheses.has(id))) return [];
     if (grants.some(g => g.continuation)) {
       // Do not union one contributor's purpose into another target's grant.
-      grants = grants.filter(g => g.continuation && same(purpose(g.operation), purpose(operation)));
-      if (new Set(grants.map(g => g.continuation!.target.fileId)).size !== 1) return [];
+      if (grants.some(g => g.continuation && (g.continuation.producer.phase !== "completed" ||
+        digest(stableSerialize(g.continuation.fact)) !== g.continuation.factDigest))) return [];
+      grants = grants.filter(g => g.continuation && same(purpose(g.operation), purpose(operation)) &&
+        g.continuation.producer.phase === "completed" &&
+        digest(stableSerialize(g.continuation.fact)) === g.continuation.factDigest);
+      if (search(operation)) {
+        if (new Set(grants.map(g => g.continuation!.target.fileId)).size !== 1) return [];
+      } else if (operation.type === "follow_relationship") {
+        if (operation.maxHops !== 1 || operation.predicates.length !== 1 || grants.some(g =>
+          g.continuation!.fact.kind !== "relation" || g.continuation!.fact.subject.id !== operation.fromEntityId ||
+          g.continuation!.fact.predicate !== operation.predicates[0])) return [];
+      } else return [];
     }
     return grants;
   }
@@ -183,6 +194,12 @@ class RequestPurposeScope {
       source = grants.find(g => g.source)?.source ?? descriptor;
       if (!same(descriptor, { snapshotId: source.snapshotId, fileId: source.fileId, path: source.path, descriptorFingerprint: source.descriptorFingerprint })) this.fail("source_binding_mismatch");
       if (operation.type === "parse_file" && (!source.sourceSha256 || !grants.every(g => g.parentReceiptId !== null))) this.fail("missing_read_ancestry");
+    } else if (operation.type === "follow_relationship") {
+      source = grants[0]?.source;
+      if (!source?.sourceSha256 || !grants.every(g => g.continuation && g.parentReceiptId &&
+        same(g.source, source) && same(this.descriptor(g.continuation.target.path), {
+          snapshotId: g.continuation.target.snapshotId, fileId: g.continuation.target.fileId,
+          path: g.continuation.target.path, descriptorFingerprint: g.continuation.target.descriptorFingerprint }))) this.fail("relationship_source_mismatch");
     }
     const ticket = Object.freeze(Object.create(null)) as object;
     const execution: Execution = { operation: cloneDomainValue(operation), receiptId: randomUUID(),
@@ -239,28 +256,49 @@ class RequestPurposeScope {
     if (execution.operation.type !== "parse_file" || !execution.parseVerified || !source?.sourceSha256 || execution.factsStaged) this.fail("unverified_contributor_producer");
     execution.factsStaged = true;
     const handles: object[] = [], seen = new Set<string>();
+    const groups = new Map<string, Array<{ fact: FactRecord; target?: FileDescriptor; query: string | null }>>();
     for (const fact of facts) {
-      if (fact.kind !== "relation" || fact.predicate !== "imports" || fact.status !== "active") continue;
+      if (fact.kind !== "relation" || !["imports", "re_exports"].includes(fact.predicate) || fact.status !== "active") continue;
       if (fact.snapshotId !== this.#snapshotId || fact.provenance.operationId !== execution.operation.id ||
+        !["parser", "compiler_api"].includes(fact.provenance.method) ||
         fact.source.kind !== "source_span" || fact.source.snapshotId !== source.snapshotId || fact.source.fileId !== source.fileId ||
         fact.source.path !== source.path || fact.source.contentFingerprint !== source.descriptorFingerprint || fact.subject.fileId !== source.fileId ||
         fact.subject.snapshotId !== this.#snapshotId || fact.object.snapshotId !== this.#snapshotId || seen.has(fact.id)) this.fail("contributor_source_mismatch");
       seen.add(fact.id);
       const query = moduleSpecifierFromFact(fact), specifier = fact.object.attributes?.moduleSpecifier;
       const target = typeof specifier === "string" ? resolveExplicitRelativeImport(source.path, specifier, [...this.#files.values()]) : undefined;
-      if (!query || !target) { this.event("continuation_unavailable", { factId: fact.id, reason: "unresolved_exact_target" }); continue; }
-      const targetBinding = this.descriptor(target.normalizedPath);
-      const operation = createDeterministicOperation(this.#snapshotId as InvestigationRunnerInput["snapshot"]["id"], {
-        type: "search_paths", query, reason: "Resolve an exact module specifier observed in an active relationship fact.",
-        questionIds: [...execution.operation.questionIds], hypothesisIds: [...execution.operation.hypothesisIds], priority: 65,
-        estimatedCost: { ...ZERO_OPERATION_COST, operations: 1 }, safetyClassification: "safe",
-      });
-      const contributor: ImportContributor = { id: randomUUID(), producer: execution, fact, factDigest: digest(stableSerialize(fact)),
-        source: { ...source }, target: targetBinding, operation };
-      const handle = Object.freeze(Object.create(null)) as object;
-      this.#contributors.set(handle, contributor); this.#contributorCount++; handles.push(handle);
-      this.event("contributor_staged", { contributorId: contributor.id, factId: fact.id, producerOperationId: execution.operation.id,
-        producerReceiptId: execution.receiptId, operationId: operation.id, source: publicSource(source), target: publicSource(targetBinding) });
+      const key = `${fact.subject.id}\0${fact.predicate}`;
+      groups.set(key, [...(groups.get(key) ?? []), { fact, target, query }]);
+    }
+    for (const group of groups.values()) {
+      // A one-hop graph operation returns every outgoing edge for this exact
+      // subject/predicate. Admit the entire group, or issue no traversal grant.
+      if (group.some(({ target, query }) => !query || !target ||
+        isSecretLikePath(target.normalizedPath) || pathMatchesNegativeConstraints(target.normalizedPath, this.#negative) ||
+        this.#negative.some(n => n.kind === "semantic"))) {
+        for (const { fact } of group) this.event("continuation_unavailable", { factId: fact.id, reason: "unresolved_or_excluded_relationship_group" });
+        continue;
+      }
+      for (const { fact, target, query } of group) {
+        const targetBinding = this.descriptor(target!.normalizedPath);
+        const operation = createDeterministicOperation(this.#snapshotId as InvestigationRunnerInput["snapshot"]["id"], {
+          type: "follow_relationship", fromEntityId: fact.subject.id, predicates: [fact.predicate], maxHops: 1,
+          reason: "Follow an exact active relationship already present in the graph.",
+          questionIds: [...execution.operation.questionIds], hypothesisIds: [...execution.operation.hypothesisIds], priority: 55,
+          estimatedCost: { ...ZERO_OPERATION_COST, operations: 1, relationshipHops: 1 }, safetyClassification: "safe",
+        });
+        const searchOperation = createDeterministicOperation(this.#snapshotId as InvestigationRunnerInput["snapshot"]["id"], {
+          type: "search_paths", query: query!, reason: "Resolve an exact module specifier observed in an active relationship fact.",
+          questionIds: [...execution.operation.questionIds], hypothesisIds: [...execution.operation.hypothesisIds], priority: 65,
+          estimatedCost: { ...ZERO_OPERATION_COST, operations: 1 }, safetyClassification: "safe",
+        });
+        const contributor: ImportContributor = { id: randomUUID(), producer: execution, fact, factDigest: digest(stableSerialize(fact)),
+          source: { ...source }, target: targetBinding, operation, searchOperation };
+        const handle = Object.freeze(Object.create(null)) as object;
+        this.#contributors.set(handle, contributor); this.#contributorCount++; handles.push(handle);
+        this.event("contributor_staged", { contributorId: contributor.id, factId: fact.id, producerOperationId: execution.operation.id,
+          producerReceiptId: execution.receiptId, operationId: operation.id, source: publicSource(source), target: publicSource(targetBinding) });
+      }
     }
     return Object.freeze(handles);
   }
@@ -297,6 +335,14 @@ class RequestPurposeScope {
         children.push({ operation: contributor.operation, parentReceiptId: execution.receiptId, source: contributor.source, continuation: contributor });
         this.event("contributor_committed", { contributorId: contributor.id, factId: contributor.fact.id, producerOperationId: operation.id,
           producerReceiptId: execution.receiptId, operationId: contributor.operation.id, source: publicSource(contributor.source), target: publicSource(contributor.target) });
+      }
+      if (operation.type === "follow_relationship") {
+        if (!execution.continuations.length) this.fail("missing_relationship_contributor");
+        for (const contributor of execution.continuations) {
+          if (contributor.producer.phase !== "completed" || digest(stableSerialize(contributor.fact)) !== contributor.factDigest) this.fail("relationship_contributor_changed");
+          children.push({ operation: contributor.searchOperation, parentReceiptId: execution.receiptId,
+            source: contributor.source, continuation: contributor });
+        }
       }
     }
     contributorHandles.forEach(handle => this.#contributors.delete(handle));

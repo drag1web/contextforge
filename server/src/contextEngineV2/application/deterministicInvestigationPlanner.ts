@@ -112,11 +112,16 @@ interface GroundedCandidate {
   continuation?: true;
 }
 
-/** Deliberately the explicit-extension subset, not TS/Node module resolution.
- * No basename search, extension guessing, package resolution or external I/O. */
+/** Bounded relative JS/TS subset over one source snapshot, not runtime resolution.
+ * Explicit suffixes stay literal; extensionless paths require one filename/index
+ * candidate. No filesystem enumeration, package lookup or .js-to-.ts remapping. */
 export function resolveExplicitRelativeImport(
   sourcePath: string, specifier: string, files: readonly FileDescriptor[],
 ): FileDescriptor | undefined {
+  const sources = files.filter(file => file.normalizedPath === sourcePath && file.path === sourcePath);
+  if (sources.length !== 1) return undefined;
+  const source = sources[0]!;
+  if (!source.readable || source.generated || source.secretRisk !== "none") return undefined;
   if (!isRepositoryRelativePath(sourcePath) || specifier.length > 512 || isSecretLikeSemanticLiteral(specifier) ||
     !/\.[cm]?[jt]sx?$/u.test(sourcePath) || !(specifier.startsWith("./") || specifier.startsWith("../")) ||
     /[\\%?#:*\p{Cc}\p{Cf}]/u.test(specifier) || specifier.endsWith("/")) return undefined;
@@ -127,9 +132,16 @@ export function resolveExplicitRelativeImport(
     else { if (!part) return undefined; parts.push(part); }
   }
   const path = parts.join("/");
-  if (!isRepositoryRelativePath(path) || !/\.[cm]?[jt]sx?$/u.test(path)) return undefined;
-  const targets = files.filter((file) => file.normalizedPath === path && file.path === path);
-  return targets.length === 1 ? targets[0] : undefined;
+  if (!isRepositoryRelativePath(path)) return undefined;
+  const explicit = /\.[cm]?[jt]sx?$/u.test(path);
+  if (!explicit && /\.[^/]+$/u.test(path)) return undefined;
+  const suffixes = [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"];
+  const paths = new Set(explicit ? [path] : suffixes.flatMap(suffix => [path + suffix, `${path}/index${suffix}`]));
+  const targets = files.filter(file => paths.has(file.normalizedPath) && file.path === file.normalizedPath);
+  if (targets.length !== 1) return undefined;
+  const target = targets[0]!;
+  return target.snapshotId === source.snapshotId && target.readable && !target.generated && target.secretRisk === "none"
+    ? target : undefined;
 }
 
 function validNumericNavigationProjection(lead: NumericNavigationProjection, state: DeterministicPlannerState): boolean {
@@ -306,7 +318,8 @@ function normalizeModuleQuery(value: string): string | null {
     normalized.length === 0 ||
     normalized.startsWith("/") ||
     normalized.includes("\0") ||
-    normalized.split("/").some((segment) => segment === ".." || segment === "")
+    normalized.split("/").some((segment) => segment === "" ||
+      (segment === ".." && !value.startsWith("./") && !value.startsWith("../")))
   ) {
     return null;
   }
@@ -702,6 +715,7 @@ export function deriveGroundedOperationCandidates(
 function planFromGroundedCandidates(
   state: DeterministicPlannerState,
   candidates: readonly GroundedCandidate[],
+  requestOwnedPurpose: boolean,
 ): DeterministicInvestigationPlan {
   const questionIds = new Set(state.questions.map((question) => question.id));
   const hypothesisIds = new Set(state.hypotheses.map((hypothesis) => hypothesis.id));
@@ -744,7 +758,35 @@ function planFromGroundedCandidates(
     .sort((left, right) =>
       left.tier - right.tier || compareQueuedOperations(left.candidate.operation, right.candidate.operation),
     );
-  const selected = ranked.slice(0, state.policy.maxOperationsPerRound);
+  let selected = ranked.slice(0, state.policy.maxOperationsPerRound);
+  const first = ranked[0];
+  if (requestOwnedPurpose && first) {
+    // This runs AFTER the private purpose, grounding, retry and resolved-gap
+    // filters. A completed read record is navigation evidence, never a grant:
+    // canPlan and Runner's opaque ticket/read digest checks still own authority.
+    const tied = ranked.filter(({ candidate, tier }) => tier === first.tier &&
+      candidate.operation.priority === first.candidate.operation.priority);
+    const read = tied.find(({ candidate }) => candidate.operation.type === "read_file");
+    const parse = tied.find(({ candidate }) => {
+      const operation = candidate.operation;
+      return operation.type === "parse_file" && state.operationRecords.some(record =>
+        record.status === "completed" && record.operation.type === "read_file" &&
+        record.operation.path === operation.path &&
+        operation.questionIds.length > 0 && operation.hypothesisIds.length > 0 &&
+        operation.questionIds.every(id => record.operation.questionIds.includes(id)) &&
+        operation.hypothesisIds.every(id => record.operation.hypothesisIds.includes(id)));
+    });
+    if (read && parse && (first.candidate.operation.type === "read_file" ||
+        first.candidate.operation.type === "parse_file")) {
+      const previous = state.operationRecords.filter(record =>
+        (record.status === "completed" || record.status === "failed" || record.status === "blocked") &&
+        (record.operation.type === "read_file" || record.operation.type === "parse_file")).at(-1);
+      // One competing operation per turn also bounds batched policies: the
+      // Runner's ordinary queue cannot reorder a chosen parse behind reads.
+      // A parse attempt yields the next tied turn to a read, including failure.
+      selected = [previous?.operation.type === "parse_file" ? read : parse];
+    }
+  }
   const operations = selected.map(({ candidate }) => cloneDomainValue(candidate.operation));
   return {
     rationale: rationaleForTier(selected[0]?.tier),
@@ -781,7 +823,7 @@ function prepareNextOperations(
     // Do not downgrade unselected private continuations to ordinary seeds.
     // The active request source must reissue/revalidate them next round.
     groundedOperationCandidates: candidates.filter((candidate) => !candidate.continuation).map((candidate) => candidate.operation),
-    plan: planFromGroundedCandidates(state, candidates),
+    plan: planFromGroundedCandidates(state, candidates, purposeEligible !== undefined),
   });
 }
 
