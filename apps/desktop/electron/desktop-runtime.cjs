@@ -25,6 +25,27 @@ function syntheticStorageDirectory(option) {
   return directory;
 }
 
+function overlaps(left, right) {
+  const contains = (parent, child) => {
+    const relative = path.relative(parent, child);
+    return !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep);
+  };
+  return contains(left, right) || contains(right, left);
+}
+
+function localStorageDirectory(app, sourceDirectory) {
+  const appData = app.getPath("appData");
+  if (process.platform !== "win32" || !path.isAbsolute(appData)) throw new Error("desktop_local_profile_invalid");
+  const canonical = fs.realpathSync.native(appData);
+  if (canonical.toLowerCase() !== path.resolve(appData).toLowerCase()) throw new Error("desktop_local_profile_invalid");
+  const directory = path.join(canonical, "ContextForge-Unified-Local-v1");
+  const excluded = [os.tmpdir(), sourceDirectory, app.getAppPath(), path.dirname(process.execPath)];
+  if (excluded.some(root => overlaps(directory, fs.realpathSync.native(root)))) {
+    throw new Error("desktop_local_profile_invalid");
+  }
+  return directory;
+}
+
 function developmentRuntime(app, onState) {
   const url = new URL(process.env.CONTEXTFORGE_DESKTOP_VITE_URL ?? "");
   const nonce = process.env.CONTEXTFORGE_DESKTOP_CSP_NONCE;
@@ -32,6 +53,17 @@ function developmentRuntime(app, onState) {
       url.href !== url.origin + "/" || typeof nonce !== "string" || !/^[A-Za-z0-9+/]{24}$/u.test(nonce)) {
     throw new Error("desktop_dev_configuration_invalid");
   }
+  const profiles = process.argv.filter(value => value.startsWith("--synthetic-profile") || value === "--local-profile");
+  if (profiles.length > 1) throw new Error("desktop_profile_options_conflict");
+  const localProfile = profiles[0] === "--local-profile";
+  if (localProfile && process.env.CONTEXTFORGE_DESKTOP_LOCAL_PROFILE !== nonce) {
+    throw new Error("desktop_local_profile_launcher_required");
+  }
+  const sourceDirectory = path.resolve(__dirname, "../../..");
+  const storageDirectory = localProfile ? localStorageDirectory(app, sourceDirectory)
+    : profiles.length ? syntheticStorageDirectory(profiles[0]) : undefined;
+
+  // Chromium state stays isolated on every launch, including with local storage.
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "contextforge-m3-profile-"));
   app.setPath("userData", profile);
   app.setPath("sessionData", profile);
@@ -40,12 +72,11 @@ function developmentRuntime(app, onState) {
   app.setPath("downloads", downloads);
   const loader = pathToFileURL(require.resolve("tsx")).href;
   const entry = path.join(__dirname, "../../../server/src/desktop/childEntry.ts");
-  const profiles = process.argv.filter(value => value.startsWith("--synthetic-profile"));
-  if (profiles.length > 1) throw new Error("desktop_synthetic_profile_invalid");
-  const storageDirectory = profiles.length === 1 ? syntheticStorageDirectory(profiles[0]) : profile;
-  const databasePath = path.join(storageDirectory, "contextforge.sqlite");
-  const backend = new OwnedBackend({ entry, execArgv: ["--import", loader], databasePath, onState });
-  return { url, nonce, backend, profile, storageDirectory, sourceDirectory: path.resolve(__dirname, "../../..") };
+  const profileMode = localProfile ? "local" : profiles.length ? "synthetic" : "temporary";
+  const directory = storageDirectory ?? profile;
+  const databasePath = path.join(directory, "contextforge.sqlite");
+  const backend = new OwnedBackend({ entry, execArgv: ["--import", loader], databasePath, profileMode, onState });
+  return { url, nonce, backend, profile, storageDirectory: directory, sourceDirectory };
 }
 
 function secureWindow(win, runtime) {

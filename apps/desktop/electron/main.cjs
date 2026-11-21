@@ -40,6 +40,7 @@ try {
     }
   });
 } catch {
+  console.error("ContextForge Desktop profile or development configuration was rejected.");
   app.exit(2);
 }
 const permittedLegacyIpc = new Set(["desktop-navigation:consume", "desktop-preferences:get",

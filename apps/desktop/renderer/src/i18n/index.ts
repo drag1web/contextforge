@@ -1929,6 +1929,9 @@ const resources = {
         targetGeneric: "Generic AI Agent",
       },
       projectsPage: {
+        registeredMetadata: "Saved project registrations",
+        registeredMetadataHint: "Select the project folder to renew READ access for this session.",
+        noActiveRead: "No projects have READ access in this session",
         noProjects: "No projects yet",
         noProjectsDescription:
           "Add your first local project to scan its structure, detect stack, and prepare it for AI agents.",
@@ -5237,6 +5240,10 @@ const resources = {
       settings: {
         title: "Settings",
         controlCenter: "Control Center",
+        profileMode: { temporary: "Temporary development profile", synthetic: "Synthetic test profile", local: "Persistent local profile" },
+        profileInUse: "This profile is in use by another process. Close it and restart the backend.",
+        profileUnrecognized: "ContextForge could not verify this profile.",
+        profileStorageUnavailable: "Profile storage is unavailable.",
         general: "General",
         workspaceEyebrow: "Settings center",
         workspaceTitle: "Settings",
@@ -7904,6 +7911,9 @@ const resources = {
         targetGeneric: "Generic AI Agent",
       },
       projectsPage: {
+        registeredMetadata: "Сохранённые проекты",
+        registeredMetadataHint: "Выберите папку проекта, чтобы снова разрешить чтение в этом сеансе.",
+        noActiveRead: "В этом сеансе нет проектов с разрешением на чтение",
         noProjects: "Проектов пока нет",
         noProjectsDescription:
           "Добавьте первый локальный проект, чтобы просканировать структуру, определить стек и подготовить его для AI agents.",
@@ -11273,6 +11283,10 @@ const resources = {
       settings: {
         title: "Настройки",
         controlCenter: "Центр управления",
+        profileMode: { temporary: "Временный профиль разработки", synthetic: "Синтетический тестовый профиль", local: "Постоянный локальный профиль" },
+        profileInUse: "Профиль занят другим процессом. Закройте его и перезапустите сервер.",
+        profileUnrecognized: "Не удалось подтвердить принадлежность профиля ContextForge.",
+        profileStorageUnavailable: "Хранилище профиля недоступно.",
         general: "Общие",
         workspaceEyebrow: "Центр настроек",
         workspaceTitle: "Настройки",

@@ -172,9 +172,11 @@ type ProjectMemoryRow = {
 
 const defaultReadinessReport = { score: 0, checks: [], issues: [] };
 const require = createRequire(import.meta.url);
+const localProfileMetadataKey = "desktop_unified_profile_id";
 
 export interface SqliteStorageAdapterOptions {
   readonly migrationBackupDirectory?: string;
+  readonly localProfile?: boolean;
   readonly createPreMigrationBackup?: (
     input: SqlitePreMigrationBackupInput,
   ) => SqlitePreMigrationBackupResult;
@@ -390,6 +392,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
   private writer: SqliteWriter | null = null;
   private poisoned = false;
   private schemaReady = false;
+  private localProfileIdentity: string | null = null;
 
   constructor(
     private readonly databasePath: string,
@@ -567,6 +570,9 @@ export class SqliteStorageAdapter implements StorageAdapter {
       );
     `);
 
+    if (this.localProfileIdentity && !this.loadedPersistedDatabase) {
+      await this.setStorageMetadata(localProfileMetadataKey, this.localProfileIdentity);
+    }
     await this.runMigrations();
 
     this.insertDefaultSetting("ollama_url", "http://localhost:11434");
@@ -678,6 +684,12 @@ export class SqliteStorageAdapter implements StorageAdapter {
       try { db.run("ROLLBACK;"); } catch { this.poisoned = true; }
       throw error;
     }
+  }
+
+  @sqliteOperation
+  async listRegisteredProjectNames(): Promise<string[]> {
+    const rows = await this.getAll<{ name: string }>("SELECT name FROM projects ORDER BY updated_at DESC, id DESC LIMIT 100;");
+    return rows.map(row => row.name.slice(0, 128));
   }
 
   @sqliteOperation
@@ -2469,6 +2481,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
 
     try {
       this.writer = await SqliteWriter.open(this.databasePath);
+      this.localProfileIdentity = this.writer.profileIdentity(this.options.localProfile === true);
       const sqlJsDistPath = getSqlJsDistPath();
 
       this.sqlJs = await initSqlJs({
@@ -2476,10 +2489,25 @@ export class SqliteStorageAdapter implements StorageAdapter {
       });
       const bytes = this.writer.load();
       if (bytes !== null) this.validateImage(bytes, true);
-      this.writer.recover(this.options.publicationHook);
-      this.loadedPersistedDatabase = bytes !== null;
       const db = new this.sqlJs.Database(bytes);
-      db.run("PRAGMA foreign_keys = ON;");
+      try {
+        if (bytes !== null && this.localProfileIdentity) {
+          const profileValue = JSON.stringify(this.localProfileIdentity);
+          try {
+            const statement = db.prepare("SELECT value FROM app_storage_metadata WHERE key = ?");
+            try {
+              statement.bind([localProfileMetadataKey]);
+              if (!statement.step() || statement.get()[0] !== profileValue) throw new Error();
+            } finally { statement.free(); }
+          } catch { throw new SqliteStorageError("SQLITE_PROFILE_MISMATCH"); }
+        }
+        this.writer.recover(this.options.publicationHook);
+        db.run("PRAGMA foreign_keys = ON;");
+      } catch (error) {
+        db.close();
+        throw error;
+      }
+      this.loadedPersistedDatabase = bytes !== null;
       this.db = db;
       return db;
     } catch (error) {

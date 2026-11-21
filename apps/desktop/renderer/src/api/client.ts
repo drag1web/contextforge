@@ -172,6 +172,11 @@ export async function getProjects(): Promise<Project[]> {
   return data.projects;
 }
 
+export async function getRegisteredProjectNames(): Promise<string[]> {
+  const data = await request<{ ok: true; projects: string[] }>("/projects/registered");
+  return data.projects;
+}
+
 export async function addProject(localPath: string): Promise<Project> {
   const data = await request<{ ok: true; project: Project }>("/projects", {
     method: "POST",

@@ -17,6 +17,8 @@ declare global {
   interface OwnedDesktopStatus {
     state: "stopped" | "starting" | "ready" | "disconnected" | "failed" | "stopping";
     generation: number;
+    profileMode?: "temporary" | "synthetic" | "local";
+    storageError?: string;
   }
 
   interface Window {

@@ -82,13 +82,14 @@ function fileReference(relative: string, sizeBytes: number) {
   return { path: relative, kind: "source", usage: "manual", reason: "Explicit project READ", source: "manual", canReadText: true, sizeBytes };
 }
 
-export async function startOwnedServer(init: { credential: string; instance: string; databasePath: string }) {
+export async function startOwnedServer(init: { credential: string; instance: string; databasePath: string; localProfile?: boolean }) {
   if (!process.send) throw new Error("desktop_parent_required");
   const session = createSession(init.credential, init.instance);
   if (!path.isAbsolute(init.databasePath) || path.basename(init.databasePath) !== "contextforge.sqlite") {
     throw new SqliteStorageError("SQLITE_UNSAFE_PATH");
   }
-  const db = new SqliteStorageAdapter(init.databasePath, { migrationBackupDirectory: path.dirname(init.databasePath) });
+  const storageDirectory = path.dirname(init.databasePath);
+  const db = new SqliteStorageAdapter(init.databasePath, { migrationBackupDirectory: storageDirectory, localProfile: init.localProfile });
   const access = createProjectAccess();
   const projects = new Map<number, SessionProject>();
   const durableIds = new Map<number, number>();
@@ -134,6 +135,14 @@ export async function startOwnedServer(init: { credential: string; instance: str
   }
   async function approve(root: string) {
     const canonical = await access.approve(root);
+    if (init.localProfile) {
+      const storage = storageDirectory.toLowerCase() + path.sep;
+      const project = canonical.toLowerCase().replace(/[\\/]+$/u, "") + path.sep;
+      if (storage.startsWith(project) || project.startsWith(storage)) {
+        access.remove(canonical);
+        throw new Error("desktop_project_denied");
+      }
+    }
     const existing = [...projects.values()].find(p => p.localPath === canonical);
     if (!existing && projects.size >= 24) { revoke(); throw new Error("desktop_project_limit"); }
     try { return await inspect(canonical, existing, true); }
@@ -162,6 +171,11 @@ export async function startOwnedServer(init: { credential: string; instance: str
       await access.isApproved(project.localPath) && projects.get(project.id) === project ? project : null));
     res.json({ ok: true, projects: visible.filter(project => project !== null) });
   });
+  app.get("/api/projects/registered", async (_req, res) => {
+    if (!init.localProfile) return res.status(403).json(unavailable());
+    res.json({ ok: true, projects: await db.listRegisteredProjectNames() });
+  });
+
   async function readPreferences() {
     return preferences.parse(await db.getSettingValue<unknown>(preferencesKey, {}));
   }

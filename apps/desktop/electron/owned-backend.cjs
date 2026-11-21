@@ -3,7 +3,7 @@ const path = require("node:path");
 const { random, requestHeaders, replyProof, equal, allowedRequest } = require("../../../packages/shared/src/desktopTransport.cjs");
 
 const STORAGE_STARTUP_CODES = new Set(["SQLITE_OWNER_CONFLICT", "SQLITE_OWNER_UNAVAILABLE",
-  "SQLITE_UNSAFE_PATH", "SQLITE_PRIMARY_CHANGED", "SQLITE_PRIMARY_INVALID", "SQLITE_PUBLICATION_FAILED", "SQLITE_RESTART_REQUIRED"]);
+  "SQLITE_UNSAFE_PATH", "SQLITE_PRIMARY_CHANGED", "SQLITE_PRIMARY_INVALID", "SQLITE_PUBLICATION_FAILED", "SQLITE_RESTART_REQUIRED", "SQLITE_PROFILE_MISMATCH"]);
 
 const isTaskPackFailure = code => typeof code === "string" && /^task_pack_[a-z_]+$/u.test(code);
 
@@ -11,10 +11,14 @@ const errorReply = (code, status = 503) => ({ status, data: { ok: false, code, m
 class OwnedBackend {
   #child = null; #secret = ""; #instance = ""; #port = 0; #starting = null; #stopping = null;
   #state = "stopped"; #reason = null; #epoch = 0; #pending = new Map(); #terminations = new WeakMap(); #options;
-  constructor({ entry, executable = process.execPath, execArgv = [], databasePath, timeoutMs = 24_000, onState = () => {} }) {
-    this.#options = { entry, executable, execArgv, databasePath, timeoutMs, onState };
+  constructor({ entry, executable = process.execPath, execArgv = [], databasePath, profileMode, timeoutMs = 24_000, onState = () => {} }) {
+    this.#options = { entry, executable, execArgv, databasePath, profileMode, timeoutMs, onState };
   }
-  status() { return { state: this.#state, generation: this.#epoch, ...(this.#reason && { storageError: this.#reason }) }; }
+  status() {
+    return { state: this.#state, generation: this.#epoch,
+      ...(this.#options.profileMode && { profileMode: this.#options.profileMode }),
+      ...(this.#reason && { storageError: this.#reason }) };
+  }
   #set(state, reason = null) { this.#state = state; this.#reason = reason; try { this.#options.onState(this.status()); } catch { /* non-authoritative UI observer */ } }
   async start() {
     if (this.#stopping) await this.#stopping;
@@ -70,7 +74,8 @@ class OwnedBackend {
           } catch { finish(new Error("desktop_ready_invalid")); }
         };
         child.on("message", ready); child.once("error", failed); child.once("close", failed);
-        child.send({ type: "initialize", credential: secret, instance, databasePath: this.#options.databasePath }, error => { if (error) failed(); });
+        child.send({ type: "initialize", credential: secret, instance, databasePath: this.#options.databasePath,
+          localProfile: this.#options.profileMode === "local" }, error => { if (error) failed(); });
       });
       if (epoch !== this.#epoch || this.#child !== child) throw new Error("desktop_start_cancelled");
       child.on("message", message => {

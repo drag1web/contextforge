@@ -42,13 +42,17 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   let renderer;
   try {
     const args = process.argv.slice(2);
-    if (args.length > 1 || (args.length === 1 && !/^--synthetic-profile=[a-f0-9]{32}$/u.test(args[0]))) {
-      throw new Error("Use --synthetic-profile with exactly 32 lowercase hexadecimal characters");
+    const localProfile = args[0] === "--local-profile";
+    if (args.length > 1 || (args.length === 1 && !localProfile && !/^--synthetic-profile=[a-f0-9]{32}$/u.test(args[0]))) {
+      throw new Error("Use --local-profile or --synthetic-profile with exactly 32 lowercase hexadecimal characters");
     }
     renderer = await startDevelopmentRenderer();
     const entry = path.join(repository, "apps", "desktop", "electron", "main.cjs");
-    console.log("ContextForge development (READ, " + (args.length ? "synthetic storage" : "disposable profile") + "): " + renderer.url);
+    const storage = localProfile ? "persistent local profile" : args.length ? "synthetic storage" : "disposable profile";
+    console.log("ContextForge development (READ, " + storage + "): " + renderer.url);
     const env = { ...process.env, CONTEXTFORGE_DESKTOP_VITE_URL: renderer.url, CONTEXTFORGE_DESKTOP_CSP_NONCE: renderer.nonce };
+    delete env.CONTEXTFORGE_DESKTOP_LOCAL_PROFILE;
+    if (localProfile) env.CONTEXTFORGE_DESKTOP_LOCAL_PROFILE = renderer.nonce;
     delete env.ELECTRON_RUN_AS_NODE;
     delete env.NODE_OPTIONS;
     const child = spawn(require("electron"), [entry, ...args], { cwd: repository, env, stdio: "inherit" });

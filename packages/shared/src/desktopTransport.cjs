@@ -21,7 +21,7 @@ function allowedRequest(method, resource) {
   return method === "GET" && (resource === "/desktop-drafts" || draftPath.test(resource) || /^\/desktop-drafts\/project\/[1-9]\d*$/u.test(resource)) ||
     method === "PATCH" && draftPath.test(resource) ||
     method === "POST" && (resource === "/desktop-drafts" || discardDraftPath.test(resource)) ||
-    method === "GET" && (["/projects", "/task-packs", "/task-packs/workflows/current", "/settings", "/templates", "/rule-profiles"].includes(resource) ||
+    method === "GET" && (["/projects", "/projects/registered", "/task-packs", "/task-packs/workflows/current", "/settings", "/templates", "/rule-profiles"].includes(resource) ||
       /^\/task-packs\/[1-9]\d*\/workflow$/u.test(resource) ||
       /^\/task-packs\/[1-9]\d*\/revisions(?:\/[1-9]\d*)?$/u.test(resource) ||
       /^\/projects\/[1-9]\d*\/(?:memories|git-head)$/u.test(resource) ||

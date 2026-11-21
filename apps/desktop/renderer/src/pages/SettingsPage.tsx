@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
+import { useOwnedDesktopStatus } from "../hooks/useOwnedDesktopStatus";
 import {
   Bot,
   ChevronDown,
@@ -1625,6 +1626,7 @@ function StorageSettingsPanel({
 export function SettingsPage() {
   const { t } = useTranslation();
   const localDesktop = Boolean(window.contextforge?.readonlyBackend);
+  const backendStatus = useOwnedDesktopStatus();
   const [activeSection, setActiveSection] = useState<SettingsSectionId>("general");
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [settingsDraft, setSettingsDraft] = useState<AppSettings | null>(null);
@@ -2105,6 +2107,16 @@ export function SettingsPage() {
         description={t("settings.workspaceDescription")}
         aside={
           <div className="flex flex-wrap items-center justify-end gap-3">
+            {backendStatus?.profileMode ? (
+              <div className="text-right text-xs text-neutral-400" role="status">
+                <p>{t("settings.profileMode." + backendStatus.profileMode)}</p>
+                {backendStatus.storageError && (
+                  <p>{t(backendStatus.storageError === "SQLITE_OWNER_CONFLICT" ? "settings.profileInUse"
+                    : backendStatus.storageError === "SQLITE_PROFILE_MISMATCH" ? "settings.profileUnrecognized"
+                    : "settings.profileStorageUnavailable")}</p>
+                )}
+              </div>
+            ) : null}
             <span className="hidden rounded-full border border-neutral-900 bg-black/35 px-3 py-1.5 text-xs text-neutral-600 2xl:inline-flex">
               {getSettingsSectionLabel(SETTINGS_SECTIONS.find((section) => section.id === activeSection) ?? SETTINGS_SECTIONS[0], t)}
             </span>

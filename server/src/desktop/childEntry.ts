@@ -18,9 +18,11 @@ process.on("message", async (message: unknown) => {
     if (input.type === "initialize" && !initialized) {
       initialized = true;
       if (typeof input.credential !== "string" || typeof input.instance !== "string" ||
-          typeof input.databasePath !== "string") throw new Error("invalid_initialize");
+          typeof input.databasePath !== "string" ||
+          (input.localProfile !== undefined && typeof input.localProfile !== "boolean")) throw new Error("invalid_initialize");
       server = await (await import("./ownedServer.js")).startOwnedServer({
         credential: input.credential, instance: input.instance, databasePath: input.databasePath,
+        localProfile: input.localProfile === true,
       });
       if (!process.connected || closing) { await server.close(); process.exit(0); }
       process.send?.({ type: "ready", pid: process.pid, instance: input.instance, port: server.port });

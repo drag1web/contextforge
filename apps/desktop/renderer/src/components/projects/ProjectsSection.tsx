@@ -17,6 +17,8 @@ import {
   X
 } from "lucide-react";
 
+import { getRegisteredProjectNames } from "../../api/client";
+import { useOwnedDesktopStatus } from "../../hooks/useOwnedDesktopStatus";
 import type { Project } from "../../types";
 import { WorkspacePageHeader } from "../layout/WorkspacePageHeader";
 import { Button } from "../ui/Button";
@@ -253,6 +255,31 @@ export function ProjectsSection({
   const [stackFilter, setStackFilter] = useState("all");
   const [packageFilter, setPackageFilter] = useState("all");
   const [sortMode, setSortMode] = useState<SortMode>("lastScan");
+  const status = useOwnedDesktopStatus();
+  const [registered, setRegistered] = useState<{ generation: number; names: string[] }>();
+
+  useEffect(() => {
+    if (status?.profileMode !== "local" || status.state !== "ready") return;
+    let active = true;
+    void getRegisteredProjectNames().then(names => {
+      if (active) setRegistered({ generation: status.generation, names });
+    }).catch(() => { if (active) setRegistered(undefined); });
+    return () => { active = false; };
+  }, [status?.profileMode, status?.state, status?.generation, projects.length]);
+
+  const registeredNames = registered && status?.state === "ready" && registered.generation === status.generation
+    ? registered.names : [];
+  const savedProjects = registeredNames.length > 0 && (
+    <details className="cf-card p-4 text-sm">
+      <summary className="cursor-pointer text-white focus-visible:outline focus-visible:outline-2">
+        {t("projectsPage.registeredMetadata")}
+      </summary>
+      <p className="mt-2 text-neutral-400">{t("projectsPage.registeredMetadataHint")}</p>
+      <ul className="mt-2 list-inside list-disc break-words text-neutral-300">
+        {registeredNames.map((name, index) => <li key={index}>{name}</li>)}
+      </ul>
+    </details>
+  );
 
   const readinessOptions = useMemo<ReadinessOption[]>(
     () => [
@@ -428,15 +455,16 @@ export function ProjectsSection({
         disabled={isLoading}
         onDropProjectFolder={onDropProjectFolder}
       >
+      {savedProjects}
       <section className="cf-card flex min-h-72 flex-col items-center justify-center p-8 text-center">
         <div className="mb-5 flex size-12 items-center justify-center rounded-2xl border border-neutral-800 bg-neutral-950 text-neutral-300">
           <FolderOpen size={22} />
         </div>
 
-        <h5 className="text-base font-medium text-white">{t("projectsPage.noProjects")}</h5>
+        <h5 className="text-base font-medium text-white">{t(registeredNames.length ? "projectsPage.noActiveRead" : "projectsPage.noProjects")}</h5>
 
         <p className="mt-2 max-w-md text-sm leading-6 text-neutral-500">
-          {t("projectsPage.noProjectsDescription")}
+          {t(registeredNames.length ? "projectsPage.registeredMetadataHint" : "projectsPage.noProjectsDescription")}
         </p>
 
         <Button
@@ -485,6 +513,7 @@ export function ProjectsSection({
         }
       />
 
+      {savedProjects}
       <div className="cf-card p-4">
         <div className="mb-3 flex min-h-9 flex-wrap items-center gap-3">
           <div className="flex items-center gap-2">

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
@@ -6,7 +6,8 @@ import path from "node:path";
 
 export type SqliteStorageFailure =
   | "SQLITE_OWNER_CONFLICT" | "SQLITE_OWNER_UNAVAILABLE" | "SQLITE_UNSAFE_PATH"
-  | "SQLITE_PRIMARY_CHANGED" | "SQLITE_PRIMARY_INVALID" | "SQLITE_PUBLICATION_FAILED" | "SQLITE_RESTART_REQUIRED";
+  | "SQLITE_PRIMARY_CHANGED" | "SQLITE_PRIMARY_INVALID" | "SQLITE_PUBLICATION_FAILED" | "SQLITE_RESTART_REQUIRED"
+  | "SQLITE_PROFILE_MISMATCH";
 
 export class SqliteStorageError extends Error {
   constructor(readonly code: SqliteStorageFailure, cause?: unknown) {
@@ -123,14 +124,21 @@ export type SqlitePublicationPhase =
 export type SqlitePublicationHook = (phase: SqlitePublicationPhase) => void;
 
 type Generation = { id: string; sha: string };
-function readGeneration(file: string) {
+function readGeneration(file: string, expectedLength?: number) {
   const before = checkedFile(file);
   if (!before) return { bytes: null, generation: null };
   const fd = fs.openSync(file, "r");
   try {
     const opened = fs.fstatSync(fd, { bigint: true });
     if (fileId(opened) !== fileId(before) || opened.nlink !== 1n) throw new SqliteStorageError("SQLITE_UNSAFE_PATH");
-    const bytes = fs.readFileSync(fd);
+    let bytes: Buffer;
+    if (expectedLength === undefined) {
+      bytes = fs.readFileSync(fd);
+    } else {
+      if (opened.size !== BigInt(expectedLength)) throw new SqliteStorageError("SQLITE_PROFILE_MISMATCH");
+      bytes = Buffer.alloc(expectedLength);
+      if (fs.readSync(fd, bytes, 0, expectedLength, 0) !== expectedLength) throw new SqliteStorageError("SQLITE_PROFILE_MISMATCH");
+    }
     const after = checkedFile(file);
     if (!after || fileId(after) !== fileId(opened) || BigInt(bytes.length) !== after.size || opened.mtimeNs !== after.mtimeNs) {
       throw new SqliteStorageError("SQLITE_PRIMARY_CHANGED");
@@ -185,6 +193,37 @@ export class SqliteWriter {
   }
 
   assertLease(): void { this.assertOwner(); }
+
+  /** Check the profile identity under the same lease as the primary database. */
+  profileIdentity(localProfile: boolean): string | null {
+    this.assertOwner();
+    const directory = path.dirname(this.primary);
+    const marker = path.join(directory, ".contextforge-unified-local-v1");
+    const metadata = checkedFile(marker);
+    if (!localProfile) {
+      if (metadata) throw new SqliteStorageError("SQLITE_PROFILE_MISMATCH");
+      return null;
+    }
+    if (metadata) {
+      assertWindowsPaths([...segments(directory), marker]);
+      this.assertOwner();
+      const value = readGeneration(marker, 64).bytes?.toString("latin1");
+      if (!value || !/^[0-9a-f]{64}$/u.test(value) || !checkedFile(this.primary)) {
+        throw new SqliteStorageError("SQLITE_PROFILE_MISMATCH");
+      }
+      return value;
+    }
+    // A preexisting primary or abandoned work without a marker cannot be adopted.
+    if (fs.readdirSync(directory).length) throw new SqliteStorageError("SQLITE_PROFILE_MISMATCH");
+    const value = randomBytes(32).toString("hex");
+    const fd = fs.openSync(marker, "wx", 0o600);
+    try {
+      fs.writeFileSync(fd, value, "ascii");
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+    this.assertOwner();
+    return value;
+  }
 
   load() {
     this.assertOwner();
