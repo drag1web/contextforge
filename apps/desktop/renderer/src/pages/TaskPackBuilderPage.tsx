@@ -590,6 +590,7 @@ function LocalChangesCompactStrip({
   hasNote: boolean;
 }) {
   const canAddNote = Boolean(status?.isGitRepo && status.summary.totalChanged > 0);
+  const gitRestricted = Boolean(window.contextforge?.readonlyBackend);
   const branchLabel = status?.isDetachedHead
     ? workspaceText("local.detachedHead")
     : status?.branch ?? workspaceText("local.noBranch");
@@ -626,13 +627,13 @@ function LocalChangesCompactStrip({
     );
   }
 
-  const stateLabel = isLoading
+  const stateLabel = gitRestricted ? i18n.t("localTaskPack.gitRestricted") : isLoading
     ? workspaceText("local.checking")
     : status?.isGitRepo
       ? workspaceText("local.changed", { branch: branchLabel, count: status.summary.totalChanged })
       : workspaceText("local.noRepository");
 
-  const stateCaption = status?.isGitRepo && !isLoading
+  const stateCaption = gitRestricted ? i18n.t("localTaskPack.gitHeadLocation") : status?.isGitRepo && !isLoading
     ? workspaceText("local.details", {
         staged: status.summary.stagedCount,
         unstaged: status.summary.unstagedCount,
@@ -664,7 +665,7 @@ function LocalChangesCompactStrip({
         <button
           type="button"
           onClick={onRefresh}
-          disabled={isLoading}
+          disabled={isLoading || gitRestricted}
           className="inline-flex h-7 items-center gap-1.5 rounded-full border border-neutral-800 bg-neutral-950 px-2.5 text-[11px] font-medium text-neutral-400 transition hover:border-white/20 hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
         >
           <RotateCcw size={11} />
@@ -711,11 +712,12 @@ function ContextLocalStateBar({
   hasNote: boolean;
 }) {
   const canAddNote = Boolean(status?.isGitRepo && status.summary.totalChanged > 0);
+  const gitRestricted = Boolean(window.contextforge?.readonlyBackend);
   const branchLabel = status?.isDetachedHead
     ? workspaceText("local.detachedHead")
     : status?.branch ?? workspaceText("local.noBranch");
 
-  const stateLabel = error
+  const stateLabel = gitRestricted ? i18n.t("localTaskPack.gitRestricted") : error
     ? workspaceText("local.unavailableShort")
     : isLoading
       ? workspaceText("local.checking")
@@ -723,7 +725,7 @@ function ContextLocalStateBar({
         ? workspaceText("local.changed", { branch: branchLabel, count: status.summary.totalChanged })
         : workspaceText("local.noRepository");
 
-  const stateCaption = error
+  const stateCaption = gitRestricted ? i18n.t("localTaskPack.gitHeadLocation") : error
     ? workspaceText("local.contextStillRuns")
     : status?.isGitRepo && !isLoading
       ? workspaceText("local.details", {
@@ -775,7 +777,7 @@ function ContextLocalStateBar({
         <button
           type="button"
           onClick={onRefresh}
-          disabled={isLoading}
+          disabled={isLoading || gitRestricted}
           className="inline-flex h-7 items-center gap-1.5 rounded-full border border-neutral-800 bg-neutral-950 px-2.5 text-[11px] font-medium text-neutral-400 transition hover:border-white/20 hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
         >
           <RotateCcw size={11} />
@@ -2711,7 +2713,7 @@ function RulesManagerModal({
         <div className="flex w-full items-center justify-between gap-3">
           <div className="hidden min-w-0 md:block">
             <p className="text-xs font-medium text-white">
-              {enabledRuleIds.length} rule(s) will be inserted into the Task Pack.
+              {i18n.t("localTaskPack.rulesIncluded", { count: enabledRuleIds.length })}
             </p>
 
             <p className="mt-0.5 text-[11px] text-neutral-600">
@@ -2949,8 +2951,9 @@ export function TaskPackBuilderPage({
   const canAnalyzeInDesktop = Boolean(window.contextforge?.localTaskPacks?.understand && window.contextforge?.localTaskPacks?.preview);
   const latestDraft = useRef(draft);
   useLayoutEffect(() => { latestDraft.current = draft; }, [draft]);
-  const localTitle = draft.desktopTitle ?? "";
-  const [manualContext, setManualContext] = useState(Boolean(draft.desktopContextSelection));
+  const firstTaskLine = (draft.rawTask.trim().split(/\r?\n/u, 1)[0] ?? "").replace(/\t+/gu, " ");
+  const localTitle = firstTaskLine.length > 80 ? firstTaskLine.slice(0, 77).replace(/[\uD800-\uDBFF]$/u, "") + "..." : firstTaskLine;
+  const [manualContext, setManualContext] = useState(false);
 
   const [localPending, setLocalPending] = useState(false);
   const splitLines = (text?: string) => (text ?? "").split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
@@ -3125,7 +3128,7 @@ export function TaskPackBuilderPage({
         value: "task",
         label: workspaceText("sections.task"),
         description:
-          localMode ? t("localTaskPack.taskTab") : taskLength >= 120
+          taskLength >= 120
             ? workspaceText("sections.ready")
             : taskLength >= 3
               ? workspaceText("sections.needsDetail")
@@ -3300,6 +3303,7 @@ export function TaskPackBuilderPage({
   const hasLocalChangesNote = draft.rawTask.includes(LOCAL_CHANGES_NOTE_HEADING);
 
   const loadGitStatus = useCallback(async () => {
+    if (window.contextforge?.readonlyBackend) return;
     setIsGitStatusLoading(true);
     setGitStatusError(null);
 
@@ -3929,17 +3933,16 @@ export function TaskPackBuilderPage({
               </div>
 
               <h1 className="mt-2 text-[27px] font-semibold leading-[1.05] tracking-[-0.05em] text-white">
-                {localMode ? t("localTaskPack.headerTitle") : workspaceText("headerTitle")}
+                {workspaceText("headerTitle")}
               </h1>
 
               <p className="mt-1.5 max-w-3xl text-xs leading-5 text-neutral-500">
-                {localMode ? t("localTaskPack.editorHelp") : workspaceText("headerDescription")}
+                {workspaceText("headerDescription")}
               </p>
 
-              {localMode ? <div className="mt-3"><Pill>{t("localTaskPack.localLabel")}</Pill></div> : (
               <div className="mt-3 flex flex-wrap gap-2">
                 <span role="status" aria-live="polite">
-                  <Pill>{currentMaterialization
+                  <Pill>{localMode ? t("localTaskPack.editorDraft") : currentMaterialization
                     ? t(`taskPackDraftMaterialization.${currentMaterialization.phase}`)
                     : t(`taskPackDraftPersistence.${persistenceStatus}`)}</Pill>
                 </span>
@@ -3955,7 +3958,7 @@ export function TaskPackBuilderPage({
                       ? catalogError || workspaceText("catalogFailed")
                       : workspaceText("catalogLoading")}
                 </Pill>
-              </div>)}
+              </div>
             </div>
 
             <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -3964,20 +3967,8 @@ export function TaskPackBuilderPage({
                 {t("taskPackBuilder.back")}
               </Button>
 
-              {localMode ? (
-                <>
-                  <Button type="button" variant="secondary" disabled={localPending} onClick={() => {
-                    if (draft.desktopContextSelection) updateDraft({ desktopContextSelection: undefined });
-                    setManualContext(true);
-                    setActiveBuilderSection("context");
-                  }}>{t("localTaskPack.selectSources")}</Button>
-                  <Button type="button" variant="primary" disabled={!canAnalyze || !canAnalyzeInDesktop || localPending}
-                    onClick={() => {
-                      setManualContext(false);
-                      void handleAnalyzeContext();
-                    }}><Sparkles size={15} />{t("taskPackBuilder.analyzeContext")}</Button>
-                </>
-              ) : <>              <Button
+              {!localMode && <>
+              <Button
                 variant="secondary"
                 onClick={() => void onPersistenceAction("saving", session.sessionId)}
                 disabled={!canSave}
@@ -3997,10 +3988,12 @@ export function TaskPackBuilderPage({
                 }]} />
               )}
 
+              </>}
+
               <Button
                 variant="secondary"
-                onClick={handleAnalyzeContext}
-                disabled={!canAnalyze}
+                onClick={() => { setManualContext(false); void handleAnalyzeContext(); }}
+                disabled={!canAnalyze || localPending || (localMode && !canAnalyzeInDesktop)}
               >
                 <Sparkles size={15} />
                 {t("taskPackBuilder.analyzeContext")}
@@ -4008,8 +4001,8 @@ export function TaskPackBuilderPage({
 
               <Button
                 variant="primary"
-                onClick={handleGenerateTaskPack}
-                disabled={!canGenerate}
+                onClick={() => { setManualContext(false); void handleGenerateTaskPack(); }}
+                disabled={!canGenerate || localPending}
                 title={persisted ? t("taskPackDraftMaterialization.helper") : undefined}
               >
                 {isLoading || isUnderstanding ? (
@@ -4026,7 +4019,7 @@ export function TaskPackBuilderPage({
                     : persisted && persistenceDirty
                       ? t("taskPackDraftMaterialization.saveAndCreate")
                       : t("taskPackBuilder.generateTaskPack")}
-              </Button></>}
+              </Button>
             </div>
           </div>
           {persisted && (
@@ -4127,12 +4120,7 @@ export function TaskPackBuilderPage({
               />
             </div>
 
-            {localTaskPackSaved && (
-              <LocalTaskPackContext projectId={draft.projectId} title={localTitle} description={draft.rawTask}
-                authoring={authoring} formVersion={localVersion} selectedContext={draft.desktopContextSelection} active={activeBuilderSection === "context" && manualContext}
-                onSaved={localTaskPackSaved} onPending={setLocalPending} />
-            )}
-            {(!localMode || !manualContext || activeBuilderSection !== "context") && <motion.div
+            <motion.div
               key={activeBuilderSection}
               className="min-h-0 flex-1 overflow-y-auto p-4"
               initial={{ opacity: 0, y: 8 }}
@@ -4148,11 +4136,11 @@ export function TaskPackBuilderPage({
                       </p>
 
                       <h2 className="mt-2 text-xl font-semibold tracking-[-0.035em] text-white">
-                        {localMode ? t("localTaskPack.taskTab") : workspaceText("task.title")}
+                        {workspaceText("task.title")}
                       </h2>
 
                       <p className="mt-2 max-w-3xl text-sm leading-6 text-neutral-500">
-                        {localMode ? t("localTaskPack.taskHelp") : workspaceText("task.description")}
+                        {workspaceText("task.description")}
                       </p>
                     </div>
 
@@ -4173,14 +4161,6 @@ export function TaskPackBuilderPage({
                     </div>
                   </div>
 
-                  {localMode && (
-                    <label className="mb-4 grid gap-2 text-sm text-neutral-200">
-                      {t("localTaskPack.title")}
-                      <input value={localTitle} maxLength={100} disabled={localPending}
-                        onChange={event => updateDraft({ desktopTitle: event.target.value })}
-                        className="rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-white focus-visible:outline focus-visible:outline-2" />
-                    </label>
-                  )}
                   <div className="mb-3 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                     <div className="flex flex-wrap gap-2">
                       {taskExamples.map((example) => (
@@ -4214,23 +4194,21 @@ export function TaskPackBuilderPage({
                         <div className="min-w-0">
                           <p className="text-xs font-semibold text-white">{workspaceText("task.briefTitle")}</p>
                           <p className="mt-0.5 text-[10px] text-neutral-600">
-                            {localMode ? t("localTaskPack.briefHelp") : workspaceText("task.briefDescription")}
+                            {workspaceText("task.briefDescription")}
                           </p>
                         </div>
                       </div>
 
                       <div className="flex items-center gap-2 text-[10px] text-neutral-600">
                         <span>{workspaceText("task.characters", { count: taskLength })}</span>
-                        {!localMode && <>
-                          <span className="size-1 rounded-full bg-neutral-800" />
-                          <span>{taskQuality.label}</span>
-                        </>}
+                        <span className="size-1 rounded-full bg-neutral-800" />
+                        <span>{taskQuality.label}</span>
                       </div>
                     </div>
 
                     <textarea
                       value={draft.rawTask}
-                      aria-label={localMode ? t("localTaskPack.description") : workspaceText("task.briefTitle")}
+                      aria-label={workspaceText("task.briefTitle")}
                       maxLength={localMode ? 6000 : undefined}
                       disabled={localPending}
                       onChange={(event) => updateDraft({ rawTask: event.target.value })}
@@ -4239,7 +4217,7 @@ export function TaskPackBuilderPage({
                     />
                   </div>
 
-                  {!localMode && <section className="mt-4 rounded-[1.5rem] border border-neutral-900 bg-black/30 p-3">
+                  <section className="mt-4 rounded-[1.5rem] border border-neutral-900 bg-black/30 p-3">
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-3 px-1">
                       <div>
                         <p className="cf-tech-label text-[9px] uppercase text-neutral-600">
@@ -4320,7 +4298,7 @@ export function TaskPackBuilderPage({
                         />
                       )}
                     </div>
-                  </section>}
+                  </section>
 
                   {understandingError && (
                     <div className="mt-3 rounded-2xl border border-red-400/20 bg-red-400/[0.055] p-3 text-xs leading-5 text-red-100">
@@ -4690,6 +4668,21 @@ export function TaskPackBuilderPage({
                       </div>
                     </div>
 
+                    {localTaskPackSaved && (
+                      <div className="mt-4">
+                        {!draft.desktopContextSelection && (
+                          <Button variant="secondary" type="button" disabled={localPending}
+                            aria-expanded={manualContext} onClick={() => setManualContext(value => !value)}>
+                            {t("localTaskPack.manualSources")}
+                          </Button>
+                        )}
+                        <LocalTaskPackContext projectId={draft.projectId} title={localTitle} description={draft.rawTask}
+                          authoring={authoring} formVersion={localVersion} selectedContext={draft.desktopContextSelection}
+                          active={activeBuilderSection === "context" && (manualContext || Boolean(draft.desktopContextSelection))}
+                          onSaved={localTaskPackSaved} onPending={setLocalPending} />
+                      </div>
+                    )}
+
                     <div className="mt-5 grid gap-2 md:grid-cols-4">
                       <CompactMetric label={workspaceText("context.status")} value={contextSummary.label} caption={contextSummary.source} />
                       <CompactMetric label={workspaceText("context.files")} value={contextSummary.files.length} caption={`${contextSummary.editCount} ${workspaceText("common.edit")} · ${contextSummary.inspectCount} ${workspaceText("common.inspect")}`} />
@@ -4959,7 +4952,7 @@ export function TaskPackBuilderPage({
                   </article>
                 </section>
               )}
-            </motion.div>}
+            </motion.div>
           </main>
 
           <aside className="min-h-0 overflow-y-auto pr-1">

@@ -47,7 +47,7 @@ interface ContextComposerModalProps {
 }
 
 function formatPercent(value: number) {
-  return `${Math.round(value * 100)}%`;
+  return Number.isFinite(value) ? `${Math.round(value * 100)}%` : "—";
 }
 
 function formatFileSize(sizeBytes: number) {
@@ -228,7 +228,7 @@ function FileCandidateCard({
   onRemove?: () => void;
 }) {
   const { t } = useTranslation();
-  const legacyConfidence = file.confidenceDisplay !== "unavailable" && typeof file.confidence === "number"
+  const legacyConfidence = file.confidenceDisplay !== "unavailable" && typeof file.confidence === "number" && Number.isFinite(file.confidence)
     ? file.confidence
     : null;
   const reasonTranslationKey = getContextComposerFileReasonTranslationKey(file);

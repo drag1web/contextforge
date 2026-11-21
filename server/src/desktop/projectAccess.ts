@@ -213,7 +213,68 @@ export function createProjectAccess(options: { ttlMs?: number; now?: () => numbe
       return identity(stat) === grant.identity;
     } catch { return false; }
   }
-  return Object.freeze({ approve, revoke, run, remove, isApproved, roots: () => [...approved.values()].map(grant => grant.root) });
+  async function readGitHead(root: string) {
+    const record = approved.get(rootKey(root));
+    if (!record || !samePath(root, record.root)) denied();
+    const grant: Approval = record;
+    async function checkRoot() {
+      validGrant(grant);
+      if (identity(await checkedDirectory(root)) !== grant.identity) denied();
+      validGrant(grant);
+    }
+    await checkRoot();
+    const gitDir = path.join(root, ".git");
+    const head = path.join(gitDir, "HEAD");
+    const dir = await native.lstat(gitDir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (dir === null) {
+      await checkRoot();
+      return { state: "missing" } as const;
+    }
+    // Linked worktrees, gitdir pointers, symlinks and reparse points are
+    // outside this fixed metadata operation. No Git process or config is read.
+    if (!dir.isDirectory() || dir.isSymbolicLink()) {
+      await checkRoot();
+      return { state: "unsupported" } as const;
+    }
+    const expectedDir = identity(await checkedDirectory(gitDir));
+    if (expectedDir !== identity(dir)) denied();
+    const expected = await native.lstat(head);
+    if (!expected.isFile() || expected.isSymbolicLink() || expected.nlink !== 1 || expected.size < 1 || expected.size > 512 ||
+        !samePath(await native.realpath(head), head)) denied();
+    await noReparse([root, gitDir, head]);
+    await checkRoot();
+    const handle = await native.open(head, "r");
+    let bytes: Buffer;
+    try {
+      const current = await handle.stat();
+      if (identity(current) !== identity(expected) || !current.isFile() || current.nlink !== 1 ||
+          current.size !== expected.size || current.mtimeMs !== expected.mtimeMs || current.ctimeMs !== expected.ctimeMs) denied();
+      bytes = Buffer.alloc(current.size);
+      if ((await handle.read(bytes, 0, bytes.length, 0)).bytesRead !== bytes.length) denied();
+      const after = await handle.stat();
+      if (identity(after) !== identity(expected) || after.size !== expected.size || after.nlink !== 1 ||
+          after.mtimeMs !== expected.mtimeMs || after.ctimeMs !== expected.ctimeMs) denied();
+    } finally {
+      await handle.close();
+    }
+    await noReparse([root, gitDir, head]);
+    const after = await native.lstat(head);
+    if (after.isSymbolicLink() || identity(after) !== identity(expected) || after.nlink !== 1 ||
+        after.mtimeMs !== expected.mtimeMs || after.ctimeMs !== expected.ctimeMs ||
+        !samePath(await native.realpath(head), head) ||
+        identity(await checkedDirectory(gitDir)) !== expectedDir) denied();
+    await checkRoot();
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes).trim();
+    const symbolic = /^ref: refs\/heads\/([\p{L}\p{N}._\/-]{1,200})$/u.exec(text);
+    if (symbolic && symbolic[1].split("/").every(part => part && !part.startsWith(".") && !part.endsWith(".lock") && !part.endsWith(".")) &&
+        !symbolic[1].includes("..")) return { state: "branch", branch: symbolic[1] } as const;
+    if (/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(text)) return { state: "detached", oid: text } as const;
+    return { state: "unsupported" } as const;
+  }
+  return Object.freeze({ approve, revoke, run, remove, isApproved, readGitHead, roots: () => [...approved.values()].map(grant => grant.root) });
 }
 
 // The source port never falls back to native path reads and has no writer.

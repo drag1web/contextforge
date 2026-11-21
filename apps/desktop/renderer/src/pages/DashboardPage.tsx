@@ -12,7 +12,8 @@ import {
 import { useTranslation } from "react-i18next";
 import contextforgeLogoWhite from "../assets/brand/contextforge-logo-white.png";
 
-import { getAppSettings, updateAppSettings } from "../api/client";
+import { getAppSettings, updateAppSettings,
+  updateDesktopPreferences } from "../api/client";
 import type {
   AppSettings,
   ContextComposerPreview,
@@ -1658,9 +1659,8 @@ export function DashboardPage() {
     );
 
     try {
-      const updatedSettings = await updateAppSettings({
-        onboardingCompleted: true,
-      });
+      const update = window.contextforge?.readonlyBackend ? updateDesktopPreferences : updateAppSettings;
+      const updatedSettings = await update({ onboardingCompleted: true });
 
       setAppSettings(updatedSettings);
       window.dispatchEvent(
@@ -1673,9 +1673,9 @@ export function DashboardPage() {
     }
   }, []);
 
-  const handleStartFirstRunSetup = useCallback(async () => {
-    await completeFirstRunOnboarding();
+  const handleStartFirstRunSetup = useCallback(() => {
     handleNavigate("dashboard");
+    void completeFirstRunOnboarding();
   }, [completeFirstRunOnboarding, handleNavigate]);
 
   const handleSkipFirstRunSetup = useCallback(async () => {

@@ -328,6 +328,16 @@ export async function getProjectGitHubIssue(
   };
 }
 
+export type ProjectGitHead =
+  | { state: "branch"; branch: string }
+  | { state: "detached"; oid: string }
+  | { state: "missing" | "unsupported" };
+
+export async function getProjectGitHead(projectId: number): Promise<ProjectGitHead> {
+  const data = await request<{ ok: true; head: ProjectGitHead }>(`/projects/${projectId}/git-head`);
+  return data.head;
+}
+
 export async function getProjectGitStatus(
   projectId: number,
 ): Promise<GitStatusResult> {
@@ -786,6 +796,19 @@ export async function getAppSettings(): Promise<AppSettings> {
   return data.settings;
 }
 
+type DesktopPreferences = Partial<Pick<AppSettings,
+  "language" | "sidebarShowDescriptions" | "focusModeBehavior" | "workspaceDensity" |
+  "onboardingEnabled" | "onboardingShowEveryLaunch" | "onboardingCompleted"
+>>;
+
+export async function updateDesktopPreferences(input: DesktopPreferences): Promise<AppSettings> {
+  const data = await request<{ ok: true; settings: AppSettings }>("/settings/preferences", {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
+  return data.settings;
+}
+
 export async function updateAppSettings(
   input: UpdateAppSettingsInput,
 ): Promise<AppSettings> {
@@ -900,6 +923,11 @@ export async function getTemplates(): Promise<PromptTemplate[]> {
   return data.templates;
 }
 
+function templateWritePath(id?: string) {
+  const root = window.contextforge?.readonlyBackend ? "/catalog/templates" : "/templates";
+  return id ? root + "/" + id : root;
+}
+
 export async function createTemplate(input: {
   name: string;
   description?: string;
@@ -908,7 +936,7 @@ export async function createTemplate(input: {
   content: string;
 }): Promise<PromptTemplate> {
   const data = await request<{ ok: true; template: PromptTemplate }>(
-    "/templates",
+    templateWritePath(),
     {
       method: "POST",
       body: JSON.stringify(input),
@@ -928,7 +956,7 @@ export async function updateTemplate(
   >,
 ): Promise<PromptTemplate> {
   const data = await request<{ ok: true; template: PromptTemplate }>(
-    `/templates/${id}`,
+    templateWritePath(id),
     {
       method: "PUT",
       body: JSON.stringify(input),
@@ -939,7 +967,7 @@ export async function updateTemplate(
 }
 
 export async function deleteTemplate(id: string): Promise<void> {
-  await request<{ ok: true }>(`/templates/${id}`, {
+  await request<{ ok: true }>(templateWritePath(id), {
     method: "DELETE",
   });
 }

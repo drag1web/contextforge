@@ -61,7 +61,7 @@ function formatFileSize(sizeBytes: number) {
 }
 
 function formatPercent(value: number) {
-  return `${Math.round(value * 100)}%`;
+  return Number.isFinite(value) ? `${Math.round(value * 100)}%` : "—";
 }
 
 function structuralPath(path: string) {
@@ -95,7 +95,7 @@ function ContextFileRow({
   const { t } = useTranslation();
   const { file } = item;
   const legacyConfidence =
-    file.confidenceDisplay !== "unavailable" && typeof file.confidence === "number"
+    file.confidenceDisplay !== "unavailable" && typeof file.confidence === "number" && Number.isFinite(file.confidence)
       ? file.confidence
       : null;
   const reasonKey = getContextComposerFileReasonTranslationKey(file);

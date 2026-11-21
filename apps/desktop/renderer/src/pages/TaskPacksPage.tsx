@@ -277,21 +277,34 @@ function TaskPackCard({
   workflow: TaskPackWorkflowSummary | undefined;
   localOnly?: boolean;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [isExpanded, setIsExpanded] = useState(false);
+  const [localNotice, setLocalNotice] = useState("");
   const recipe = taskPack.generationRecipe;
   const summary = getTaskPackArchiveSummary(taskPack);
+
+  async function download(format: "md" | "txt") {
+    const bridge = window.contextforge?.localTaskPacks;
+    if (!localOnly) return exportTaskPack(taskPack, format);
+    if (!bridge) return;
+    try {
+      const written = await bridge.export(taskPack.id, i18n.resolvedLanguage ?? "en", format);
+      setLocalNotice(t(written ? "localTaskPack.exported" : "localTaskPack.exportCancelled"));
+    } catch {
+      setLocalNotice(t("localTaskPack.exportFailed"));
+    }
+  }
 
   const actions = [
     {
       label: t("taskPacksPage.exportMarkdown"),
       icon: <FileText size={15} />,
-      onClick: () => exportTaskPack(taskPack, "md"),
+      onClick: () => void download("md"),
     },
     {
       label: t("taskPacksPage.exportText"),
       icon: <Download size={15} />,
-      onClick: () => exportTaskPack(taskPack, "txt"),
+      onClick: () => void download("txt"),
     },
     {
       label:
@@ -369,7 +382,7 @@ function TaskPackCard({
         </div>
 
         <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
-          {!localOnly && <>
+          <>
           <button
             type="button"
             onClick={onQuickPeek}
@@ -390,17 +403,18 @@ function TaskPackCard({
             <ScanSearch size={14} />
           </button>
 
-          </>}
+          </>
           <Button variant="primary" onClick={onOpen} className="h-9 px-4 text-xs">
             {t(localOnly ? "localTaskPack.open" : "taskPacksPage.open")}
           </Button>
-          {!localOnly && <DropdownMenu
+          <DropdownMenu
             ariaLabel={t("taskPacksPage.moreActions")}
-            actions={actions}
-          />}
+            actions={localOnly ? [actions[0], actions[1], actions[3]] : actions}
+          />
         </div>
       </div>
 
+      {localNotice && <p role="status" className="mt-2 text-xs text-neutral-300">{localNotice}</p>}
       {!localOnly && freshness.status !== "current" ? (
         <div className="mt-3">
           <TaskPackFreshnessNotice
@@ -874,35 +888,7 @@ function CloudTaskPackBridge({
   );
 }
 
-export function TaskPacksPage(props: TaskPacksPageProps) {
-  return window.contextforge?.localTaskPacks
-    ? <LocalTaskPackLibrary taskPacks={props.taskPacks} onOpenTaskPack={props.onOpenTaskPack} freshnessByTaskPackId={props.freshnessByTaskPackId} />
-    : <LegacyTaskPacksPage {...props} />;
-}
-
-function LocalTaskPackLibrary({ taskPacks, onOpenTaskPack, freshnessByTaskPackId }: Pick<TaskPacksPageProps, "taskPacks" | "onOpenTaskPack" | "freshnessByTaskPackId">) {
-  const { t } = useTranslation();
-  return (
-    <section className="flex h-[calc(100vh-96px)] min-h-0 flex-col gap-3 overflow-y-auto">
-      <WorkspacePageHeader icon={<Library size={18} />} eyebrow={t("taskPacksPage.library")}
-        title={t("taskPacksPage.libraryTitle")} description={t("localTaskPack.libraryHelp")} />
-      {taskPacks.length === 0 ? <p className="rounded-2xl border border-neutral-900 p-4 text-sm text-neutral-400">
-        {t("localTaskPack.libraryEmpty")}
-      </p> : <div className="grid gap-3 2xl:grid-cols-2">
-        {taskPacks.map(pack => {
-          const freshness = freshnessByTaskPackId.get(pack.id);
-          return freshness ? <TaskPackCard key={pack.id} localOnly taskPack={pack}
-            isCopied={false} projectName={getTaskPackProjectName(pack, t)} bodyLabel={t("localTaskPack.localLabel")}
-            onOpen={() => onOpenTaskPack(pack)} onCopy={() => {}} onQuickPeek={() => {}} onInspect={() => {}}
-            onPublish={() => {}} publishState="idle" freshness={freshness} onReviewProject={() => {}} workflow={undefined}
-          /> : null;
-        })}
-      </div>}
-    </section>
-  );
-}
-
-function LegacyTaskPacksPage({
+export function TaskPacksPage({
   taskPacks,
   workflowProjection,
   onOpenTaskPack,
@@ -916,7 +902,9 @@ function LegacyTaskPacksPage({
   const [query, setQuery] = useState("");
   const [lifecycleFilter, setLifecycleFilter] = useState<LifecycleFilter>("all");
   const workflowIndex = workflowProjection;
-  const workflowReady = workflowIndex.status === "ready";
+  const localBridge = window.contextforge?.localTaskPacks;
+  const localOnly = Boolean(localBridge);
+  const workflowReady = !localOnly && workflowIndex.status === "ready";
   const effectiveLifecycleFilter = workflowReady ? lifecycleFilter : "all";
   const pairedWorkflows = workflowProjection.byTaskPackId;
   const lifecycleCounts = useMemo(() => getTaskPackLifecycleCounts(taskPacks, pairedWorkflows), [taskPacks, pairedWorkflows]);
@@ -1080,7 +1068,13 @@ function LegacyTaskPacksPage({
   }
 
   async function handleCopy(taskPack: TaskPack) {
-    await navigator.clipboard.writeText(taskPack.generatedPrompt);
+    try {
+      if (localBridge) await localBridge.copy(taskPack.id);
+      else await navigator.clipboard.writeText(taskPack.generatedPrompt);
+    } catch {
+      setPublishError(t("localTaskPack.openFailed"));
+      return;
+    }
     setCopiedTaskPackId(taskPack.id);
 
     window.setTimeout(() => {
@@ -1123,7 +1117,7 @@ function LegacyTaskPacksPage({
         icon={<Library size={18} />}
         eyebrow={t("taskPacksPage.library")}
         title={t("taskPacksPage.libraryTitle")}
-        description={t("taskPacksPage.libraryDescription")}
+        description={t(localOnly ? "localTaskPack.libraryHelp" : "taskPacksPage.libraryDescription")}
         className="shrink-0"
         aside={
           <div className="flex w-full flex-wrap gap-y-2 rounded-2xl border border-neutral-900 bg-black/25 px-4 py-2.5 xl:w-auto">
@@ -1133,9 +1127,9 @@ function LegacyTaskPacksPage({
         }
       />
 
-      <CloudTaskPackBridge onImportedTaskPack={onImportedTaskPack} />
+      {!localOnly && <CloudTaskPackBridge onImportedTaskPack={onImportedTaskPack} />}
 
-      {workflowIndex.status !== "ready" || unresolvedCount > 0 ? (
+      {!localOnly && (workflowIndex.status !== "ready" || unresolvedCount > 0) ? (
         <div role={workflowIndex.status === "failed" ? "alert" : "status"} aria-busy={workflowIndex.status === "loading"}
           className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.025] px-3 py-2 text-xs leading-5 text-neutral-400">
           <span>{t(workflowIndex.status === "loading" ? "taskPacksPage.workflowLoading" : workflowIndex.status === "failed"
@@ -1298,7 +1292,8 @@ function LegacyTaskPacksPage({
                     <TaskPackCard
                       key={taskPack.id}
                       taskPack={taskPack}
-                      workflow={pairedWorkflows.get(taskPack.id)}
+                      localOnly={localOnly}
+                      workflow={localOnly ? undefined : pairedWorkflows.get(taskPack.id)}
                       isCopied={copiedTaskPackId === taskPack.id}
                       projectName={getTaskPackProjectName(taskPack, t)}
                       bodyLabel={getTaskPackBodyBadge(taskPack, t)}

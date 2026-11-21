@@ -249,7 +249,10 @@ export function createLocalTaskPacks(
         ...(authored ? ["## Task Pack recipe and instructions / Рецепт и инструкции", "", authored.prompt, ""] : []),
         "## Selected source context / Выбранный контекст", "",
         ...(context ? [
-          "Context Engine v2: " + context.engine + ". Source permissions: READ only.", "",
+          context.engine === "v2_ready"
+            ? "Context Engine v2: evidence ready for review / Доказательства готовы к проверке."
+            : "Context Engine v2: review required / Требуется проверка контекста.",
+          "Project source access: read-only / Исходники проекта доступны только для чтения.", "",
           ...context.clarifications.map(({ question, answer }) => textBlock(question + "\n" + answer)), "",
           ...context.references.map(reference => textBlock(reference.path + " · " + reference.usage + " · " + reference.reason)), "",
           ...[...context.warnings, ...context.limitations].map(textBlock), "",

@@ -16,7 +16,11 @@ function replyProof(secret, instance, nonce, status, bytes) { return proof(secre
 function allowedRequest(method, resource) {
   if (typeof resource !== "string" || resource.length > 800 || /[?#%\\\x00-\x20]/u.test(resource)) return false;
   return method === "GET" && (["/projects", "/task-packs", "/settings", "/templates", "/rule-profiles"].includes(resource) ||
+      /^\/projects\/[1-9]\d*\/(?:memories|git-head)$/u.test(resource) ||
       /^\/projects\/[1-9]\d*\/context-files(?:\/(?:AGENTS\.md|AGENTS\.generated\.md))?$/u.test(resource)) ||
+    method === "PATCH" && resource === "/settings/preferences" ||
+    (method === "PUT" || method === "DELETE") && /^\/catalog\/templates\/custom\.template\.[0-9a-f-]{36}$/u.test(resource) ||
+    method === "POST" && resource === "/catalog/templates" ||
     method === "POST" && (/^\/projects\/[1-9]\d*\/rescan$/u.test(resource) ||
       ["/context-composer/files", "/context-composer/snippet"].includes(resource));
 }

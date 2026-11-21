@@ -35,7 +35,8 @@ import {
   getStorageAudit,
   getOllamaModels,
   getOllamaStatus,
-  updateAppSettings
+  updateAppSettings,
+  updateDesktopPreferences
 } from "../api/client";
 
 import type { AppSettings, OllamaModel, OllamaStatus, SelectorPipelineDiagnostics, StorageAuditResult, WorkspaceBackupExportResult } from "../types";
@@ -1623,6 +1624,7 @@ function StorageSettingsPanel({
 
 export function SettingsPage() {
   const { t } = useTranslation();
+  const localDesktop = Boolean(window.contextforge?.readonlyBackend);
   const [activeSection, setActiveSection] = useState<SettingsSectionId>("general");
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [settingsDraft, setSettingsDraft] = useState<AppSettings | null>(null);
@@ -1924,7 +1926,7 @@ export function SettingsPage() {
 
     try {
       const updatedSettings = withSettingsDefaults(
-        await updateAppSettings(nextPersistedSettings)
+        await (localDesktop ? updateDesktopPreferences({ language }) : updateAppSettings(nextPersistedSettings))
       );
 
       if (languageSaveRequestRef.current !== requestId) {
@@ -1991,9 +1993,9 @@ export function SettingsPage() {
 
       const [appSettings, status, modelList, diagnosticsHistory] = await Promise.all([
         getAppSettings(),
-        getOllamaStatus(),
-        getOllamaModels(),
-        getSelectorDiagnosticsHistory().catch((error) => {
+        localDesktop ? Promise.resolve(null) : getOllamaStatus(),
+        localDesktop ? Promise.resolve([]) : getOllamaModels(),
+        localDesktop ? Promise.resolve([]) : getSelectorDiagnosticsHistory().catch((error) => {
           console.warn("Failed to load optional selector diagnostics history", error);
           return [];
         })
@@ -2038,7 +2040,13 @@ export function SettingsPage() {
       setActiveAction("save");
 
       const updatedSettings = withSettingsDefaults(
-        await updateAppSettings(settingsDraft)
+        await (localDesktop ? updateDesktopPreferences({
+          sidebarShowDescriptions: settingsDraft.sidebarShowDescriptions,
+          focusModeBehavior: settingsDraft.focusModeBehavior,
+          workspaceDensity: settingsDraft.workspaceDensity,
+          onboardingEnabled: settingsDraft.onboardingEnabled,
+          onboardingShowEveryLaunch: settingsDraft.onboardingShowEveryLaunch,
+        }) : updateAppSettings(settingsDraft))
       );
 
       setSettings(updatedSettings);
@@ -2050,6 +2058,7 @@ export function SettingsPage() {
         })
       );
 
+      if (localDesktop) return;
       const [status, modelList] = await Promise.all([
         getOllamaStatus(),
         getOllamaModels()
@@ -2081,10 +2090,10 @@ export function SettingsPage() {
   }, []);
 
   useEffect(() => {
-    if (activeSection === "storage" && !storageAudit && !isStorageAuditLoading) {
+    if (!localDesktop && activeSection === "storage" && !storageAudit && !isStorageAuditLoading) {
       void loadStorageAudit();
     }
-  }, [activeSection, storageAudit, isStorageAuditLoading]);
+  }, [activeSection, localDesktop, storageAudit, isStorageAuditLoading]);
 
 
   return (
@@ -2165,6 +2174,11 @@ export function SettingsPage() {
               className="space-y-5"
               style={{ willChange: "opacity" }}
             >
+              {localDesktop && ["ai", "generation", "composer", "storage", "system"].includes(activeSection) && (
+                <p role="status" className="mb-3 text-sm text-neutral-400">{t("localTaskPack.preferencesScope")}</p>
+              )}
+              <fieldset disabled={localDesktop && ["ai", "generation", "composer", "storage", "system"].includes(activeSection)}
+                className="min-w-0 space-y-5 border-0 p-0">
               {activeSection === "ai" && (
                 <>
                   <SectionHeader
@@ -3192,6 +3206,7 @@ export function SettingsPage() {
                     </div>
                   </SettingCard>                </>
               )}
+              </fieldset>
             </motion.div>
           </AnimatePresence>
         </div>

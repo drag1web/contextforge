@@ -421,7 +421,7 @@ export function Sidebar({
             </div>
 
             <p className="text-sm leading-5 text-neutral-300">
-              {appMeta.phase} — {appMeta.phaseTitle}
+              {appMeta.phaseTitle}
             </p>
 
             <p className="cf-tech-label mt-2 text-xs text-neutral-600">

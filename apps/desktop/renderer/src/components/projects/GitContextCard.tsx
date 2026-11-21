@@ -10,7 +10,7 @@ import {
   RefreshCw
 } from "lucide-react";
 
-import { getProjectGitStatus } from "../../api/client";
+import { getProjectGitStatus, getProjectGitHead, type ProjectGitHead } from "../../api/client";
 import type { GitStatusResult } from "../../types";
 import { Button } from "../ui/Button";
 
@@ -90,6 +90,8 @@ export function GitContextCard({ projectId, enabled }: GitContextCardProps) {
     }
   };
 
+  const metadataOnly = Boolean(window.contextforge?.readonlyBackend);
+  const [head, setHead] = useState<ProjectGitHead | null>(null);
   const loadStatus = useCallback(async () => {
     if (!enabled) return;
 
@@ -97,8 +99,8 @@ export function GitContextCard({ projectId, enabled }: GitContextCardProps) {
     setError(null);
 
     try {
-      const nextStatus = await getProjectGitStatus(projectId);
-      setStatus(nextStatus);
+      if (metadataOnly) setHead(await getProjectGitHead(projectId));
+      else setStatus(await getProjectGitStatus(projectId));
       setHasRequested(true);
     } catch (requestError) {
       setError(
@@ -110,7 +112,7 @@ export function GitContextCard({ projectId, enabled }: GitContextCardProps) {
     } finally {
       setIsLoading(false);
     }
-  }, [enabled, projectId, t]);
+  }, [enabled, metadataOnly, projectId, t]);
 
   useEffect(() => {
     if (!enabled || hasRequested) return;
@@ -119,11 +121,12 @@ export function GitContextCard({ projectId, enabled }: GitContextCardProps) {
 
   useEffect(() => {
     setStatus(null);
+    setHead(null);
     setError(null);
     setHasRequested(false);
   }, [projectId]);
 
-  const statusLabel = status
+  const statusLabel = head ? t("localTaskPack.gitHeadMetadataOnly") : status
     ? !status.isGitRepo
       ? t("projectDetailsPage.gitStatus.noRepo")
       : !status.dirty
@@ -192,7 +195,10 @@ export function GitContextCard({ projectId, enabled }: GitContextCardProps) {
 
       {!error && !status && (
         <div className="rounded-2xl border border-neutral-900 bg-black/35 p-4 text-sm leading-5 text-neutral-500">
-          {isLoading
+          {head?.state === "branch" ? t("localTaskPack.gitHeadBranch", { branch: head.branch }) :
+            head?.state === "detached" ? t("localTaskPack.gitHeadDetached", { oid: head.oid.slice(0, 12) }) :
+            head?.state === "missing" ? t("localTaskPack.gitHeadMissing") :
+            head?.state === "unsupported" ? t("localTaskPack.gitHeadUnsupported") : isLoading
             ? t("projectDetailsPage.gitStatus.readingLocal")
             : t("projectDetailsPage.gitStatus.openToLoad")}
         </div>

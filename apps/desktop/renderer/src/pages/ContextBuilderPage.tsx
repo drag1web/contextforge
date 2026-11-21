@@ -209,11 +209,13 @@ function ReadinessBar({ score }: { score: number }) {
 
 function ContextHistoryWorkspace({
   files,
+  readOnly,
   isLoading,
   onGenerateAgents,
   onOpenFile,
 }: {
   files: ProjectContextFile[];
+  readOnly: boolean;
   isLoading: boolean;
   onGenerateAgents: () => void;
   onOpenFile: (fileName: ProjectContextFile["fileName"]) => void;
@@ -242,7 +244,7 @@ function ContextHistoryWorkspace({
             </div>
           </div>
 
-          <Button type="button" variant="primary" disabled={isLoading} onClick={onGenerateAgents}>
+          <Button type="button" variant="primary" disabled={isLoading || readOnly} onClick={onGenerateAgents}>
             <FileText size={15} />
             {t("contextBuilder.contextHistoryGenerate")}
           </Button>
@@ -315,6 +317,7 @@ export function ContextBuilderPage({
   onCreateTaskPack,
 }: ContextBuilderPageProps) {
   const { t } = useTranslation();
+  const readOnly = Boolean(window.contextforge?.readonlyBackend);
   const [query, setQuery] = useState("");
   const [selectedProjectId, setSelectedProjectId] = useState<number | null>(projects[0]?.id ?? null);
   const [mode, setMode] = useState<WorkspaceMode>("overview");
@@ -581,7 +584,7 @@ export function ContextBuilderPage({
                     <Button
                       type="button"
                       variant="secondary"
-                      disabled={isLoading}
+                      disabled={isLoading || readOnly}
                       onClick={() => onGenerateAgents(selectedProject)}
                     >
                       <FileText size={15} />
@@ -598,6 +601,8 @@ export function ContextBuilderPage({
                     </Button>
                   </div>
                 </div>
+
+                {readOnly && <p className="mt-3 text-xs text-neutral-400">{t("localTaskPack.contextReadOnly")}</p>}
 
                 <div className="mt-5 grid gap-3 md:grid-cols-3">
                   <div className="rounded-2xl border border-neutral-900 bg-black/30 p-3">
@@ -785,6 +790,7 @@ export function ContextBuilderPage({
                     <ProjectMemoryWorkspace
                       project={selectedProject}
                       memories={projectMemories}
+                      readOnly={readOnly}
                       isLoading={isLoading || isProjectMemoryLoading}
                       onCreate={handleCreateProjectMemory}
                       onUpdate={handleUpdateProjectMemory}
@@ -795,6 +801,7 @@ export function ContextBuilderPage({
                   {mode === "history" ? (
                     <ContextHistoryWorkspace
                       files={contextFiles}
+                      readOnly={readOnly}
                       isLoading={isLoading || isContextHistoryLoading}
                       onGenerateAgents={() => onGenerateAgents(selectedProject)}
                       onOpenFile={(fileName) => onOpenContextFile(selectedProject, fileName)}

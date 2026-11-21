@@ -343,14 +343,19 @@ export async function getRulesAndTemplatesCatalog() {
   };
 }
 
+const defaultTemplateCatalog = {
+  readRulesAndTemplatesCatalog: getCustomStore,
+  writeRulesAndTemplatesCatalog: writeRulesAndTemplatesStore,
+};
+
 export async function createTemplate(input: {
   name: string;
   description?: string;
   targetTool: string;
   taskType: string;
   content: string;
-}) {
-  const store = await getCustomStore();
+}, catalog = defaultTemplateCatalog) {
+  const store = await catalog.readRulesAndTemplatesCatalog();
 
   const template: PromptTemplate = {
     id: `custom.template.${crypto.randomUUID()}`,
@@ -365,16 +370,16 @@ export async function createTemplate(input: {
   };
 
   store.templates.push(template);
-  await writeRulesAndTemplatesStore(store);
+  await catalog.writeRulesAndTemplatesCatalog(store);
 
   return template;
 }
 
-export async function updateTemplate(id: string, input: Partial<PromptTemplate>) {
+export async function updateTemplate(id: string, input: Partial<PromptTemplate>, catalog = defaultTemplateCatalog) {
   const builtInIds = new Set(BUILT_IN_TEMPLATES.map((template) => template.id));
   ensureNotBuiltin(id, builtInIds, "template");
 
-  const store = await getCustomStore();
+  const store = await catalog.readRulesAndTemplatesCatalog();
   const index = store.templates.findIndex((template) => template.id === id);
 
   if (index === -1) {
@@ -407,16 +412,16 @@ export async function updateTemplate(id: string, input: Partial<PromptTemplate>)
   };
 
   store.templates[index] = updated;
-  await writeRulesAndTemplatesStore(store);
+  await catalog.writeRulesAndTemplatesCatalog(store);
 
   return updated;
 }
 
-export async function deleteTemplate(id: string) {
+export async function deleteTemplate(id: string, catalog = defaultTemplateCatalog) {
   const builtInIds = new Set(BUILT_IN_TEMPLATES.map((template) => template.id));
   ensureNotBuiltin(id, builtInIds, "template");
 
-  const store = await getCustomStore();
+  const store = await catalog.readRulesAndTemplatesCatalog();
   const nextTemplates = store.templates.filter((template) => template.id !== id);
 
   if (nextTemplates.length === store.templates.length) {
@@ -424,7 +429,7 @@ export async function deleteTemplate(id: string) {
   }
 
   store.templates = nextTemplates;
-  await writeRulesAndTemplatesStore(store);
+  await catalog.writeRulesAndTemplatesCatalog(store);
 
   return true;
 }

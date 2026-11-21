@@ -932,15 +932,19 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
   }
 
   async function handleCreateTaskPack(draftOverride?: TaskPackDraft) {
-    if (window.contextforge?.readonlyBackend) {
-      setStatusMessage(desktopNotice("Создание пакетов задач недоступно в сеансе чтения.", "Task Pack creation is unavailable in the READ session."));
-      return;
-    }
     // This closure belongs to the Builder session that started understanding, not a later B.
     const expectedSessionId = taskPackDraftSession?.sessionId;
     const current = draftSessionRef.current;
     if (!current || current.sessionId !== expectedSessionId ||
       (draftOverride && draftOverride.projectId !== current.draft.projectId)) return null;
+    if (window.contextforge?.readonlyBackend) {
+      if (!window.contextforge.localTaskPacks?.preview) return null;
+      const preview = await handleAnalyzeTaskContext(draftOverride);
+      const active = draftSessionRef.current;
+      if (!preview?.desktopPreviewId || !active || active.sessionId !== expectedSessionId) return null;
+      setContextComposerPreview(preview);
+      return { kind: "context-review" as const, preview, session: active };
+    }
     if (current.persistence !== null) {
       return materializePersistedDraft(draftOverride ?? current.draft, current.sessionId);
     }

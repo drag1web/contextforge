@@ -28,6 +28,7 @@ type MemoryFilter = "all" | "active" | "disabled";
 type ProjectMemoryWorkspaceProps = {
   project: Project;
   memories: ProjectMemory[];
+  readOnly?: boolean;
   isLoading: boolean;
   onCreate: (input: ProjectMemoryInput) => Promise<void>;
   onUpdate: (memoryId: number, input: Partial<ProjectMemoryInput>) => Promise<void>;
@@ -172,6 +173,7 @@ export function ProjectMemoryWorkspace({
   project,
   memories,
   isLoading,
+  readOnly = false,
   onCreate,
   onUpdate,
   onDelete,
@@ -260,7 +262,7 @@ export function ProjectMemoryWorkspace({
             type="button"
             variant={isComposerOpen ? "secondary" : "primary"}
             onClick={() => setIsComposerOpen((current) => !current)}
-            disabled={isLoading}
+            disabled={isLoading || readOnly}
           >
             {isComposerOpen ? <X size={15} /> : <Plus size={15} />}
             {isComposerOpen
@@ -397,19 +399,19 @@ export function ProjectMemoryWorkspace({
                           : t("contextBuilder.memoryEnable"),
                         icon: memory.isEnabled ? <CircleOff size={14} /> : <CheckCircle2 size={14} />,
                         onClick: () => void onUpdate(memory.id, { isEnabled: !memory.isEnabled }),
-                        disabled: isLoading,
+                        disabled: isLoading || readOnly,
                       },
                       {
                         label: t("contextBuilder.memoryEdit"),
                         icon: <Edit3 size={14} />,
                         onClick: () => startEdit(memory),
-                        disabled: isLoading,
+                        disabled: isLoading || readOnly,
                       },
                       {
                         label: t("contextBuilder.memoryDelete"),
                         icon: <Trash2 size={14} />,
                         onClick: () => void onDelete(memory.id),
-                        disabled: isLoading,
+                        disabled: isLoading || readOnly,
                       },
                     ]}
                   />

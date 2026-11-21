@@ -464,7 +464,7 @@ const resources = {
           unknown: "Unknown type",
         },
         usage: {
-          inspectAndEdit: "Inspect and edit",
+          inspectAndEdit: "Suggested change target",
           createAndEdit: "Create and edit",
           inspectOnly: "Inspect only",
           assetReference: "Asset reference",
@@ -490,7 +490,7 @@ const resources = {
         core: "Core",
         aiWorkflow: "AI Workflow",
         system: "System",
-        mvpStatus: "MVP Status",
+        mvpStatus: "Version",
         dashboard: "Dashboard",
         projects: "Projects",
         scanners: "Scanners",
@@ -985,7 +985,7 @@ const resources = {
         yes: "Yes",
         no: "No",
         historyHint: "Presentation-only workspace state · not added to Back / Forward history.",
-        "usage_inspect-and-edit": "Inspect and edit",
+        "usage_inspect-and-edit": "Suggested change target",
         "usage_inspect-only": "Inspect only",
         "usage_asset-reference": "Asset reference",
         "usage_config-reference": "Configuration reference",
@@ -2641,7 +2641,20 @@ const resources = {
         selected: "{{count}} of 6 selected · {{bytes}} / 16,384 bytes",
         bytes: "{{count}} bytes",
         noSources: "No eligible text files were found.",
-        prepare: "Prepare local draft",
+        prepare: "Review document",
+        editorDraft: "Unsaved task",
+        manualSources: "Choose files manually",
+        rulesIncluded: "{{count}} rules will be included in the Task Pack.",
+        gitRestricted: "Working tree status unavailable",
+        gitHeadLocation: "See Git HEAD in project details.",
+        gitHeadMetadataOnly: "Git HEAD metadata",
+        gitHeadBranch: "HEAD points to {{branch}}. Working tree changes were not read.",
+        gitHeadDetached: "Detached HEAD at {{oid}}. Working tree changes were not read.",
+        gitHeadMissing: "This project root has no local .git directory.",
+        gitHeadUnsupported: "The Git metadata layout is unsupported in this session.",
+        contextReadOnly: "Source files and project memories are available to read. Writing AGENTS.md and editing memories are unavailable in this session.",
+        catalogReadOnly: "This catalog is available for reading and authoring. Editing it in Desktop is unavailable.",
+        preferencesScope: "These controls require a backend capability that is unavailable in this session. Local language, layout and startup preferences remain available.",
         filesPending: "Loading eligible source files…",
         preparePending: "Preparing the review…",
         savePending: "Waiting for confirmation or storage…",
@@ -6404,7 +6417,7 @@ const resources = {
           unknown: "Неизвестный тип",
         },
         usage: {
-          inspectAndEdit: "Просмотр и редактирование",
+          inspectAndEdit: "Рекомендуемая цель изменений",
           createAndEdit: "Создание и редактирование",
           inspectOnly: "Только просмотр",
           assetReference: "Справочный ресурс",
@@ -6430,7 +6443,7 @@ const resources = {
         core: "Основное",
         aiWorkflow: "AI-сценарии",
         system: "Система",
-        mvpStatus: "Статус MVP",
+        mvpStatus: "Версия",
         dashboard: "Дашборд",
         projects: "Проекты",
         scanners: "Сканеры",
@@ -6922,7 +6935,7 @@ const resources = {
         yes: "Да",
         no: "Нет",
         historyHint: "Presentation-only состояние workspace · не добавляется в историю Назад / Вперёд.",
-        "usage_inspect-and-edit": "Просмотр и редактирование",
+        "usage_inspect-and-edit": "Рекомендуемая цель изменений",
         "usage_inspect-only": "Только просмотр",
         "usage_asset-reference": "Справочный asset",
         "usage_config-reference": "Справочная конфигурация",
@@ -8645,7 +8658,20 @@ const resources = {
         selected: "Выбрано {{count}} из 6 · {{bytes}} / 16 384 байт",
         bytes: "{{count}} байт",
         noSources: "Подходящие текстовые файлы не найдены.",
-        prepare: "Подготовить локальный черновик",
+        prepare: "Проверить документ",
+        editorDraft: "Несохранённая задача",
+        manualSources: "Выбрать файлы вручную",
+        rulesIncluded: "Правил в пакете задач: {{count}}.",
+        gitRestricted: "Статус рабочего дерева недоступен",
+        gitHeadLocation: "Git HEAD доступен в сведениях о проекте.",
+        gitHeadMetadataOnly: "Метаданные Git HEAD",
+        gitHeadBranch: "HEAD указывает на {{branch}}. Изменения рабочего дерева не проверялись.",
+        gitHeadDetached: "Отсоединённый HEAD на {{oid}}. Изменения рабочего дерева не проверялись.",
+        gitHeadMissing: "В корне проекта нет локального каталога .git.",
+        gitHeadUnsupported: "Эта структура метаданных Git не поддерживается в текущем сеансе.",
+        contextReadOnly: "Исходники и заметки проекта доступны для чтения. Запись AGENTS.md и изменение заметок недоступны в этом сеансе.",
+        catalogReadOnly: "Этот каталог можно просматривать и использовать в редакторе. Изменение из Desktop недоступно.",
+        preferencesScope: "Для этих настроек нужны возможности, недоступные в текущем сеансе. Язык, параметры интерфейса и запуска доступны.",
         filesPending: "Загрузка списка источников…",
         preparePending: "Подготовка документа…",
         savePending: "Ожидание подтверждения или записи…",
@@ -11977,6 +12003,10 @@ export function applyAppLanguage(language: AppLanguage = "system") {
   window.localStorage.setItem("contextforge.language", language);
   return i18n.changeLanguage(resolvedLanguage);
 }
+
+i18n.on("languageChanged", (language) => {
+  if (typeof document !== "undefined") document.documentElement.lang = language.startsWith("ru") ? "ru" : "en";
+});
 
 void i18n
   .use(LanguageDetector)

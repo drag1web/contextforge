@@ -6,10 +6,11 @@ import { allowedRequest } from "../../../packages/shared/src/desktopTransport.cj
 import { scanAdmittedProject, type ProjectScanResult, type ScannedProject } from "../scanner/projectScanner.js";
 import { createSession } from "./session.js";
 import { createLocalTaskPacks, isLocalTaskPack } from "./localTaskPacks.js";
-import { composeRulesAndTemplatesCatalog } from "../rules/rulesService.js";
+import { composeRulesAndTemplatesCatalog, createTemplate, updateTemplate, deleteTemplate } from "../rules/rulesService.js";
 import { createDesktopTaskPackAnalysis } from "./taskPackAnalysis.js";
 import type { AppSettings } from "../settings/settingsService.js";
 import { SqliteStorageAdapter } from "../storage/SqliteStorageAdapter.js";
+import { runSqliteOperation } from "../storage/sqliteOperationQueue.js";
 import { SqliteStorageError } from "../storage/sqliteWriter.js";
 import sourceFs, { createProjectAccess, snapshotFiles, sourceSnapshotIdentity } from "./projectAccess.js";
 
@@ -21,6 +22,15 @@ const relativePath = z.string().min(1).max(500).refine(value =>
 const searchBody = z.object({ projectId: id, query: z.string().trim().max(240).default(""), limit: z.number().int().min(5).max(80).default(30), excludePaths: z.array(relativePath).max(100).optional() }).strict();
 const snippetBody = z.object({ projectId: id, filePath: relativePath }).strict();
 const contextFileName = z.enum(["AGENTS.md", "AGENTS.generated.md"]);
+const customTemplateId = z.string().regex(/^custom\.template\.[a-f0-9-]{36}$/u);
+const templateBody = z.object({
+  name: z.string().trim().min(2).max(120),
+  description: z.string().trim().max(500).optional(),
+  targetTool: z.enum(["codex", "cursor", "claude", "gemini", "generic"]),
+  taskType: z.enum(["general", "ui", "backend", "fullstack", "build", "bugfix", "refactor", "docs", "tests"]),
+  content: z.string().trim().min(20).max(20_000),
+}).strict();
+const templateUpdate = templateBody.partial().refine(value => Object.keys(value).length > 0);
 
 interface SessionProject extends ScannedProject {
   id: number;
@@ -29,8 +39,18 @@ interface SessionProject extends ScannedProject {
   lastScanAt: string;
 }
 
-// Read-only application defaults for the existing shell. This entrypoint does
-// not load provider settings, the legacy router, or the legacy storage singleton.
+// Defaults for the existing shell. Provider credentials and engine authority
+// are never part of the writable preference document.
+const preferencesKey = "desktop_shell_preferences";
+const preferences = z.object({
+  language: z.enum(["system", "en", "ru"]).optional(),
+  sidebarShowDescriptions: z.boolean().optional(),
+  focusModeBehavior: z.enum(["manual", "automatic"]).optional(),
+  workspaceDensity: z.enum(["adaptive", "comfortable", "compact"]).optional(),
+  onboardingEnabled: z.boolean().optional(),
+  onboardingShowEveryLaunch: z.boolean().optional(),
+  onboardingCompleted: z.boolean().optional(),
+}).strict();
 const shellSettings: AppSettings = Object.freeze({
   ollamaUrl: "", generationMode: "template", aiProvider: "ollama",
   defaultTargetTool: "codex", defaultTaskType: "general", defaultOllamaModel: null,
@@ -128,10 +148,46 @@ export async function startOwnedServer(init: { credential: string; instance: str
       await access.isApproved(project.localPath) && projects.get(project.id) === project ? project : null));
     res.json({ ok: true, projects: visible.filter(project => project !== null) });
   });
-  app.get("/api/settings", (_req, res) => res.json({ ok: true, settings: shellSettings }));
+  async function readPreferences() {
+    return preferences.parse(await db.getSettingValue<unknown>(preferencesKey, {}));
+  }
+
+  app.get("/api/settings", async (_req, res) =>
+    res.json({ ok: true, settings: { ...shellSettings, ...await readPreferences() } }));
+  app.patch("/api/settings/preferences", async (req, res) => {
+    const input = preferences.safeParse(req.body);
+    if (!input.success || Object.keys(input.data).length === 0) {
+      return res.status(403).json(unavailable());
+    }
+    const stored = await runSqliteOperation(db, async () => {
+      const next = { ...await readPreferences(), ...input.data };
+      await db.setSettingValue(preferencesKey, next);
+      return next;
+    });
+    return res.json({ ok: true, settings: { ...shellSettings, ...stored } });
+  });
   app.get("/api/templates", async (_req, res) => {
     const { templates } = composeRulesAndTemplatesCatalog(await db.readRulesAndTemplatesCatalog());
     res.json({ ok: true, templates });
+  });
+  app.post("/api/catalog/templates", async (req, res) => {
+    const input = templateBody.parse(req.body);
+    const template = await runSqliteOperation(db, async () => {
+      const catalog = await db.readRulesAndTemplatesCatalog();
+      if (catalog.templates.length >= 128) throw new Error("desktop_catalog_limit");
+      return createTemplate(input, db);
+    });
+    res.json({ ok: true, template });
+  });
+  app.put("/api/catalog/templates/:id", async (req, res) => {
+    const key = customTemplateId.parse(req.params.id), input = templateUpdate.parse(req.body);
+    const template = await runSqliteOperation(db, () => updateTemplate(key, input, db));
+    res.json({ ok: true, template });
+  });
+  app.delete("/api/catalog/templates/:id", async (req, res) => {
+    const key = customTemplateId.parse(req.params.id);
+    await runSqliteOperation(db, () => deleteTemplate(key, db));
+    res.json({ ok: true });
   });
   app.get("/api/rule-profiles", async (_req, res) => {
     const { ruleProfiles, ruleItems, acceptanceCriteriaPresets } = composeRulesAndTemplatesCatalog(await db.readRulesAndTemplatesCatalog());
@@ -157,6 +213,22 @@ export async function startOwnedServer(init: { credential: string; instance: str
     } catch { /* Absence is represented as a closed metadata result. */ }
     return { fileName, path: file, exists: false, sizeBytes: 0, updatedAt: null };
   };
+  app.get("/api/projects/:id/git-head", async (req, res) => {
+    const project = projectOf(Number(req.params.id));
+    const head = await access.readGitHead(project.localPath);
+    if (projects.get(project.id) !== project) throw new Error("desktop_project_denied");
+    res.json({ ok: true, head });
+  });
+  app.get("/api/projects/:id/memories", async (req, res) => {
+    const project = projectOf(Number(req.params.id));
+    const storageId = durableIds.get(project.id), epoch = generation;
+    if (storageId === undefined || !await access.isApproved(project.localPath)) throw new Error("desktop_project_denied");
+    const rows = await db.listProjectMemories(storageId);
+    if (!await access.isApproved(project.localPath) || epoch !== generation || projects.get(project.id) !== project) {
+      throw new Error("desktop_project_denied");
+    }
+    res.json({ ok: true, memories: rows.map(row => ({ ...row, projectId: project.id })) });
+  });
   app.get("/api/projects/:id/context-files", async (req, res) => {
     const { localPath: root } = projectOf(Number(req.params.id));
     res.json(await access.run(root, async () => ({
