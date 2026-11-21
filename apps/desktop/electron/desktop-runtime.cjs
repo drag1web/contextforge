@@ -1,0 +1,99 @@
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { OwnedBackend } = require("./owned-backend.cjs");
+
+function syntheticStorageDirectory(option) {
+  const match = /^--synthetic-profile=([a-f0-9]{32})$/u.exec(option);
+  if (!match) throw new Error("desktop_synthetic_profile_invalid");
+  const directory = path.join(os.tmpdir(), "contextforge-m3-synthetic-" + match[1]);
+  const marker = path.join(directory, ".contextforge-synthetic-storage");
+  const identity = Buffer.from("contextforge-m3-synthetic-v1\n" + match[1] + "\n");
+  try {
+    fs.mkdirSync(directory, { mode: 0o700 });
+    fs.writeFileSync(marker, identity, { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+  }
+  const stat = fs.lstatSync(directory);
+  if (!stat.isDirectory() || stat.isSymbolicLink() ||
+      fs.realpathSync.native(directory).toLowerCase() !== directory.toLowerCase()) throw new Error("desktop_synthetic_profile_invalid");
+  const metadata = fs.lstatSync(marker);
+  if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.nlink !== 1 || metadata.size !== identity.length ||
+      !fs.readFileSync(marker).equals(identity)) throw new Error("desktop_synthetic_profile_invalid");
+  return directory;
+}
+
+function developmentRuntime(app, onState) {
+  const url = new URL(process.env.CONTEXTFORGE_DESKTOP_VITE_URL ?? "");
+  const nonce = process.env.CONTEXTFORGE_DESKTOP_CSP_NONCE;
+  if (app.isPackaged || url.origin !== "http://127.0.0.1:" + url.port || !url.port ||
+      url.href !== url.origin + "/" || typeof nonce !== "string" || !/^[A-Za-z0-9+/]{24}$/u.test(nonce)) {
+    throw new Error("desktop_dev_configuration_invalid");
+  }
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "contextforge-m3-profile-"));
+  app.setPath("userData", profile);
+  app.setPath("sessionData", profile);
+  const downloads = path.join(profile, "downloads");
+  fs.mkdirSync(downloads);
+  app.setPath("downloads", downloads);
+  const loader = pathToFileURL(require.resolve("tsx")).href;
+  const entry = path.join(__dirname, "../../../server/src/desktop/childEntry.ts");
+  const profiles = process.argv.filter(value => value.startsWith("--synthetic-profile"));
+  if (profiles.length > 1) throw new Error("desktop_synthetic_profile_invalid");
+  const storageDirectory = profiles.length === 1 ? syntheticStorageDirectory(profiles[0]) : profile;
+  const databasePath = path.join(storageDirectory, "contextforge.sqlite");
+  const backend = new OwnedBackend({ entry, execArgv: ["--import", loader], databasePath, onState });
+  return { url, nonce, backend, profile, storageDirectory, sourceDirectory: path.resolve(__dirname, "../../..") };
+}
+
+function secureWindow(win, runtime) {
+  const { webContents: contents } = win;
+  const { url, nonce } = runtime;
+  const permittedNetwork = new Set([url.origin, "ws://" + url.host]);
+  contents.setWindowOpenHandler(() => ({ action: "deny" }));
+  contents.on("will-navigate", (event, target) => { if (target !== url.href) event.preventDefault(); });
+  contents.on("will-frame-navigate", (event, target, _inPlace, isMainFrame) => {
+    if (!isMainFrame || target !== url.href) event.preventDefault();
+  });
+  contents.on("will-redirect", event => event.preventDefault());
+  contents.on("will-attach-webview", event => event.preventDefault());
+  contents.on("did-navigate", (_event, target) => {
+    if (target !== url.href && !win.isDestroyed()) win.destroy();
+  });
+  contents.session.on("will-download", event => event.preventDefault());
+  contents.session.setPermissionCheckHandler(() => false);
+  contents.session.setPermissionRequestHandler((_request, _permission, reply) => reply(false));
+  contents.session.webRequest.onBeforeRequest(
+    { urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*", "file:///*"] },
+    (details, reply) => {
+      let allowed = false;
+      try { allowed = permittedNetwork.has(new URL(details.url).origin); } catch { /* invalid URL */ }
+      reply({ cancel: !allowed });
+    },
+  );
+  const csp = [
+    "default-src 'self'",
+    "script-src 'self' 'nonce-" + nonce + "'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data:",
+    "connect-src 'self' ws://" + url.host,
+    "frame-src 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join("; ");
+  contents.session.webRequest.onHeadersReceived((details, reply) => {
+    const headers = { ...details.responseHeaders };
+    const existing = Object.keys(headers).find(name => name.toLowerCase() === "content-security-policy");
+    const key = existing ?? "Content-Security-Policy";
+    headers[key] = [...(headers[key] ?? []), csp];
+    reply({ responseHeaders: headers });
+  });
+}
+
+module.exports = { developmentRuntime, secureWindow };
+

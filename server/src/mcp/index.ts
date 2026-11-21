@@ -1,10 +1,11 @@
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
 import { ensureDatabaseSchema } from "../db/schema.js";
-import { storage } from "../storage/index.js";
+import { closeSqliteStorage, storage } from "../storage/index.js";
 import { createContextForgeMcpServer } from "./createContextForgeMcpServer.js";
 import { assertContextForgeMcpDatabaseAvailable } from "./mcpConfig.js";
 import { ContextForgeMcpError } from "./mcpErrors.js";
+import { SqliteStorageError } from "../storage/sqliteWriter.js";
 import { readContextForgeMcpPermissions } from "./mcpPermissions.js";
 
 async function main() {
@@ -27,14 +28,18 @@ async function main() {
     if (shuttingDown) return;
     shuttingDown = true;
     process.stderr.write(`ContextForge MCP received ${signal}; shutting down.\n`);
-    await server.close();
+    try { await server.close(); } finally { await closeSqliteStorage(); }
   };
 
   process.once("SIGINT", () => {
-    void shutdown("SIGINT");
+    void shutdown("SIGINT").catch(() => { process.exitCode = 1; });
   });
   process.once("SIGTERM", () => {
-    void shutdown("SIGTERM");
+    void shutdown("SIGTERM").catch(() => { process.exitCode = 1; });
+  });
+
+  process.stdin.once("end", () => {
+    void shutdown("stdin EOF").catch(() => { process.exitCode = 1; });
   });
 
   await server.connect(transport);
@@ -44,13 +49,16 @@ async function main() {
   });
 }
 
-main().catch((error) => {
+main().catch(async (error) => {
   const code =
-    error instanceof ContextForgeMcpError ? error.code : "MCP_INTERNAL_ERROR";
+    error instanceof ContextForgeMcpError || error instanceof SqliteStorageError ? error.code : "MCP_INTERNAL_ERROR";
   const message =
     error instanceof ContextForgeMcpError
       ? error.message
-      : "ContextForge MCP failed to start.";
+      : error instanceof SqliteStorageError
+        ? "ContextForge MCP could not acquire or initialize SQLite storage."
+        : "ContextForge MCP failed to start.";
   process.stderr.write(`${code}: ${message}\n`);
   process.exitCode = 1;
+  await closeSqliteStorage().catch(() => undefined);
 });

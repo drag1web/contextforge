@@ -10,7 +10,10 @@ interface RepositorySearchQuery {
   limit: number;
 }
 
-export interface PathSearchQuery extends RepositorySearchQuery {}
+export interface PathSearchQuery extends RepositorySearchQuery {
+  /** Exact inventory scope from a request-owned continuation, when present. */
+  exactPath?: string;
+}
 
 export interface TextSearchQuery extends RepositorySearchQuery {}
 

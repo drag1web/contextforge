@@ -26,7 +26,7 @@ const stamp = "2026-09-26T12:00:00.000Z";
 const migration = SQLITE_MIGRATIONS.find(item => item.id === id)!;
 const source = fs.readFileSync(new URL("./migrations.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "contextforge-tp-lc-05a0-"));
-const databases: Database[] = [];
+const adapters: SqliteStorageAdapter[] = [];
 function raw(adapter: SqliteStorageAdapter) {
   const db = (adapter as unknown as { db: Database }).db;
   assert.ok(db); return db;
@@ -102,13 +102,18 @@ let beforeData: ReturnType<typeof dataSnapshot>, beforeSchema: ReturnType<typeof
 let taskPackId: number;
 const sqliteFile = path.join(root, "version-5.sqlite");
 scenario("real SQLite version-5 fixture retains projects, revisions, events and a persisted draft", async () => {
-  // Stop at the established before-ledger seam: 0001..0005 are committed, 0006 rolls back.
-  v5 = new SqliteStorageAdapter(sqliteFile, { migrationTransactionHooks: {
+  // Stop at the before-ledger seam. An incomplete initialization publishes no primary.
+  const interruptedFile = path.join(root, "interrupted-initialization.sqlite");
+  const interrupted = new SqliteStorageAdapter(interruptedFile, { migrationTransactionHooks: {
     beforeRecord(item) { if (item.id === id) throw new Error("stop at v5 fixture"); },
   } });
-  await assert.rejects(v5.ensureSchema(), /stop at v5 fixture/);
-  const db = raw(v5); databases.push(db);
-  assert.equal(rows(db, "SELECT MAX(version) AS version FROM schema_migrations;")[0].version, 5);
+  try {
+    await assert.rejects(interrupted.ensureSchema(), /stop at v5 fixture/);
+    assert.equal(fs.existsSync(interruptedFile), false);
+  } finally { await interrupted.close(); }
+  v5 = new SqliteStorageAdapter(sqliteFile);
+  adapters.push(v5);
+  await v5.ensureSchema();
   const project = await v5.upsertScannedProject({ name: "Range fixture", localPath: path.join(root, "project"),
     packageManager: "npm", detectedStack: [], scripts: {}, readinessScore: 100,
     readinessReport: { score: 100, checks: [], issues: [] } });
@@ -124,7 +129,19 @@ scenario("real SQLite version-5 fixture retains projects, revisions, events and 
   await v5.appendTaskPackAggregateLifecycleEvent({ id: "historic-event", taskPackId, revisionId: null,
     eventType: "archived", fromState: "active", toState: "archived", source: "user", actorId: null,
     createdAt: stamp, metadata: null });
-  beforeData = dataSnapshot(db); beforeSchema = schemaSnapshot(db);
+  // SQLite 0006 is ledger-only; build the v5 image explicitly instead of
+  // depending on a failed ensureSchema leaving a writable partial version.
+  const db = raw(v5);
+  db.run("DELETE FROM schema_migrations WHERE id = ?;", [id]);
+  db.run("UPDATE app_storage_metadata SET value = '5' WHERE key IN ('schema_version', 'schema_latest_version');");
+  const bytes = Buffer.from(db.export());
+  await v5.close();
+  fs.writeFileSync(sqliteFile, bytes);
+  v5 = new SqliteStorageAdapter(sqliteFile);
+  adapters.push(v5);
+  await v5.health();
+  assert.equal(rows(raw(v5), "SELECT MAX(version) AS version FROM schema_migrations;")[0].version, 5);
+  beforeData = dataSnapshot(raw(v5)); beforeSchema = schemaSnapshot(raw(v5));
 });
 scenario("SQLite 0006 ledger rollback leaves all version-5 data and physical schema unchanged", () => {
   const db = raw(v5);
@@ -135,8 +152,9 @@ scenario("SQLite 0006 ledger rollback leaves all version-5 data and physical sch
   assert.equal(rows(db, `SELECT * FROM schema_migrations WHERE id = '${id}';`).length, 0);
 });
 scenario("existing SQLite v5 upgrades to v6 without any physical schema/content change", async () => {
+  await v5.close();
   upgraded = new SqliteStorageAdapter(sqliteFile); await upgraded.ensureSchema();
-  const db = raw(upgraded); databases.push(db);
+  const db = raw(upgraded); adapters.push(upgraded);
   assert.deepEqual(dataSnapshot(db), beforeData); assert.deepEqual(schemaSnapshot(db), beforeSchema);
   const info = await upgraded.getSchemaInfo();
   assert.equal(info.currentVersion, 6); assert.equal(info.latestVersion, 6); assert.equal(info.status, "ready");
@@ -153,7 +171,7 @@ scenario("SQLite ensureSchema rerun is idempotent and retains a single original 
 });
 scenario("fresh SQLite database also reports logical version 6", async () => {
   const fresh = new SqliteStorageAdapter(path.join(root, "fresh.sqlite")); await fresh.ensureSchema();
-  databases.push(raw(fresh)); const info = await fresh.getSchemaInfo();
+  adapters.push(fresh); const info = await fresh.getSchemaInfo();
   assert.equal(info.currentVersion, 6); assert.equal(info.latestVersion, 6); assert.equal(info.pendingCount, 0);
 });
 scenario("SQLite lifecycle INTEGER and shared mapper represent beyond-int32 and MAX_SAFE values", async () => {
@@ -292,7 +310,7 @@ try {
   for (const item of scenarios) { await item.run(); console.log(`PASS ${item.name}`); }
   console.log(`Task Pack lifecycle version range smoke passed: ${scenarios.length} scenarios. PostgreSQL: DDL/mapper/fake-client parity; no live PostgreSQL.`);
 } finally {
-  for (const db of databases) db.close();
+  for (const instance of adapters) await instance.close();
   if (!path.resolve(root).startsWith(path.resolve(os.tmpdir()) + path.sep)) throw new Error("Unsafe temporary cleanup path");
   fs.rmSync(root, { recursive: true, force: true });
 }

@@ -3,6 +3,7 @@ const {
   BrowserWindow,
   ipcMain,
   dialog,
+  clipboard,
   Menu,
   Notification,
   powerMonitor,
@@ -26,7 +27,33 @@ const {
   createDiscordPresenceService
 } = require("./discord-presence.cjs");
 
-const isDev = Boolean(process.env.ELECTRON_RENDERER_URL);
+const { trustedFrame } = require("./ipc-authority.cjs");
+const { registerDesktopBridge } = require("./desktop-bridge.cjs");
+const { developmentRuntime, secureWindow } = require("./desktop-runtime.cjs");
+
+const isDev = !app.isPackaged;
+let desktopWindow = null, runtime = null, quitting = false;
+try {
+  runtime = developmentRuntime(app, status => {
+    if (desktopWindow && !desktopWindow.isDestroyed() && desktopWindow.webContents.getURL() === runtime.url.href) {
+      desktopWindow.webContents.send("desktop:state", status);
+    }
+  });
+} catch {
+  app.exit(2);
+}
+const permittedLegacyIpc = new Set(["desktop-navigation:consume", "desktop-preferences:get",
+  "window:minimize", "window:toggle-maximize", "window:close", "window:is-maximized", "window:set-taskbar-progress"]);
+function guardedLegacy(channel, action) {
+  return (event, ...args) => {
+    if (!runtime || !permittedLegacyIpc.has(channel)) return { desktopIpcError: "desktop_operation_denied" };
+    try { trustedFrame(event, desktopWindow, runtime.url.href); }
+    catch { return { desktopIpcError: "desktop_ipc_denied" }; }
+    return action(event, ...args);
+  };
+}
+const handleLegacy = (name, action) => ipcMain.handle(name, guardedLegacy(name, action));
+const onLegacy = (name, action) => ipcMain.on(name, guardedLegacy(name, action));
 const desktopHeartbeatIntervalMs = 60_000;
 const DESKTOP_NAVIGATION_PAGES = new Set([
   "dashboard",
@@ -150,16 +177,8 @@ function getDesktopAppVersion() {
 }
 
 async function getLocalProjects() {
-  const response = await fetch("http://127.0.0.1:4000/api/projects", {
-    headers: { Accept: "application/json" },
-    signal: AbortSignal.timeout(3_000)
-  });
-
-  if (!response.ok) {
-    return null;
-  }
-
-  const payload = await response.json();
+  const response = await runtime?.backend.request({ method: "GET", path: "/projects" });
+  const payload = response?.data;
   return Array.isArray(payload?.projects) ? payload.projects : null;
 }
 
@@ -528,7 +547,11 @@ function createWindow() {
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      partition: "contextforge-m2-development"
     }
   });
 
@@ -546,11 +569,55 @@ function createWindow() {
     writeWindowState(win);
   });
 
-  if (isDev) {
-    win.loadURL(process.env.ELECTRON_RENDERER_URL);
-  } else {
-    win.loadFile(path.join(__dirname, "../renderer/dist/index.html"));
-  }
+  desktopWindow = win;
+  secureWindow(win, runtime);
+  const release = registerDesktopBridge({
+    ipcMain,
+    window: win,
+    approvedUrl: runtime.url.href,
+    backend: runtime.backend,
+    protectedDirectories: [runtime.profile, runtime.storageDirectory, runtime.sourceDirectory, app.getAppPath(), path.dirname(process.execPath)],
+    chooseRoot: async () => {
+      const ru = app.getLocale().toLowerCase().startsWith("ru");
+      const result = await dialog.showOpenDialog(win, {
+        title: ru ? "Разрешить чтение проекта" : "Allow project READ",
+        buttonLabel: ru ? "Разрешить чтение" : "Allow read-only access",
+        properties: ["openDirectory"],
+      });
+      return result.canceled || result.filePaths.length !== 1 ? null : result.filePaths[0];
+    },
+    confirmTaskPack: async (draft, ru) => {
+      const result = await dialog.showMessageBox(win, {
+        type: "question",
+        title: ru ? "Сохранить проверенный пакет задач" : "Save reviewed Task Pack",
+        message: draft.title,
+        detail: [
+          ru ? "Сохранить выбранный текст в локальной базе ContextForge? Файлы проекта останутся без изменений."
+            : "Save this selected text to the local ContextForge database? The project files stay unchanged.",
+          draft.projectName,
+          draft.sources.map(source => source.path).join("\n"),
+          (ru ? "Байт исходного контекста: " : "Source context bytes: ") + draft.bytes,
+          "SHA-256: " + draft.documentSha256,
+        ].join("\n\n"),
+        buttons: ru ? ["Отмена", "Сохранить в ContextForge"] : ["Cancel", "Save to ContextForge"],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      return result.response === 1;
+    },
+    copyTaskPackText: text => clipboard.writeText(text),
+    chooseExport: async (id, ru, format) => {
+      const result = await dialog.showSaveDialog(win, {
+        title: ru ? "Экспорт пакета задач" : "Export Task Pack",
+        defaultPath: "ContextForge-Task-Pack-" + id + "." + format,
+        filters: [{ name: format === "txt" ? "Text" : "Markdown", extensions: [format] }],
+      });
+      return result.canceled ? null : result.filePath;
+    },
+  });
+  win.once("closed", () => { release(); if (desktopWindow === win) desktopWindow = null; });
+  void win.loadURL(runtime.url.href).catch(() => { if (!win.isDestroyed()) win.destroy(); });
 }
 
 function getWindowFromEvent(event) {
@@ -558,7 +625,7 @@ function getWindowFromEvent(event) {
 }
 
 
-ipcMain.handle("shell:open-external", async (_event, rawUrl) => {
+handleLegacy("shell:open-external", async (_event, rawUrl) => {
   if (typeof rawUrl !== "string" || !isAllowedExternalUrl(rawUrl)) {
     return false;
   }
@@ -567,7 +634,7 @@ ipcMain.handle("shell:open-external", async (_event, rawUrl) => {
   return true;
 });
 
-ipcMain.handle("desktop-sync:get-status", async (_event, options) =>
+handleLegacy("desktop-sync:get-status", async (_event, options) =>
   runDesktopSyncOperation(async (service) => {
     if (options?.refresh && service.getStatus().configured) {
       try {
@@ -581,53 +648,53 @@ ipcMain.handle("desktop-sync:get-status", async (_event, options) =>
   })
 );
 
-ipcMain.handle("desktop-sync:pair", async (_event, input) =>
+handleLegacy("desktop-sync:pair", async (_event, input) =>
   runDesktopSyncOperation((service) => service.pair(input))
 );
 
-ipcMain.handle("desktop-sync:peek-launch-request", async () =>
+handleLegacy("desktop-sync:peek-launch-request", async () =>
   pendingDesktopLaunchRequest
 );
 
-ipcMain.handle("desktop-navigation:consume", async () => {
+handleLegacy("desktop-navigation:consume", async () => {
   const page = pendingDesktopNavigationPage;
   pendingDesktopNavigationPage = null;
   return page;
 });
 
-ipcMain.handle("desktop-sync:consume-launch-request", async () => {
+handleLegacy("desktop-sync:consume-launch-request", async () => {
   const request = pendingDesktopLaunchRequest;
   pendingDesktopLaunchRequest = null;
   return request;
 });
 
-ipcMain.handle("desktop-sync:heartbeat", async () =>
+handleLegacy("desktop-sync:heartbeat", async () =>
   runDesktopSyncOperation((service) => service.heartbeat())
 );
 
-ipcMain.handle("desktop-sync:check-update", async () =>
+handleLegacy("desktop-sync:check-update", async () =>
   runDesktopSyncOperation((service) => service.checkForUpdates())
 );
 
-ipcMain.handle("desktop-sync:publish-task-pack", async (_event, taskPack) =>
+handleLegacy("desktop-sync:publish-task-pack", async (_event, taskPack) =>
   runDesktopSyncOperation((service) => service.publishTaskPack(taskPack))
 );
 
-ipcMain.handle("desktop-sync:get-task-pack-inbox", async () =>
+handleLegacy("desktop-sync:get-task-pack-inbox", async () =>
   runDesktopSyncOperation((service) => service.getTaskPackInbox())
 );
 
-ipcMain.handle("desktop-sync:ack-task-pack", async (_event, input) =>
+handleLegacy("desktop-sync:ack-task-pack", async (_event, input) =>
   runDesktopSyncOperation((service) =>
     service.acknowledgeTaskPack(input?.deliveryId, input?.status, input?.options)
   )
 );
 
-ipcMain.handle("desktop-sync:unpair", async () =>
+handleLegacy("desktop-sync:unpair", async () =>
   runDesktopSyncOperation((service) => service.unpair())
 );
 
-ipcMain.handle("desktop-sync:open-pairing-page", async (_event, rawSiteUrl) =>
+handleLegacy("desktop-sync:open-pairing-page", async (_event, rawSiteUrl) =>
   runDesktopSyncOperation(async () => {
     const origin = normalizeWebsiteOrigin(rawSiteUrl, {
       allowInsecureLocal: isDev
@@ -637,7 +704,7 @@ ipcMain.handle("desktop-sync:open-pairing-page", async (_event, rawSiteUrl) =>
   })
 );
 
-ipcMain.handle("dialog:select-project-folder", async () => {
+handleLegacy("dialog:select-project-folder", async () => {
   const result = await dialog.showOpenDialog({
     title: "Select project folder",
     properties: ["openDirectory"]
@@ -650,7 +717,7 @@ ipcMain.handle("dialog:select-project-folder", async () => {
   return result.filePaths[0];
 });
 
-ipcMain.handle("drop:resolve-project-folder", async (_event, rawPath) => {
+handleLegacy("drop:resolve-project-folder", async (_event, rawPath) => {
   if (
     typeof rawPath !== "string" ||
     rawPath.length === 0 ||
@@ -669,12 +736,12 @@ ipcMain.handle("drop:resolve-project-folder", async (_event, rawPath) => {
   }
 });
 
-ipcMain.on("window:minimize", (event) => {
+onLegacy("window:minimize", (event) => {
   const win = getWindowFromEvent(event);
   win?.minimize();
 });
 
-ipcMain.on("window:toggle-maximize", (event) => {
+onLegacy("window:toggle-maximize", (event) => {
   const win = getWindowFromEvent(event);
 
   if (!win) {
@@ -689,21 +756,21 @@ ipcMain.on("window:toggle-maximize", (event) => {
   win.maximize();
 });
 
-ipcMain.on("window:close", (event) => {
+onLegacy("window:close", (event) => {
   const win = getWindowFromEvent(event);
   win?.close();
 });
 
-ipcMain.handle("window:is-maximized", (event) => {
+handleLegacy("window:is-maximized", (event) => {
   const win = getWindowFromEvent(event);
   return Boolean(win?.isMaximized());
 });
 
-ipcMain.handle("desktop-preferences:get", async () => ({
+handleLegacy("desktop-preferences:get", async () => ({
   ...desktopPreferences
 }));
 
-ipcMain.handle("desktop-preferences:update", async (_event, input) => {
+handleLegacy("desktop-preferences:update", async (_event, input) => {
   const next = {
     ...desktopPreferences
   };
@@ -749,7 +816,7 @@ ipcMain.handle("desktop-preferences:update", async (_event, input) => {
   return { ...desktopPreferences };
 });
 
-ipcMain.handle("window:set-taskbar-progress", (event, active) => {
+handleLegacy("window:set-taskbar-progress", (event, active) => {
   if (process.platform !== "win32") {
     return false;
   }
@@ -775,7 +842,7 @@ ipcMain.handle("window:set-taskbar-progress", (event, active) => {
   return true;
 });
 
-ipcMain.handle("desktop-notification:show", (event, kind) => {
+handleLegacy("desktop-notification:show", (event, kind) => {
   if (!desktopPreferences.windowsNotifications) {
     return false;
   }
@@ -814,11 +881,11 @@ ipcMain.handle("desktop-notification:show", (event, kind) => {
   return true;
 });
 
-ipcMain.handle("discord-presence:set-activity", async (_event, activity) => {
+handleLegacy("discord-presence:set-activity", async (_event, activity) => {
   return discordPresenceService?.setActivity(activity) ?? false;
 });
 
-ipcMain.handle("discord-presence:get-status", async () => {
+handleLegacy("discord-presence:get-status", async () => {
   return discordPresenceService?.getStatus() ?? {
     connected: false,
     activity: "dashboard"
@@ -827,7 +894,7 @@ ipcMain.handle("discord-presence:get-status", async () => {
 
 app.setName("ContextForge");
 
-const hasSingleInstanceLock = app.requestSingleInstanceLock();
+const hasSingleInstanceLock = runtime !== null && app.requestSingleInstanceLock();
 
 if (!hasSingleInstanceLock) {
   app.quit();
@@ -857,47 +924,11 @@ if (process.platform === "win32") {
 app.whenReady().then(async () => {
   if (!hasSingleInstanceLock) return;
   Menu.setApplicationMenu(null);
-  registerDesktopProtocolClient();
-
-  desktopPreferences = readDesktopPreferences();
-
-  if (process.platform === "win32") {
-    if (desktopPreferences.windowsJumpList) {
-      registerWindowsUserTasks();
-    } else {
-      app.setUserTasks([]);
-    }
-  }
-
-  discordPresenceService = createDiscordPresenceService({
-    clientId: "1544321040098791444"
-  });
-  if (desktopPreferences.discordRichPresence) {
-    discordPresenceService.start();
-  }
-
-  const initialDeepLink = findDesktopConnectUrl(process.argv);
-  if (initialDeepLink) queueDesktopConnectUrl(initialDeepLink);
-
+  // External services and persistent legacy preferences are deferred in M2.
+  desktopPreferences = { ...DEFAULT_DESKTOP_PREFERENCES, discordRichPresence: false, windowsJumpList: false };
   const initialNavigationPage = findDesktopNavigationPage(process.argv);
-  if (initialNavigationPage) {
-    pendingDesktopNavigationPage = initialNavigationPage;
-  }
-
-  try {
-    desktopSyncService = createDesktopSync();
-    await desktopSyncService.initialize();
-    startDesktopHeartbeat();
-    powerMonitor.on("resume", () => {
-      if (desktopSyncService?.getStatus().configured) {
-        void desktopSyncService.heartbeat().catch(() => {});
-      }
-    });
-  } catch (error) {
-    console.error("Desktop sync initialization failed:", error);
-    desktopSyncService = null;
-  }
-
+  if (initialNavigationPage) pendingDesktopNavigationPage = initialNavigationPage;
+  try { await runtime.backend.start(); } catch { /* Expose the sanitized status over IPC. */ }
   createWindow();
 
   app.on("activate", () => {
@@ -907,10 +938,12 @@ app.whenReady().then(async () => {
   });
 });
 
-app.on("before-quit", () => {
-  stopDesktopHeartbeat();
-  discordPresenceService?.stop();
-  discordPresenceService = null;
+app.on("before-quit", event => {
+  if (!runtime || quitting) return;
+  event.preventDefault();
+  void runtime.backend.stop().then(() => { quitting = true; app.quit(); }).catch(() => {
+    dialog.showErrorBox("ContextForge", "Desktop backend shutdown did not complete.");
+  });
 });
 
 app.on("window-all-closed", () => {

@@ -3,8 +3,10 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import ts from "typescript";
-import type { ClockPort, FactExtractorPort } from "../../ports/index.js";
+import type { FactRecord } from "../../contracts/index.js";
+import type { ClockPort, ExtractionResult, ExtractorInput, FactExtractorPort } from "../../ports/index.js";
 import { createTypeScriptJavaScriptFactExtractorCore } from "./typescriptJavaScriptFactExtractorCore.js";
+import { extractIntoNamedExportCapture, hasNamedExportCapture } from "./namedExportCapture.js";
 import { TYPESCRIPT_PARSER_FUNCTIONS, type TypeScriptParserCapabilities } from "./typescriptParserCapabilities.js";
 import { NUMERIC_GUARD_PARSER_FUNCTIONS, type NumericGuardParserCapabilities } from "./typescriptParserCapabilities.js";
 
@@ -48,6 +50,36 @@ export class GenuineParserAdmissionError extends Error {
 }
 function fail(code: FailureCode): never { throw new GenuineParserAdmissionError(code); }
 const sha256 = (value: string | Buffer): string => createHash("sha256").update(value).digest("hex");
+
+interface NamedExportOperation {
+  readonly input: ExtractorInput;
+  assertActive(): void;
+  extract(): Promise<{ result: ExtractionResult; facts: readonly FactRecord[] }>;
+}
+
+const operationKey = Symbol("genuine named export operation");
+
+class GenuineNamedExportOperation {
+  readonly #operation: NamedExportOperation;
+
+  constructor(key: symbol, operation: NamedExportOperation) {
+    if (key !== operationKey) fail("parser_session_custody_invalid");
+    this.#operation = Object.freeze(operation);
+  }
+
+  static forInput(handle: object, input: ExtractorInput): NamedExportOperation | undefined {
+    if (handle === null || typeof handle !== "object" || !(#operation in handle)) return undefined;
+    return handle.#operation.input === input ? handle.#operation : undefined;
+  }
+}
+
+/** Shared with the internal capture coordinator. It does not issue operations. */
+export function readGenuineNamedExportOperation(
+  handle: object,
+  input: ExtractorInput,
+): NamedExportOperation | undefined {
+  return GenuineNamedExportOperation.forInput(handle, input);
+}
 
 // Static import is deliberate: no caller-selected loader or parser. Node's loader,
 // intrinsics, bootstrap and same-realm code are trusted. Verification occurs AFTER
@@ -131,7 +163,26 @@ export function createGenuineTypeScriptParserCustodian(): GenuineTypeScriptParse
       return Object.freeze({
         id: core.id, version: core.version,
         supports(input) { active(admitted); return core.supports(input); },
-        async extract(input) { active(admitted); return core.extract(input); },
+        async extract(input) {
+          active(admitted);
+          if (!hasNamedExportCapture(input)) return core.extract(input);
+          const operation = new GenuineNamedExportOperation(operationKey, {
+            input,
+            assertActive: () => active(admitted),
+            async extract() {
+              let facts: readonly FactRecord[] = [];
+              const evidenceCore = createTypeScriptJavaScriptFactExtractorCore(clock, admitted.capabilities,
+                (observedInput, observedFacts) => {
+                  active(admitted);
+                  if (observedInput !== input) fail("parser_session_custody_invalid");
+                  facts = observedFacts;
+                });
+              const result = await evidenceCore.extract(input);
+              return { result, facts };
+            },
+          });
+          return extractIntoNamedExportCapture(input, operation);
+        },
       } satisfies FactExtractorPort);
     },
     numericGuardCapabilities(session: GenuineParserSessionHandle, custody: GenuineParserCustodyHandle) {

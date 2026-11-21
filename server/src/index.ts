@@ -2,7 +2,8 @@
 import cors from "cors";
 import { config } from "./config/index.js";
 import { ensureDatabaseSchema } from "./db/schema.js";
-import { storage } from "./storage/index.js";
+import { closeSqliteStorage, storage } from "./storage/index.js";
+import { SqliteStorageError } from "./storage/sqliteWriter.js";
 import { projectsRouter } from "./routes/projects.js";
 import {
   createTaskPackSchema,
@@ -102,14 +103,17 @@ async function bootstrap() {
       await closeContextEngineTaskPackCanaryRuntime(250);
       await closeContextEngineTaskPackPrimaryRuntime(250);
       await closeContextComposerEngineRuntime(250);
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      try { await new Promise<void>((resolve) => server.close(() => resolve())); }
+      finally { await closeSqliteStorage(); }
     })().catch(() => undefined);
   };
   process.once("SIGINT", beginShutdown);
   process.once("SIGTERM", beginShutdown);
 }
 
-bootstrap().catch((error) => {
-  console.error("Failed to start ContextForge server:", error);
+bootstrap().catch(async (error) => {
+  if (error instanceof SqliteStorageError) process.stderr.write(error.code + ": SQLite startup failed.\n");
+  else console.error("Failed to start ContextForge server:", error);
+  await closeSqliteStorage().catch(() => undefined);
   process.exit(1);
 });

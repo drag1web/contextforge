@@ -749,6 +749,8 @@ export interface AgentsPreview {
 }
 
 export interface TaskPackDraft {
+  desktopTitle?: string;
+  desktopContextSelection?: { previewId: string; paths: string[]; engine: string };
   projectId: number;
   projectName: string;
   rawTask: string;
@@ -1188,6 +1190,7 @@ export interface TaskUnderstandingResponse {
 }
 
 export interface ContextComposerPreview {
+  desktopPreviewId?: string;
   project: {
     id: number;
     name: string;

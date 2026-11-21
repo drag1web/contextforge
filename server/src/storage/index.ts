@@ -17,3 +17,8 @@ export function getStorageAdapter(): StorageAdapter {
 }
 
 export const storage = getStorageAdapter();
+
+/** Release SQLite ownership without changing the Postgres lifecycle. */
+export async function closeSqliteStorage(): Promise<void> {
+  if (storage instanceof SqliteStorageAdapter) await storage.close();
+}

@@ -8,7 +8,7 @@ import ts from "typescript";
 import { createTypeScriptJavaScriptFactExtractorCore } from "../adapters/extraction/typescriptJavaScriptFactExtractorCore.js";
 import { createTypeScriptJavaScriptFactExtractor } from "../adapters/extraction/typescriptJavaScriptFactExtractor.js";
 import { createTypeScriptJavaScriptFactExtractor as createBaseline } from "./fixtures/typescriptJavaScriptFactExtractorBaseline.js";
-import type { EntityId, SnapshotId } from "../contracts/index.js";
+import type { EntityId, FactId, RepositoryEntity, RepositoryRelation, SnapshotId } from "../contracts/index.js";
 import type { ClockPort, ExtractionResult, ExtractorInput } from "../ports/index.js";
 
 // Extraction-level testing ONLY. Fixture strings are parsed, never executed.
@@ -101,6 +101,55 @@ add("import-equals-existing-policy", "src/module.cts", 'import module = require(
 add("async-generator", "src/module.ts", 'function target() {} export async function* execute() { yield target(); }', r => assert.equal(relation(r, "calls").length, 1));
 add("ambient-declarations", "src/module.ts", 'export declare function declared(): void; export interface Options { value: string } export type Alias = Options;');
 
+function expectedCurrentResult(name: string, baseline: ExtractionResult): ExtractionResult {
+  // Attested in M1B against R8J/R12L. Only unsupported-route-shapes has this addition.
+  if (name !== "unsupported-route-shapes") return baseline;
+  const endpoint = {
+    id: "entity_324a1d33e3301848b5bd625dbe6207a759d1a96ad4ccfe3a359333be2cbae9e3" as EntityId,
+    snapshotId: "snapshot-synthetic-extraction" as SnapshotId,
+    kind: "endpoint",
+    displayName: "POST /a",
+    canonicalName: "POST /a",
+    fileId: "file-synthetic-extraction" as EntityId,
+    attributes: { method: "POST", routePath: "/a" },
+  } satisfies RepositoryEntity;
+  const registration: RepositoryRelation = {
+    id: "fact_9fbd4ead7bedbb736de1d96f216f3989f99f404aadc3508c04df28571831fc5d" as FactId,
+    kind: "relation",
+    snapshotId: endpoint.snapshotId,
+    subject: {
+      id: "entity_7bcd4589f1a38ce1e2aca54b00188f1ca4df1fd452dfb9e2da7ca2a89e0c6dac" as EntityId,
+      snapshotId: endpoint.snapshotId,
+      kind: "module",
+      displayName: "routes.ts",
+      canonicalName: "src/routes.ts",
+      fileId: endpoint.fileId,
+      attributes: { extension: ".ts" },
+    },
+    predicate: "defines_endpoint",
+    object: endpoint,
+    source: {
+      kind: "source_span",
+      snapshotId: endpoint.snapshotId,
+      fileId: endpoint.fileId,
+      path: "src/routes.ts",
+      startLine: 1, startColumn: 71, endLine: 1, endColumn: 92,
+      contentFingerprint: "content-sha256:032693317b85f99b97fa966c99fa8917e4be70ee9e8934fd64f3510dafbc54ae",
+      excerptHash: "sha256:99c00e07a8f6865fa18d8435ccd0d96698c589490714539989efcff323ab19df",
+    },
+    provenance: {
+      extractorId: "typescript-javascript-fact-extractor",
+      extractorVersion: "1",
+      method: "compiler_api",
+      observedAt,
+    },
+    strength: "exact",
+    status: "active",
+    attributes: { syntax: "router_method_literal_path" },
+  };
+  return { ...baseline, entities: [...baseline.entities, endpoint], facts: [...baseline.facts, registration] };
+}
+
 let scenarios = 0, extractionCalls = 0;
 const predicates = new Set<string>(), limitations = new Set<string>();
 for (const [index, fixture] of fixtures.entries()) {
@@ -109,10 +158,19 @@ for (const [index, fixture] of fixtures.entries()) {
   const before = structuredClone(input);
   assert.equal(shared.supports(input), original.supports(input)); assert.equal(production.supports(input), original.supports(input));
   const expected = await original.extract(input); extractionCalls++;
-  // Complete ordered arrays and all fields compared: no field exclusion/sorting.
-  for (const extractor of [shared, production, shared, createTypeScriptJavaScriptFactExtractorCore(clock, ts), createTypeScriptJavaScriptFactExtractor(clock), createBaseline(clock)]) {
+  const expectedCurrent = expectedCurrentResult(fixture.name, expected);
+  // Complete ordered arrays and all fields compared for each implementation.
+  const cases = [
+    [shared, expectedCurrent],
+    [production, expectedCurrent],
+    [shared, expectedCurrent],
+    [createTypeScriptJavaScriptFactExtractorCore(clock, ts), expectedCurrent],
+    [createTypeScriptJavaScriptFactExtractor(clock), expectedCurrent],
+    [createBaseline(clock), expected],
+  ] as const;
+  for (const [extractor, expectation] of cases) {
     const actual = await extractor.extract(structuredClone(input)); extractionCalls++;
-    assert.deepEqual(actual, expected, fixture.name); fixture.verify?.(actual);
+    assert.deepEqual(actual, expectation, fixture.name); fixture.verify?.(actual);
   }
   assert.deepEqual(input, before);
   for (const fact of expected.facts) {

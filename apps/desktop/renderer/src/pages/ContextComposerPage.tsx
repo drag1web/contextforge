@@ -1025,6 +1025,7 @@ export function ContextComposerPage({
             <p className="mt-2 line-clamp-2 max-w-5xl text-sm leading-6 text-neutral-500">
               {preview.task.rawTask}
             </p>
+            {preview.desktopPreviewId && <p className="mt-2 text-xs text-neutral-400">{t("localTaskPack.readOnlyEvidence")}</p>}
           </div>
 
           <div className="flex flex-wrap gap-3">
@@ -2105,8 +2106,10 @@ export function ContextComposerPage({
                     <WandSparkles size={14} />
                     {isLoading
                       ? t("contextComposerPage.header.generating")
-                      : isBlockedReview
-                        ? t("contextComposerPage.header.generateReviewed")
+                      : preview.desktopPreviewId
+                        ? t("localTaskPack.continueToDocument")
+                        : isBlockedReview
+                          ? t("contextComposerPage.header.generateReviewed")
                         : t("contextComposerPage.header.generateSelected")}
                   </Button>
                   {generationDisabled && (

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   FactRecord,
   InvestigationOperation,
@@ -6,6 +7,7 @@ import type {
   RepositorySnapshot,
   SourceSpan,
 } from "../contracts/index.js";
+import { NAMED_RUNTIME_EXPORT_PREDICATE, REGISTERED_CALLBACK_PREDICATE } from "../contracts/routeCallback.js";
 import {
   assertFactSnapshotConsistency,
 } from "../domain/invariant.js";
@@ -39,6 +41,8 @@ import {
   isFileBackedDefinitionFact,
 } from "./entityRolePolicy.js";
 import { pathMatchesNegativeConstraints } from "./negativeConstraintMatcher.js";
+import { isCallbackBinding, isCallbackRegistration, isRegisteredCallback, matchesNamedRuntimeExport } from "./routeCallbackEvidence.js";
+import { takeNamedExports } from "../adapters/extraction/namedExportCapture.js";
 
 const EXTRACTION_RESULT_FIELDS = ["entities", "facts", "limitations"] as const;
 const LIMITATION_FIELDS = [
@@ -236,6 +240,31 @@ function assertLimitation(limitation: ExtractionLimitation): void {
   assertSafeText(limitation.message, "Extraction limitation message");
 }
 
+function assertRegisteredCallbacks(result: ExtractionResult, content: string): void {
+  const callbacks = result.facts.filter((fact) => fact.predicate === REGISTERED_CALLBACK_PREDICATE);
+  if (callbacks.length === 0) return;
+  const facts = indexDomainRecordsById(result.facts, "Registered callback fact");
+  const lines = content.split("\n");
+  const registrations = new Set<string>();
+  for (const callback of callbacks) {
+    if (!isRegisteredCallback(callback) || callback.source.kind !== "source_span") fail();
+    assertClosedRecord(callback.attributes, ["registrationFactId", "bindingFactId"],
+      ["registrationFactId", "bindingFactId"], "Registered callback links");
+    const { registrationFactId, bindingFactId } = callback.attributes;
+    const registration = typeof registrationFactId === "string" ? facts.get(registrationFactId as FactRecord["id"]) : undefined;
+    const binding = typeof bindingFactId === "string" ? facts.get(bindingFactId as FactRecord["id"]) : undefined;
+    if (!registration || !binding || registrations.has(registration.id) ||
+        !isCallbackRegistration(registration, callback) || !isCallbackBinding(callback, binding) ||
+        !sameDomainRecord(registration.subject, binding.subject)) fail();
+    registrations.add(registration.id);
+    const span = callback.source;
+    const name = binding.predicate === "imports" ? binding.object.attributes?.localName : binding.object.displayName;
+    const text = lines[span.startLine - 1]?.slice(span.startColumn - 1, span.endColumn - 1);
+    if (span.startLine !== span.endLine || !text || text !== name ||
+        span.excerptHash !== `sha256:${createHash("sha256").update(text).digest("hex")}`) fail();
+  }
+}
+
 function assertBoundResult(input: {
   result: unknown;
   extractorInput: ExtractorInput;
@@ -281,13 +310,13 @@ function assertBoundResult(input: {
     extractorInput: input.extractorInput,
     snapshot: input.snapshot,
   }));
-  result.facts.forEach((fact) => assertFactBoundToInput({
-    fact,
-    extractorInput: input.extractorInput,
-    snapshot: input.snapshot,
-  }));
+  result.facts.forEach((fact) => {
+    if (fact.predicate === NAMED_RUNTIME_EXPORT_PREDICATE) fail();
+    assertFactBoundToInput({ fact, extractorInput: input.extractorInput, snapshot: input.snapshot });
+  });
   result.limitations.forEach(assertLimitation);
   assertFilelessReferenceConsistency(result);
+  assertRegisteredCallbacks(result, input.extractorInput.content);
 }
 
 export function assertExtractionResultBoundToInput(input: {
@@ -296,12 +325,29 @@ export function assertExtractionResultBoundToInput(input: {
   operation: Extract<InvestigationOperation, { type: "parse_file" | "inspect_manifest" }>;
   snapshot: RepositorySnapshot;
   negativeConstraints: InvestigationRequest["negativeConstraints"];
+  namedExportReceipt?: object;
 }): ExtractionResult {
   try {
+    const { namedExportReceipt } = input;
     assertBoundResult(input);
     const cloned = cloneDomainValue(input.result);
     const clonedInput = { ...input, result: cloned };
     assertBoundResult(clonedInput);
+    if (namedExportReceipt !== undefined) {
+      const witnesses = takeNamedExports(namedExportReceipt, input.extractorInput, input.result);
+      if (!witnesses || input.operation.type !== "parse_file") fail();
+      const facts = indexDomainRecordsById(cloned.facts, "Named runtime export input fact");
+      for (const fact of witnesses) {
+        assertFactBoundToInput({ fact, extractorInput: input.extractorInput, snapshot: input.snapshot });
+        assertClosedRecord(fact.attributes, ["definitionFactId", "exportFactId"],
+          ["definitionFactId", "exportFactId"], "Named runtime export links");
+        const definition = facts.get(fact.attributes.definitionFactId as FactRecord["id"]);
+        const exported = facts.get(fact.attributes.exportFactId as FactRecord["id"]);
+        if (!definition || !exported || facts.has(fact.id) || !matchesNamedRuntimeExport(fact, definition, exported)) fail();
+        facts.set(fact.id, fact);
+        cloned.facts.push(fact);
+      }
+    }
     return cloned;
   } catch {
     fail();

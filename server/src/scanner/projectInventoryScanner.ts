@@ -494,10 +494,16 @@ function shouldIncludeFile(relativePath: string) {
     return true;
 }
 
-async function getFileSize(absolutePath: string, source?: QualifiedInMemoryRepositorySource, relativePath?: string) {
+export interface InventoryReadPort {
+    stat(file: string): Promise<{ size: number }>;
+    readFile(file: string, encoding: "utf8"): Promise<string>;
+    readdir(directory: string, options: { withFileTypes: true }): Promise<Dirent<string>[]>;
+}
+
+async function getFileSize(absolutePath: string, source?: QualifiedInMemoryRepositorySource, relativePath?: string, reader?: InventoryReadPort) {
     try {
         if (source) return qualifiedSourceFileSize(source, relativePath!);
-        const stat = await fs.stat(absolutePath);
+        const stat = await (reader ?? fs).stat(absolutePath);
         return stat.size;
     } catch (error) {
         if (error instanceof QualifiedInMemorySourceError) throw error;
@@ -761,7 +767,7 @@ function redactSensitiveText(content: string) {
         .replace(/\b(postgres(?:ql)?:\/\/)[^\s@]+@[^\s"')`]+/gi, "$1<redacted>@<host>");
 }
 
-async function analyzeTextFile(absolutePath: string, relativePath: string, sizeBytes: number, canReadText: boolean, source?: QualifiedInMemoryRepositorySource) {
+async function analyzeTextFile(absolutePath: string, relativePath: string, sizeBytes: number, canReadText: boolean, source?: QualifiedInMemoryRepositorySource, reader?: InventoryReadPort) {
     if (!canReadText || sizeBytes <= 0) {
         return {
             imports: [],
@@ -775,7 +781,7 @@ async function analyzeTextFile(absolutePath: string, relativePath: string, sizeB
     try {
         const fullContent = redactSensitiveText(source
             ? qualifiedSourceBytes(source, relativePath).toString("utf8")
-            : await fs.readFile(absolutePath, "utf8"));
+            : await (reader ?? fs).readFile(absolutePath, "utf8"));
         const content = sizeBytes > MAX_ANALYZED_TEXT_BYTES
             ? buildBoundedAnalysisContent(fullContent)
             : fullContent;
@@ -831,7 +837,9 @@ async function analyzeTextFile(absolutePath: string, relativePath: string, sizeB
     }
 }
 
-export async function scanProjectInventory(rootPath: string, source?: QualifiedInMemoryRepositorySource): Promise<ProjectInventory> {
+export async function scanProjectInventory(
+    rootPath: string, source?: QualifiedInMemoryRepositorySource, reader?: InventoryReadPort,
+): Promise<ProjectInventory> {
     if (source !== undefined) assertQualifiedInMemoryRepositorySource(source, rootPath);
     const files: ProjectInventoryFile[] = [];
     const notes: string[] = [];
@@ -852,7 +860,7 @@ export async function scanProjectInventory(rootPath: string, source?: QualifiedI
 
         try {
             dirEntries = source ? qualifiedSourceDirectoryEntries(source, relativeBase)
-                : await fs.readdir(currentPath, { withFileTypes: true });
+                : await (reader ?? fs).readdir(currentPath, { withFileTypes: true });
         } catch (error) {
             if (error instanceof QualifiedInMemorySourceError) throw error;
             return;
@@ -877,12 +885,12 @@ export async function scanProjectInventory(rootPath: string, source?: QualifiedI
             totalFiles += 1;
             if (!shouldIncludeFile(relativePath)) continue;
 
-            const sizeBytes = await getFileSize(absolutePath, source, relativePath);
+            const sizeBytes = await getFileSize(absolutePath, source, relativePath, reader);
             const name = entry.name;
             const extension = getExtension(name);
             const kind = getFileKind(relativePath);
             const canReadText = canReadTextFile(name);
-            const textAnalysis = await analyzeTextFile(absolutePath, relativePath, sizeBytes, canReadText, source);
+            const textAnalysis = await analyzeTextFile(absolutePath, relativePath, sizeBytes, canReadText, source, reader);
 
             files.push({
                 path: relativePath,

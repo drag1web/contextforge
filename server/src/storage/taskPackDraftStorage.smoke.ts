@@ -132,6 +132,7 @@ async function createSchemaV4Database(filePath: string): Promise<void> {
       WHERE key IN ('schema_version', 'schema_latest_version');
   `);
   persist(db, filePath);
+  await adapter.close();
 }
 
 async function expectDraftError(

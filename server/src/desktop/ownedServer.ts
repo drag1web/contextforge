@@ -1,0 +1,230 @@
+import express from "express";
+import path from "node:path";
+import { randomInt } from "node:crypto";
+import { z } from "zod";
+import { allowedRequest } from "../../../packages/shared/src/desktopTransport.cjs";
+import { scanAdmittedProject, type ProjectScanResult, type ScannedProject } from "../scanner/projectScanner.js";
+import { createSession } from "./session.js";
+import { createLocalTaskPacks, isLocalTaskPack } from "./localTaskPacks.js";
+import { composeRulesAndTemplatesCatalog } from "../rules/rulesService.js";
+import { createDesktopTaskPackAnalysis } from "./taskPackAnalysis.js";
+import type { AppSettings } from "../settings/settingsService.js";
+import { SqliteStorageAdapter } from "../storage/SqliteStorageAdapter.js";
+import { SqliteStorageError } from "../storage/sqliteWriter.js";
+import sourceFs, { createProjectAccess, snapshotFiles, sourceSnapshotIdentity } from "./projectAccess.js";
+
+const denied = () => ({ ok: false, code: "desktop_access_denied", message: "Project READ access is unavailable" });
+const unavailable = () => ({ ok: false, code: "desktop_operation_denied", message: "Operation unavailable in the READ development session" });
+const id = z.number().int().positive().safe();
+const relativePath = z.string().min(1).max(500).refine(value =>
+  !/[\\:\x00-\x1f]/u.test(value) && value.split("/").every(p => p && p !== "." && p !== ".." && !/[. ]$/u.test(p)));
+const searchBody = z.object({ projectId: id, query: z.string().trim().max(240).default(""), limit: z.number().int().min(5).max(80).default(30), excludePaths: z.array(relativePath).max(100).optional() }).strict();
+const snippetBody = z.object({ projectId: id, filePath: relativePath }).strict();
+const contextFileName = z.enum(["AGENTS.md", "AGENTS.generated.md"]);
+
+interface SessionProject extends ScannedProject {
+  id: number;
+  createdAt: string;
+  updatedAt: string;
+  lastScanAt: string;
+}
+
+// Read-only application defaults for the existing shell. This entrypoint does
+// not load provider settings, the legacy router, or the legacy storage singleton.
+const shellSettings: AppSettings = Object.freeze({
+  ollamaUrl: "", generationMode: "template", aiProvider: "ollama",
+  defaultTargetTool: "codex", defaultTaskType: "general", defaultOllamaModel: null,
+  openAiCompatibleBaseUrl: "", openAiCompatibleModel: null, openAiCompatibleApiKeyConfigured: false,
+  anthropicBaseUrl: "", anthropicModel: null, anthropicApiKeyConfigured: false,
+  geminiBaseUrl: "", geminiModel: null, geminiApiKeyConfigured: false,
+  language: "system", theme: "dark", contextQualityMode: "balanced", selectorPipelineMode: "legacy",
+  contextComposerEngineMode: "legacy", taskUnderstandingInteractionMode: "balanced",
+  composerFileLimits: { default: 8, ui: 7, backend: 8, fullstack: 10, build: 7, bugfix: 7, refactor: 8, docs: 6, tests: 7 },
+  sidebarShowDescriptions: false, focusModeBehavior: "manual", workspaceDensity: "adaptive",
+  onboardingEnabled: true, onboardingShowEveryLaunch: true, onboardingCompleted: false,
+});
+
+function fileReference(relative: string, sizeBytes: number) {
+  return { path: relative, kind: "source", usage: "manual", reason: "Explicit project READ", source: "manual", canReadText: true, sizeBytes };
+}
+
+export async function startOwnedServer(init: { credential: string; instance: string; databasePath: string }) {
+  if (!process.send) throw new Error("desktop_parent_required");
+  const session = createSession(init.credential, init.instance);
+  if (!path.isAbsolute(init.databasePath) || path.basename(init.databasePath) !== "contextforge.sqlite") {
+    throw new SqliteStorageError("SQLITE_UNSAFE_PATH");
+  }
+  const db = new SqliteStorageAdapter(init.databasePath, { migrationBackupDirectory: path.dirname(init.databasePath) });
+  const access = createProjectAccess();
+  const projects = new Map<number, SessionProject>();
+  const durableIds = new Map<number, number>();
+  const taskAnalysis = createDesktopTaskPackAnalysis(access, projectOf, shellSettings);
+  const taskPacks = createLocalTaskPacks(db, access, key => {
+    const project = projects.get(key), storageId = durableIds.get(key);
+    return project && storageId !== undefined ? { name: project.name, localPath: project.localPath, storageId } : undefined;
+  }, Date.now, taskAnalysis.selection);
+  let generation = 0;
+  function revoke() {
+    generation++;
+    access.revoke();
+    projects.clear();
+    durableIds.clear();
+    taskPacks.clear();
+    taskAnalysis.clear();
+  }
+  function projectOf(key: number) {
+    const project = projects.get(id.parse(key));
+    if (!project) throw new Error("desktop_project_denied");
+    return project;
+  }
+  async function inspect(root: string, previous?: SessionProject, persistMetadata = false) {
+    const epoch = generation;
+    const { project } = await access.run<ProjectScanResult>(root, () => scanAdmittedProject(root, sourceFs));
+    if (epoch !== generation) throw new Error("desktop_project_denied");
+    let durableId: number | undefined;
+    if (persistMetadata) {
+      // Only the native host consent operation reaches this write. The renderer
+      // still sees a session identifier, and reopening the DB restores no grant.
+      durableId = (await db.upsertScannedProject(project)).id;
+      if (epoch !== generation) throw new Error("desktop_project_denied");
+    }
+    const time = new Date().toISOString();
+    let key = previous?.id;
+    if (key === undefined) {
+      do { key = randomInt(1, 2 ** 47); } while (projects.has(key));
+    }
+    const row = { ...project, id: key, createdAt: previous?.createdAt ?? time, updatedAt: time, lastScanAt: time };
+    projects.set(row.id, row);
+    if (durableId !== undefined) durableIds.set(key, durableId);
+    return row;
+  }
+  async function approve(root: string) {
+    const canonical = await access.approve(root);
+    const existing = [...projects.values()].find(p => p.localPath === canonical);
+    if (!existing && projects.size >= 24) { revoke(); throw new Error("desktop_project_limit"); }
+    try { return await inspect(canonical, existing, true); }
+    catch (error) {
+      access.remove(canonical);
+      if (existing) { projects.delete(existing.id); durableIds.delete(existing.id); }
+      throw error;
+    }
+  }
+
+  const app = express();
+  app.disable("x-powered-by");
+  app.set("etag", false);
+  app.use(session.authenticate);
+  app.use(express.raw({ type: () => true, limit: "64kb", inflate: false }));
+  app.use(session.verifyBody);
+  app.get("/api/health", (_req, res) => res.json({ ok: true, instance: init.instance }));
+  app.use((req, res, next) => {
+    if (!req.originalUrl.startsWith("/api/") || !allowedRequest(req.method, req.originalUrl.slice(4))) {
+      res.status(403).json(unavailable()); return;
+    }
+    next();
+  });
+  app.get("/api/projects", async (_req, res) => {
+    const visible = await Promise.all([...projects.values()].map(async project =>
+      await access.isApproved(project.localPath) && projects.get(project.id) === project ? project : null));
+    res.json({ ok: true, projects: visible.filter(project => project !== null) });
+  });
+  app.get("/api/settings", (_req, res) => res.json({ ok: true, settings: shellSettings }));
+  app.get("/api/templates", async (_req, res) => {
+    const { templates } = composeRulesAndTemplatesCatalog(await db.readRulesAndTemplatesCatalog());
+    res.json({ ok: true, templates });
+  });
+  app.get("/api/rule-profiles", async (_req, res) => {
+    const { ruleProfiles, ruleItems, acceptanceCriteriaPresets } = composeRulesAndTemplatesCatalog(await db.readRulesAndTemplatesCatalog());
+    res.json({ ok: true, ruleProfiles, ruleItems, acceptanceCriteriaPresets });
+  });
+  app.get("/api/task-packs", async (_req, res) => {
+    const local = (await db.listTaskPackCurrentRecords()).filter(isLocalTaskPack);
+    // Local provenance lives in the saved document. The library recipe field
+    // describes automated generation and has no local equivalent.
+    res.json({ ok: true, taskPacks: local.map(pack => ({ ...pack, generationRecipe: null })) });
+  });
+  app.post("/api/projects/:id/rescan", async (req, res) => {
+    z.object({}).strict().parse(req.body);
+    const project = projectOf(Number(req.params.id));
+    res.json({ ok: true, project: await inspect(project.localPath, project) });
+  });
+
+  const contextFile = async (root: string, fileName: string) => {
+    const file = path.join(root, fileName);
+    try {
+      const stat = await sourceFs.stat(file);
+      if (stat.isFile()) return { fileName, path: file, exists: true, sizeBytes: stat.size, updatedAt: stat.mtime.toISOString() };
+    } catch { /* Absence is represented as a closed metadata result. */ }
+    return { fileName, path: file, exists: false, sizeBytes: 0, updatedAt: null };
+  };
+  app.get("/api/projects/:id/context-files", async (req, res) => {
+    const { localPath: root } = projectOf(Number(req.params.id));
+    res.json(await access.run(root, async () => ({
+      ok: true,
+      files: await Promise.all(contextFileName.options.map(name => contextFile(root, name))),
+      sourceScope: sourceSnapshotIdentity(),
+    })));
+  });
+  app.get("/api/projects/:id/context-files/:fileName", async (req, res) => {
+    const fileName = contextFileName.parse(req.params.fileName), { localPath: root } = projectOf(Number(req.params.id));
+    res.json(await access.run(root, async () => {
+      const details = await contextFile(root, fileName);
+      if (!details.exists) throw new Error("desktop_context_file_unavailable");
+      const markdown = (await sourceFs.readFile(details.path, "utf8")).slice(0, 180_000);
+      return { ok: true, fileName, contextFile: details, markdown, sourceScope: sourceSnapshotIdentity() };
+    }));
+  });
+  app.post("/api/context-composer/files", async (req, res) => {
+    const query = searchBody.parse(req.body), project = projectOf(query.projectId);
+    res.json(await access.run(project.localPath, async () => {
+      const lower = query.query.toLowerCase();
+      const files = snapshotFiles().filter(file => file.relative.toLowerCase().includes(lower))
+        .sort((a, b) => a.relative.localeCompare(b.relative)).slice(0, query.limit);
+      return { ok: true, project: { id: project.id, name: project.name, localPath: project.localPath }, query: query.query,
+        results: files.map(file => ({ ...fileReference(file.relative, file.sizeBytes), score: 0, alreadySelected: query.excludePaths?.includes(file.relative) ?? false })),
+        sourceScope: sourceSnapshotIdentity() };
+    }));
+  });
+  app.post("/api/context-composer/snippet", async (req, res) => {
+    const data = snippetBody.parse(req.body), project = projectOf(data.projectId);
+    res.json(await access.run(project.localPath, async () => {
+      const admitted = snapshotFiles().find(file => file.relative === data.filePath);
+      if (!admitted) throw new Error("desktop_source_denied");
+      const content = await sourceFs.readFile(path.join(project.localPath, data.filePath), "utf8");
+      return { ok: true, file: fileReference(data.filePath, admitted.sizeBytes),
+        snippet: { relativePath: data.filePath, language: path.extname(data.filePath).slice(1), content: content.slice(0, 16_384), truncated: content.length > 16_384 },
+        sourceScope: sourceSnapshotIdentity() };
+    }));
+  });
+  app.use((_req, res) => res.status(403).json(unavailable()));
+  app.use((_error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    res.status(403).json(denied());
+  });
+
+  async function listen() {
+    try {
+      // No listener or signed readiness exists until lease and migration finish.
+      await db.ensureSchema();
+      return await new Promise<ReturnType<typeof app.listen>>((resolve, reject) => {
+        const candidate = app.listen(0, "127.0.0.1", () => resolve(candidate));
+        candidate.once("error", reject);
+      });
+    } catch (error) {
+      await db.close().catch(() => undefined);
+      throw error;
+    }
+  }
+  const server = await listen();
+  server.requestTimeout = 10_000;
+  server.headersTimeout = 5_000;
+  const address = server.address();
+  if (!address || typeof address === "string" || address.address !== "127.0.0.1") throw new Error("desktop_listen_invalid");
+  async function close() {
+    session.revoke(); revoke();
+    server.closeAllConnections();
+    try { await new Promise<void>(resolve => server.close(() => resolve())); }
+    finally { await db.close(); }
+  }
+  return Object.freeze({ port: address.port, approve, revoke, close, taskPacks, taskAnalysis });
+}
+

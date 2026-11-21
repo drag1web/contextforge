@@ -36,7 +36,7 @@ const emptyDatabasePath = path.join(temporaryRoot, "empty.sqlite");
 const freshDatabasePath = path.join(temporaryRoot, "fresh.sqlite");
 const migrationBackupDirectory = path.join(temporaryRoot, "backups");
 let SQL: SqlJsStatic;
-let adapter: SqliteStorageAdapter;
+let adapter!: SqliteStorageAdapter;
 let firstTaskPackId = 1;
 let secondTaskPackId = 2;
 let preflightObservedBeforeSchemaChange = false;
@@ -439,7 +439,9 @@ scenario("revision schema excludes aggregate-owned title and project_id", () => 
 });
 
 scenario("migration is idempotent across adapter restart", async () => {
+  await adapter.close();
   const reopened = new SqliteStorageAdapter(legacyDatabasePath);
+  adapter = reopened;
   await reopened.ensureSchema();
   assert.equal((await reopened.listTaskPackRevisions(firstTaskPackId)).length, 1);
   const db = openPersistedDatabase(legacyDatabasePath);
@@ -795,6 +797,7 @@ try {
   }
   console.log(`Task Pack lifecycle storage smoke passed: ${scenarios.length} scenarios`);
 } finally {
+  await adapter?.close();
   const resolvedRoot = path.resolve(temporaryRoot);
   if (!resolvedRoot.startsWith(path.resolve(os.tmpdir()) + path.sep)) {
     throw new Error("Refusing to remove a Task Pack lifecycle smoke directory outside the OS temp root.");

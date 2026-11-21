@@ -33,6 +33,7 @@ export interface LiveContextEngineExecutionInput {
   negativeConstraints: LiveRepositoryAdapterInput["negativeConstraints"];
   clock: ClockPort;
   abortSignal: AbortSignal;
+  readSnapshotFile?: LiveRepositoryAdapterInput["readSnapshotFile"];
   runnerInput: InvestigationRunnerInput;
   plannerMode?: ContextEnginePlannerMode;
   modelPlanner?: ModelPlannerPort;
@@ -58,6 +59,7 @@ export function createLiveContextEngineExecution(
     negativeConstraints: input.negativeConstraints,
     cancellation,
     abortSignal: input.abortSignal,
+    ...(input.readSnapshotFile ? { readSnapshotFile: input.readSnapshotFile } : {}),
   });
   const plannerMode = normalizeContextEnginePlannerMode(input.plannerMode);
   const modelPolicy = input.modelPlannerPolicy ?? DEFAULT_MODEL_PLANNER_POLICY;

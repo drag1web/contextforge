@@ -221,6 +221,13 @@ class RequestPurposeScope {
     if (execution.phase !== "active") this.fail("purpose_replayed");
     return execution;
   }
+  exactPathForSearch(ticket: object): string | undefined {
+    const execution = this.execution(ticket);
+    if (execution.operation.type !== "search_paths") this.fail("search_ancestry_mismatch");
+    // Search admission has already required one exact target across all contributors.
+    return execution.continuations[0]?.target.path;
+  }
+
   stageSearchSelection(ticket: object, leads: readonly SearchResult[]): void {
     const execution = this.execution(ticket);
     if (!search(execution.operation) || execution.selectionStaged) this.fail("search_ancestry_mismatch");

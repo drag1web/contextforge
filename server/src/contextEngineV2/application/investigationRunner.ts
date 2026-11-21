@@ -73,6 +73,9 @@ import { createRequestPurposeInvestigation, RequestPurposeError, type RequestPur
 import { createDeterministicOperationQueue } from "./deterministicOperationQueue.js";
 import { evaluateInvestigationQuestions } from "./deterministicQuestionEvaluator.js";
 import { assertExtractionResultBoundToInput } from "./extractionResultBoundary.js";
+import { captureNamedExports } from "../adapters/extraction/namedExportCapture.js";
+import { NAMED_RUNTIME_EXPORT_PREDICATE } from "../contracts/routeCallback.js";
+import { isRegisteredCallback } from "./routeCallbackEvidence.js";
 import {
   deriveImplementationOwnerProofs,
   evaluateFactClaimEligibilityBatch,
@@ -1383,8 +1386,11 @@ async function executeOperation(
       query: operation.query,
       limit: input.plannerPolicy.searchResultLimit,
     };
+    const exactPath = operation.type === "search_paths" && purpose
+      ? purpose.scope.exactPathForSearch(purpose.ticket)
+      : undefined;
     const rawResults = operation.type === "search_paths"
-      ? await dependencies.repositorySearch.searchPaths(query)
+      ? await dependencies.repositorySearch.searchPaths(exactPath === undefined ? query : { ...query, exactPath })
       : operation.type === "search_text"
         ? await dependencies.repositorySearch.searchText(query)
         : await dependencies.repositorySearch.searchSymbols(query);
@@ -1657,7 +1663,14 @@ async function executeOperation(
         actualCost: canonicalCost(operation, { fileReads, fileBytes: readBytes, parsedFiles: 0 }),
       };
     }
-    const rawExtraction = await dependencies.factExtractor.extract(extractorInput);
+    const collectNamedExports = purpose && operation.type === "parse_file" &&
+      state.facts.some((fact) => isRegisteredCallback(fact) && fact.object.fileId === undefined) &&
+      state.operationRecords.some((record) => record.status === "completed" &&
+        record.operation.type === "follow_relationship" &&
+        record.operation.hypothesisIds.some((id) => operation.hypothesisIds.includes(id)));
+    const extract = () => dependencies.factExtractor.extract(extractorInput);
+    const captured = collectNamedExports ? await captureNamedExports(extractorInput, extract) : undefined;
+    const rawExtraction = captured ? captured.result : await extract();
     let extraction;
     try {
       extraction = assertExtractionResultBoundToInput({
@@ -1666,6 +1679,7 @@ async function executeOperation(
         operation,
         snapshot: input.snapshot,
         negativeConstraints: input.request?.negativeConstraints ?? [],
+        namedExportReceipt: captured?.receipt,
       });
     } catch {
       return {
@@ -2022,6 +2036,7 @@ export function createInvestigationRunner(
       ];
       facts.forEach((fact) => {
         checkpoint();
+        if (fact.predicate === NAMED_RUNTIME_EXPORT_PREDICATE) invalidInput("Named export evidence requires a verified parse.", fact.id);
         assertFactEvaluationConsistency({ fact, snapshotId: input.snapshot.id });
         try {
           assertFactSnapshotConsistency(fact, input.snapshot);

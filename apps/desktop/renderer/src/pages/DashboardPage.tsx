@@ -1476,7 +1476,7 @@ export function DashboardPage() {
   );
 
   const draftDiscovery = useTaskPackDraftDiscovery({
-    startupReady: !isWelcomeVisible && minimumSplashDone && shellSettingsReady &&
+    startupReady: !window.contextforge?.readonlyBackend && !isWelcomeVisible && minimumSplashDone && shellSettingsReady &&
       desktopLaunchReady.sync && desktopLaunchReady.navigation &&
       !shouldShowFirstRunOnboarding && !dashboard.isLoading,
     canOffer: !isWelcomeVisible && !shouldShowFirstRunOnboarding && !specialStartupNavigation.current &&
@@ -1853,7 +1853,9 @@ export function DashboardPage() {
       return (
         <ContextComposerPage
           preview={dashboard.contextComposerPreview}
-          generationDisabled={!canOrdinaryGenerateTaskPackDraft(dashboard.taskPackDraftSession) || dashboard.draftPersistenceOperation !== null}
+          generationDisabled={dashboard.contextComposerPreview.desktopPreviewId
+            ? !["v2_ready", "v2_review_required"].includes(dashboard.contextComposerPreview.contextEngine?.status ?? "")
+            : !canOrdinaryGenerateTaskPackDraft(dashboard.taskPackDraftSession) || dashboard.draftPersistenceOperation !== null}
           isLoading={dashboard.isLoading}
           navigationState={
             activeLocation.surface === "context-composer"
@@ -1891,6 +1893,17 @@ export function DashboardPage() {
           onGenerate={(selectedFilePaths) => {
             setIsExplainabilityOpen(false);
             setIsContextMapOpen(false);
+            const preview = dashboard.contextComposerPreview;
+            const session = dashboard.taskPackDraftSession;
+            if (window.contextforge?.localTaskPacks && preview?.desktopPreviewId && session) {
+              const draft = { ...session.draft, desktopContextSelection: {
+                previewId: preview.desktopPreviewId, paths: selectedFilePaths, engine: preview.contextEngine?.status ?? "unknown",
+              } };
+              dashboard.setTaskPackDraft(draft, session.sessionId);
+              dashboard.setContextComposerPreview(null);
+              openTaskPackBuilderLocation({ ...session, draft });
+              return;
+            }
             handleCreateTaskPackFromComposerWithPresence(selectedFilePaths);
           }}
         />
@@ -1900,6 +1913,8 @@ export function DashboardPage() {
     if (dashboard.taskPackDraft) {
       return (
         <TaskPackBuilderPage
+          key={dashboard.taskPackDraftSession?.sessionId}
+          localTaskPackSaved={window.contextforge?.localTaskPacks ? dashboard.refreshLocalPacks : undefined}
           draft={dashboard.taskPackDraft}
           session={dashboard.taskPackDraftSession!}
           persistenceOperation={dashboard.draftPersistenceOperation}
@@ -1948,6 +1963,8 @@ export function DashboardPage() {
     if (dashboard.taskPackDraft) {
       return (
         <TaskPackBuilderPage
+          key={dashboard.taskPackDraftSession?.sessionId}
+          localTaskPackSaved={window.contextforge?.localTaskPacks ? dashboard.refreshLocalPacks : undefined}
           draft={dashboard.taskPackDraft}
           session={dashboard.taskPackDraftSession!}
           persistenceOperation={dashboard.draftPersistenceOperation}
@@ -2170,6 +2187,7 @@ export function DashboardPage() {
     handleOpenTaskContextComposerWithNavigation,
     handleOpenTaskPackInBuilderWithNavigation,
     handleOpenTaskPackResult,
+    openTaskPackBuilderLocation,
     handleTaskPackDraftChange,
     handleTaskPackUpdatedWithNavigation,
     resolveTaskPackFreshness,

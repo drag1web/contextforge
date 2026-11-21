@@ -1,5 +1,6 @@
 import type { FactRecord, RepositoryEntity } from "../contracts/index.js";
 import { stableCompare, stableSerialize } from "../domain/investigationDomainSupport.js";
+import { isCallbackBinding, isCallbackRegistration, isParserRouteRegistration, isRegisteredCallback } from "./routeCallbackEvidence.js";
 
 const MAX_RELATIONSHIP_CHAIN_FACTS = 16;
 
@@ -121,6 +122,8 @@ export function areStrictRelationshipFactsAdjacent(
   ) {
     return false;
   }
+  if (isParserRouteRegistration(left) || isRegisteredCallback(right)) return isCallbackRegistration(left, right);
+  if (isRegisteredCallback(left)) return isCallbackBinding(left, right);
   if (
     sameEntitySemanticShape(left.object, right.subject) ||
     sameEntitySemanticShape(left.object, right.object) ||

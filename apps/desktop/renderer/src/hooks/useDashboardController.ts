@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ApiRequestError,
-  addProject,
   createContextComposerPreview,
   createTaskPack,
   createTaskPackDraft,
@@ -291,54 +290,30 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
     await Promise.all([loadProjects(), loadTaskPacks()]);
   }
 
-  async function addProjectFromPath(selectedPath: string) {
+  function desktopNotice(ru: string, en: string) {
+    return i18n.resolvedLanguage?.startsWith("ru") ? ru : en;
+  }
+
+  async function handleSelectProject() {
     try {
       setIsLoading(true);
-      setStatusMessage(i18n.t("common.statusScanningProject"));
-
-      const project = await addProject(selectedPath);
-
+      const selected = await window.contextforge?.selectProjectFolder?.();
+      if (!selected) return false;
       await refreshDashboard();
-      setExpandedProjectId(project.id);
-      setStatusMessage(
-        i18n.t("common.statusProjectAdded", { name: project.name }),
-      );
+      setExpandedProjectId(selected.id);
+      setStatusMessage(i18n.t("common.statusProjectAdded", { name: selected.name }));
       return true;
-    } catch (error) {
-      setStatusMessage(
-        error instanceof Error ? error.message : i18n.t("common.unknownError"),
-      );
+    } catch {
+      setStatusMessage(desktopNotice("Не удалось прочитать выбранную папку.", "The selected folder could not be read."));
       return false;
     } finally {
       setIsLoading(false);
     }
   }
 
-  async function handleSelectProject() {
-    const selectedPath = await window.contextforge?.selectProjectFolder?.();
-
-    if (!selectedPath) {
-      return false;
-    }
-
-    return addProjectFromPath(selectedPath);
-  }
-
-  async function handleDropProjectFolder(file: File) {
-    try {
-      const selectedPath =
-        await window.contextforge?.resolveDroppedProjectFolder?.(file);
-
-      if (!selectedPath) {
-        setStatusMessage(i18n.t("dragAndDrop.invalidProjectFolder"));
-        return false;
-      }
-
-      return addProjectFromPath(selectedPath);
-    } catch {
-      setStatusMessage(i18n.t("dragAndDrop.invalidProjectFolder"));
-      return false;
-    }
+  async function handleDropProjectFolder(_file: File) {
+    setStatusMessage(desktopNotice("Для доступа на чтение выберите папку через «Добавить проект».", "Use Add project to grant folder READ access."));
+    return false;
   }
 
   async function handleRescanProject(project: Project) {
@@ -648,6 +623,28 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
   }
 
   async function handleCreateTaskPackDraft(project: Project) {
+    if (window.contextforge?.localTaskPacks) {
+      if (!projects.some(active => active.id === project.id)) {
+        setStatusMessage(i18n.t("localTaskPack.readUnavailable"));
+        return;
+      }
+      const session = startTransientDraft({
+        projectId: project.id,
+        projectName: project.name,
+        rawTask: "",
+        taskType: "general",
+        targetTool: "codex",
+        enabledRuleIds: [],
+        customRulesText: "",
+        acceptanceCriteriaText: "",
+      });
+      setStatusMessage(i18n.t("common.statusTaskDraftOpened", { name: project.name }));
+      return session;
+    }
+    if (window.contextforge?.readonlyBackend) {
+      setStatusMessage(desktopNotice("Создание пакетов задач недоступно в сеансе чтения.", "Task Pack creation is unavailable in the READ session."));
+      return;
+    }
     try {
       setIsLoading(true);
       setStatusMessage(
@@ -696,6 +693,10 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
   }
 
   async function handleCreateTaskPackDraftFromChanges(project: Project) {
+    if (window.contextforge?.readonlyBackend) {
+      setStatusMessage(desktopNotice("Создание пакетов задач недоступно в сеансе чтения.", "Task Pack creation is unavailable in the READ session."));
+      return;
+    }
     try {
       setIsLoading(true);
       setStatusMessage(
@@ -931,6 +932,10 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
   }
 
   async function handleCreateTaskPack(draftOverride?: TaskPackDraft) {
+    if (window.contextforge?.readonlyBackend) {
+      setStatusMessage(desktopNotice("Создание пакетов задач недоступно в сеансе чтения.", "Task Pack creation is unavailable in the READ session."));
+      return;
+    }
     // This closure belongs to the Builder session that started understanding, not a later B.
     const expectedSessionId = taskPackDraftSession?.sessionId;
     const current = draftSessionRef.current;
@@ -1009,9 +1014,35 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
   }
 
   useEffect(() => {
-    refreshDashboard().catch(() => {
-      setStatusMessage(i18n.t("common.statusInitialLoadFailed"));
-    });
+    const bridge = window.contextforge?.readonlyBackend;
+    let revision = 0;
+    let mounted = true;
+    const apply = (status: OwnedDesktopStatus) => {
+      if (!mounted) return;
+      const current = ++revision;
+      if (status.state !== "ready") {
+        setProjects([]);
+        setTaskPacks([]);
+        setExpandedProjectId(null);
+        setStatusMessage(status.state === "starting"
+          ? desktopNotice("Запуск локального backend…", "Starting the local backend…")
+          : desktopNotice("Локальный backend недоступен.", "The local backend is unavailable."));
+        return;
+      }
+      void Promise.all([getProjects(), getTaskPacks()]).then(([projects, packs]) => {
+        if (!mounted || current !== revision) return;
+        setProjects(projects);
+        setTaskPacks(packs);
+        setStatusMessage(i18n.t("common.statusReady"));
+      }).catch(() => {
+        if (mounted && current === revision) setStatusMessage(i18n.t("common.statusInitialLoadFailed"));
+      });
+    };
+    const detach = bridge?.onState(apply);
+    if (bridge) {
+      void bridge.status().then(status => { if (revision === 0) apply(status); }).catch(() => apply({ state: "failed", generation: 0 }));
+    } else apply({ state: "failed", generation: 0 });
+    return () => { mounted = false; detach?.(); };
   }, []);
 
   return {
@@ -1041,6 +1072,7 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
     setGeneratedTaskPack,
     setContextComposerPreview,
 
+    refreshLocalPacks: loadTaskPacks,
     handleSelectProject,
     handleDropProjectFolder,
     handleRescanProject,

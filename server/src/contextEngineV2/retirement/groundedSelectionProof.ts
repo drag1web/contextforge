@@ -7,6 +7,8 @@ import type { FactRecord } from "../contracts/index.js";
 import type { ContextEngineShadowCanonicalInput } from "../shadow/index.js";
 import { pathMatchesNegativeConstraints } from "../application/negativeConstraintMatcher.js";
 import { buildStrictBoundedRelationshipChains } from "../application/strictRelationshipChain.js";
+import { isRegisteredCallback } from "../application/routeCallbackEvidence.js";
+import { deriveAuthenticatedRouteOwner } from "../application/routeCallbackOwner.js";
 import { isExactDocumentIdentityFact } from "../application/documentIdentity.js";
 import { isExactConfigurationIdentityFact } from "../application/configurationIdentity.js";
 import { isExactSourceIdentityFact } from "../application/sourceIdentity.js";
@@ -248,7 +250,18 @@ function proofForEditable(input: {
     normalizePath(file.path) !== input.path &&
     [...(file.symbols ?? []), ...(file.exports ?? [])].some((symbol) => candidateNames.has(symbol)),
   );
-  const exactRelationshipChain = !hasCompetingDefinition && candidateDefinitions.some((candidateFact) =>
+  const callbackEvidence = facts.some((fact) => fact !== undefined && isRegisteredCallback(fact));
+  const registeredOwner = callbackEvidence ? deriveAuthenticatedRouteOwner({
+    task: input.canonical.normalizedTask,
+    snapshot: input.canonical.snapshot,
+    negativeConstraints: input.canonical.negativeConstraints,
+    allFacts: input.result.facts,
+    groundedFacts: input.result.facts,
+    operationRecords: input.result.operationRecords,
+  }) : undefined;
+  if (callbackEvidence && (!registeredOwner || registeredOwner.definition.object.id !== decision.entityId ||
+      !registeredOwner.factIds.every((id) => facts.some((fact) => fact?.id === id)))) return null;
+  const exactRelationshipChain = registeredOwner !== undefined || !hasCompetingDefinition && candidateDefinitions.some((candidateFact) =>
     hasVerifiedExactRelationshipChain({
       facts: input.result.facts,
       candidateFact,

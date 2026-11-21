@@ -10,11 +10,26 @@ import type {
   DesktopSyncCloudTaskPack
 } from "./types/desktopSync";
 
+import type { Project } from "./types";
+import type { LocalTaskPackBridge } from "./types/localTaskPacks";
+
 declare global {
+  interface OwnedDesktopStatus {
+    state: "stopped" | "starting" | "ready" | "disconnected" | "failed" | "stopping";
+    generation: number;
+  }
+
   interface Window {
     contextforge?: {
-      selectProjectFolder: () => Promise<string | null>;
-      resolveDroppedProjectFolder?: (file: File) => Promise<string | null>;
+      selectProjectFolder: () => Promise<Project | null>;
+      localTaskPacks?: LocalTaskPackBridge;
+      readonlyBackend?: {
+        request: (input: { method: string; path: string; body?: unknown }) => Promise<{ status: number; data: unknown }>;
+        status: () => Promise<OwnedDesktopStatus>;
+        restart: () => Promise<OwnedDesktopStatus>;
+        revoke: () => Promise<true>;
+        onState: (listener: (status: OwnedDesktopStatus) => void) => () => void;
+      };
       openExternalUrl?: (url: string) => Promise<boolean>;
       workspaceZoom?: {
         getFactor: () => number;

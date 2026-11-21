@@ -6,10 +6,18 @@ import type {
   FactRecord,
   RepositoryEntity,
 } from "../../contracts/index.js";
+import {
+  NAMED_RUNTIME_EXPORT_PREDICATE,
+  REGISTERED_CALLBACK_PREDICATE,
+  ROUTE_REGISTRATION_SYNTAX,
+  type NamedRuntimeExportLinks,
+  type RegisteredCallbackLinks,
+} from "../../contracts/routeCallback.js";
 import type {
   ClockPort,
   ExtractionLimitation,
   FactExtractorPort,
+  ExtractorInput,
 } from "../../ports/index.js";
 import {
   createEntity,
@@ -47,6 +55,7 @@ const TEST_HELPERS = new Set(["describe", "expect", "assert", "test", "it"]);
 export function createTypeScriptJavaScriptFactExtractorCore(
   clock: ClockPort,
   ts: TypeScriptParserCapabilities,
+  observeNamedExports?: (input: ExtractorInput, facts: readonly FactRecord[]) => void,
 ): FactExtractorPort {
   function extensionFor(filePath: string): string {
     const match = filePath.toLowerCase().match(/\.[^.\/]+$/u);
@@ -246,8 +255,13 @@ export function createTypeScriptJavaScriptFactExtractorCore(
       };
       const entities = new Map<string, RepositoryEntity>();
       const facts: FactRecord[] = [];
+      const namedExports: FactRecord[] = [];
       const limitations: ExtractionLimitation[] = [];
       const localEntities = new Map<string, RepositoryEntity>();
+      const callbackBindings = new Map<string, FactRecord>();
+      const moduleScope = sourceFile.statements.some((statement) =>
+        ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement) ||
+        ts.isExportAssignment(statement) || hasExportModifier(statement));
       const ownerNodes = new Map<ts.Node, RepositoryEntity>();
       const wholeFile = { start: 0, end: input.content.length };
       const moduleEntity = createEntity(context, {
@@ -283,16 +297,10 @@ export function createTypeScriptJavaScriptFactExtractorCore(
         object: RepositoryEntity,
         source: SourceOffsets,
         attributes: Record<string, string | boolean> = {},
-      ): void => {
-        facts.push(
-          createRelationFact(context, {
-            subject,
-            predicate,
-            object,
-            source,
-            attributes,
-          }),
-        );
+      ): FactRecord => {
+        const fact = createRelationFact(context, { subject, predicate, object, source, attributes });
+        facts.push(fact);
+        return fact;
       };
       const createDeclaration = (
         name: string,
@@ -314,19 +322,31 @@ export function createTypeScriptJavaScriptFactExtractorCore(
         );
         localEntities.set(name, entity);
         ownerNodes.set(ownerNode, entity);
-        addRelation(
+        const definition = addRelation(
           moduleEntity,
           "contains",
           entity,
           offsets(declarationNode, sourceFile),
         );
+        if (moduleScope && ts.isFunctionDeclaration(ownerNode) && ownerNode.body) {
+          callbackBindings.set(name, definition);
+        }
         if (exported) {
-          addRelation(
+          const exportedFact = addRelation(
             moduleEntity,
             "exports",
             entity,
             offsets(declarationNode, sourceFile),
           );
+          if (observeNamedExports && ts.isFunctionDeclaration(ownerNode) && ownerNode.body &&
+              !hasDefaultModifier(ownerNode) && !ts.getModifiers(ownerNode)?.some(
+                (modifier) => modifier.kind === ts.SyntaxKind.DeclareKeyword)) {
+            const links = { definitionFactId: definition.id, exportFactId: exportedFact.id } satisfies NamedRuntimeExportLinks;
+            namedExports.push(createRelationFact(context, {
+              subject: moduleEntity, predicate: NAMED_RUNTIME_EXPORT_PREDICATE, object: entity,
+              source: offsets(declarationNode, sourceFile), attributes: links,
+            }));
+          }
         }
         return entity;
       };
@@ -446,10 +466,13 @@ export function createTypeScriptJavaScriptFactExtractorCore(
                 ),
               );
               localEntities.set(localName, entity);
-              addRelation(moduleEntity, "imports", entity, offsets(element, sourceFile), {
+              const binding = addRelation(moduleEntity, "imports", entity, offsets(element, sourceFile), {
                 bindingKind: "named",
                 typeOnly,
               });
+              if (!typeOnly && (moduleSpecifier.startsWith("./") || moduleSpecifier.startsWith("../"))) {
+                callbackBindings.set(localName, binding);
+              }
             }
           }
         }
@@ -564,6 +587,18 @@ export function createTypeScriptJavaScriptFactExtractorCore(
         }
       }
 
+      let identifierCounts: Map<string, number> | undefined;
+      const countIdentifiers = (): Map<string, number> => {
+        if (identifierCounts) return identifierCounts;
+        const counts = new Map<string, number>();
+        const scan = (node: ts.Node): void => {
+          if (ts.isIdentifier(node)) counts.set(node.text, (counts.get(node.text) ?? 0) + 1);
+          ts.forEachChild(node, scan);
+        };
+        scan(sourceFile);
+        identifierCounts = counts;
+        return counts;
+      };
       const visit = (node: ts.Node, inheritedOwner?: RepositoryEntity): void => {
         const modeledOwner = ownerNodes.get(node);
         if (
@@ -640,7 +675,12 @@ export function createTypeScriptJavaScriptFactExtractorCore(
           const method = node.expression.name.text;
           if (ROUTE_RECEIVERS.has(receiver) && ROUTE_METHODS.has(method)) {
             const routePath = literalText(node.arguments[0]);
-            if (routePath?.startsWith("/") && hasHandlerArgument(node.arguments)) {
+            const direct = node.parent.kind === ts.SyntaxKind.ExpressionStatement && node.parent.parent === sourceFile &&
+              !node.questionDotToken && !node.expression.questionDotToken;
+            const handlerShape = hasHandlerArgument(node.arguments);
+            // Preserve the route as context for a direct registration even when
+            // its callback cannot be bound. It must not enable a legacy owner guess.
+            if (routePath?.startsWith("/") && (handlerShape || (direct && node.arguments.length >= 2))) {
               const endpoint = addEntity(
                 createEntity(context, {
                   semanticKey: `endpoint:${method}:${routePath}`,
@@ -651,14 +691,30 @@ export function createTypeScriptJavaScriptFactExtractorCore(
                   attributes: { method: method.toUpperCase(), routePath },
                 }),
               );
-              addRelation(
+              const registration = addRelation(
                 moduleEntity,
                 "defines_endpoint",
                 endpoint,
                 offsets(node, sourceFile),
-                { syntax: "router_method_literal_path" },
+                { syntax: ROUTE_REGISTRATION_SYNTAX },
               );
-            } else {
+              const callback = node.arguments[1];
+              if (direct && node.arguments.length === 2 && callback && ts.isIdentifier(callback)) {
+                const binding = callbackBindings.get(callback.text);
+                if (binding?.kind === "relation") {
+                  const counts = countIdentifiers();
+                  const span = offsets(callback, sourceFile);
+                  // Only the binding and this use may name the callback. Extra uses,
+                  // conflicting declarations and dynamic local binding changes abstain.
+                  if (counts.get(callback.text) === 2 && !counts.has("eval") &&
+                      input.content.slice(span.start, span.end) === callback.text) {
+                    const links = { registrationFactId: registration.id, bindingFactId: binding.id } satisfies RegisteredCallbackLinks;
+                    addRelation(endpoint, REGISTERED_CALLBACK_PREDICATE, binding.object, span, links);
+                  }
+                }
+              }
+            }
+            if (!routePath?.startsWith("/") || !handlerShape) {
               addUnsupportedLimitation(
                 "route-registration",
                 "A route-like call used a non-literal path or unsupported handler shape.",
@@ -687,6 +743,7 @@ export function createTypeScriptJavaScriptFactExtractorCore(
         ts.forEachChild(node, (child) => visit(child, owner));
       };
       visit(sourceFile);
+      observeNamedExports?.(input, namedExports);
 
       return {
         entities: [...entities.values()],

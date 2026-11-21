@@ -1,3 +1,4 @@
+import { LocalSavedTaskPack } from "../components/taskPacks/LocalTaskPack";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
@@ -837,7 +838,13 @@ function TaskPackEditorDrawer({
   );
 }
 
-export function TaskPackResultPage({
+export function TaskPackResultPage(props: TaskPackResultPageProps) {
+  return window.contextforge?.localTaskPacks?.open
+    ? <LocalSavedTaskPack taskPack={props.taskPack} freshness={props.freshness} onClose={props.onClose} />
+    : <LegacyTaskPackResultPage {...props} />;
+}
+
+function LegacyTaskPackResultPage({
   taskPack,
   onClose,
   onOpenArchive,

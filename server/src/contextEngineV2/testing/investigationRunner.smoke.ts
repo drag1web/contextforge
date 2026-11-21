@@ -2681,7 +2681,7 @@ scenario("89. roadmap re-export chain performs two bounded relationship hops", a
   assert.equal(result.stop.reason, "sufficient_evidence");
 });
 
-scenario("90. roadmap competing owners remain explicit without distinguishing call evidence", async () => {
+scenario("90. roadmap exact registration distinguishes the owner from other imports", async () => {
   const fixture = repositoryFixture("roadmap-competing", [
     {
       path: "src/routes.ts",
@@ -2699,13 +2699,21 @@ scenario("90. roadmap competing owners remain explicit without distinguishing ca
     adapterFiles: fixture.adapterFiles,
     task: "items",
   });
-  assert.notEqual(result.stop.reason, "sufficient_evidence");
-  assert.equal(
-    result.findings.some(
-      (finding) => finding.type === "implementation_target" && finding.status === "confirmed",
-    ),
-    false,
+  assert.equal(result.stop.reason, "sufficient_evidence");
+  assert.equal(result.safeToProject, true);
+  const owners = result.findings.filter(
+    (finding) => finding.type === "implementation_target" && finding.status === "confirmed",
   );
+  assert.equal(owners.length, 1);
+  assert.equal(owners[0]!.authorizationHint, "eligible");
+  const entity = result.entities.find((candidate) => owners[0]!.entityIds.includes(candidate.id));
+  assert.equal(entity?.canonicalName, "src/first.ts#firstHandler");
+  const proofIds = result.evidence.filter((record) => owners[0]!.evidenceIds.includes(record.id)).flatMap((record) => record.factIds);
+  const proof = result.facts.filter((fact) => proofIds.includes(fact.id));
+  assert.deepEqual(new Set(proof.map((fact) => fact.predicate)),
+    new Set(["defines_endpoint", "registers_callback", "imports", "contains", "named_runtime_export"]));
+  assert.ok(proof.some((fact) => fact.predicate === "registers_callback" && fact.kind === "relation" &&
+    fact.object.displayName === "firstHandler"));
 });
 
 scenario("91. roadmap missing implementation remains safely unresolved", async () => {
@@ -6098,3 +6106,123 @@ for (const current of scenarios) {
 }
 
 console.log(`Context Engine v2 investigation runner smoke passed: ${scenarios.length} scenarios.`);
+
+type CallbackFixture = Parameters<typeof repositoryFixture>[1];
+const callbackOwnerFindings = (result: InvestigationRunnerResult) => result.findings.filter(
+  (finding) => finding.type === "implementation_target" && finding.authorizationHint === "eligible",
+);
+async function runCallbackFixture(name: string, files: CallbackFixture, task = "lantern") {
+  const fixture = repositoryFixture(name, files);
+  return runStructuredRepositoryFixture({source: fixture.snapshot, adapterFiles: fixture.adapterFiles, task});
+}
+async function checkCallback(name: string, check: () => Promise<void>) {
+  await check();
+  console.log(`CALLBACK PASS ${name}`);
+}
+
+await checkCallback("named import alias, unrelated homonym and unique directory index", async () => {
+  const {result, runnerInput, request} = await runCallbackFixture("callback-alias-index", [
+    {path: "src/route.ts", content: 'import { calculate as serve } from "./measure";\nrouter.get("/lantern", serve);'},
+    {path: "src/measure/index.ts", content: 'export function calculate() { return 4; }'},
+    {path: "src/elsewhere.ts", content: '// lantern context\nexport function calculate() { return 7; }'},
+  ]);
+  assert.equal(result.stop.reason, "sufficient_evidence");
+  assert.ok(result.operationRecords.some((record) => record.operation.type === "follow_relationship" && record.status === "completed"));
+  const owners = callbackOwnerFindings(result);
+  assert.equal(owners.length, 1);
+  assert.equal(result.entities.find((entity) => owners[0]!.entityIds.includes(entity.id))?.canonicalName, "src/measure/index.ts#calculate");
+  const callback = result.facts.find((fact) => fact.kind === "relation" && fact.predicate === "registers_callback");
+  assert.ok(callback?.kind === "relation");
+  assert.equal(callback.object.attributes?.localName, "serve");
+  assert.equal(callback.object.attributes?.importedName, "calculate");
+  const { deriveAuthenticatedRouteOwner } = await import("../application/routeCallbackOwner.js");
+  const proofFor = (facts: readonly FactRecord[]) => deriveAuthenticatedRouteOwner({
+    task: request.task.normalizedTask, snapshot: runnerInput.snapshot, negativeConstraints: request.negativeConstraints,
+    allFacts: facts, groundedFacts: facts, operationRecords: result.operationRecords,
+  });
+  assert.ok(proofFor(result.facts));
+  assert.equal(proofFor(result.facts.filter((fact) => fact.id !== callback.id)), undefined);
+  for (const corrupt of ["source", "snapshot", "binding"] as const) {
+    const facts = structuredClone(result.facts);
+    const tampered = facts.find((fact) => fact.id === callback.id)!;
+    if (corrupt === "source" && tampered.source.kind === "source_span") tampered.source.contentFingerprint = "stale";
+    if (corrupt === "snapshot") tampered.snapshotId = id<SnapshotId>("foreign-snapshot");
+    if (corrupt === "binding") tampered.attributes.bindingFactId = tampered.attributes.registrationFactId!;
+    assert.equal(proofFor(facts), undefined);
+  }
+});
+
+await checkCallback("local named callback selects the bound declaration only", async () => {
+  const run = await runCallbackFixture("callback-local", [
+    {path: "src/local.ts", content: 'export function ready() { return 1; }\nfunction unrelated() { return 2; }\nrouter.get("/lantern", ready);'},
+  ]);
+  assert.equal(run.result.stop.reason, "sufficient_evidence");
+  assert.equal(run.result.safeToProject, true);
+  const owners = callbackOwnerFindings(run.result);
+  assert.equal(owners.length, 1);
+  assert.equal(run.result.entities.find((entity) => owners[0]!.entityIds.includes(entity.id))?.canonicalName, "src/local.ts#ready");
+  assert.deepEqual(editableProjectionPaths(run), ["src/local.ts"]);
+});
+
+const noCallbackCases = [
+  ["unregistered competing imports", 'import { first } from "./first";\nimport { second } from "./second";\nrouter.get("/lantern", missing);'],
+  ["shadowed callback", 'import { first } from "./first";\nfunction nested(first: () => number) { router.get("/lantern", first); }'],
+  ["conflicting declaration", 'import { first } from "./first";\nfunction first() { return 0; }\nrouter.get("/lantern", first);'],
+  ["type-only callback", 'import type { first } from "./first";\nrouter.get("/lantern", first);'],
+  ["computed callback", 'import { first } from "./first";\nrouter.get("/lantern", select(first));'],
+  ["property callback", 'import { first } from "./first";\nexport function unrelated() { return first(); }\nrouter.get("/lantern", handlers.open);'],
+  ["middleware argument", 'import { first } from "./first";\nrouter.get("/lantern", middleware, first);'],
+] as const;
+for (const [index, [name, source]] of noCallbackCases.entries()) {
+  await checkCallback(name, async () => {
+    const {result} = await runCallbackFixture(`callback-denied-${index}`, [
+      {path: "src/route.ts", content: source},
+      {path: "src/first.ts", content: 'export function first() { return 1; }'},
+      {path: "src/second.ts", content: 'export function second() { return 2; }'},
+    ]);
+    assert.ok(result.operationRecords.some((record) => record.operation.type === "parse_file" && record.status === "completed"));
+    assert.equal(result.facts.some((fact) => fact.predicate === "registers_callback"), false);
+    assert.equal(result.safeToProject, false);
+    assert.equal(callbackOwnerFindings(result).length, 0);
+  });
+}
+
+for (const [index, [name, source]] of [
+  ["non-exported same-name", "function first() { return 1; }"],
+  ["alias-only export", "function first() { return 1; }\nexport { first as second };"],
+  ["type-only export", "function first() { return 1; }\nexport type { first };"],
+  ["unrelated named export", "function first() { return 1; }\nexport function other() { return 2; }"],
+  ["duplicate named definitions", "export function first() { return 1; }\nexport function first() { return 2; }"],
+  ["incomplete re-export", 'export { first } from "./missing";'],
+].entries()) {
+  const {result} = await runCallbackFixture(`named-export-denied-${index}`, [
+    {path: "src/route.ts", content: 'import { first } from "./first";\nrouter.get("/lantern", first);'},
+    {path: "src/first.ts", content: source},
+  ]);
+  assert.ok(result.facts.some((fact) => fact.predicate === "registers_callback"));
+  assert.ok(result.operationRecords.some((record) => record.status === "completed" &&
+    record.operation.type === "parse_file" && record.operation.path === "src/first.ts"));
+  assert.equal(result.safeToProject, false);
+  assert.equal(callbackOwnerFindings(result).length, 0);
+  console.log(`EXPORT RUNNER PASS ${name} stays incomplete`);
+}
+
+for (const [index, [name, source, target, task]] of [
+  ["different route", '// lantern\nimport { first } from "./first";\nrouter.get("/other", first);', 'export function first() { return 1; }', "lantern"],
+  ["different HTTP method", 'import { first } from "./first";\nrouter.get("/lantern", first);', 'export function first() { return 1; }', "lantern POST"],
+  ["disconnected definition", 'import { first } from "./first";\nrouter.get("/lantern", first);', 'export function unrelated() { return 2; }', "lantern"],
+  ["default-only definition", 'import { first } from "./first";\nrouter.get("/lantern", first);', 'export default function first() { return 1; }', "lantern"],
+  ["missing target", 'import { first } from "./missing";\nrouter.get("/lantern", first);', 'export function first() { return 1; }', "lantern"],
+].entries()) {
+  await checkCallback(name, async () => {
+    const {result} = await runCallbackFixture(`callback-insufficient-${index}`, [
+      {path: "src/route.ts", content: source},
+      {path: "src/first.ts", content: target},
+      {path: "src/unrelated.ts", content: '// lantern\nexport function first() { return 9; }\nexport const irrelevant = 1;'},
+    ], task);
+    assert.ok(result.facts.some((fact) => fact.predicate === "registers_callback"));
+    assert.ok(result.facts.length > 3);
+    assert.equal(result.safeToProject, false);
+    assert.equal(callbackOwnerFindings(result).length, 0);
+  });
+}

@@ -244,6 +244,10 @@ export function evaluateProjectionEntityCandidate(input: {
     factsById: context.factsById,
     snapshot: context.input.snapshot,
     explicitTargets: context.input.explicitTargets,
+    routeOwnerContext: {
+      operationRecords: context.input.result.operationRecords,
+      negativeConstraints: context.input.negativeConstraints,
+    },
   });
   const evidence = traceability.evidence;
   if (evidence.length === 0) {

@@ -1,8 +1,9 @@
-import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import initSqlJs from "sql.js";
 import type { Database, SqlJsStatic, SqlValue } from "sql.js";
+import { runSqliteOperation, sqliteOperation } from "./sqliteOperationQueue.js";
+import { SqliteStorageError, SqliteWriter, type SqlitePublicationHook } from "./sqliteWriter.js";
 
 import type { ScannedProject } from "../scanner/projectScanner.js";
 import type { RulesAndTemplatesStore } from "../rules/types.js";
@@ -179,6 +180,8 @@ export interface SqliteStorageAdapterOptions {
   ) => SqlitePreMigrationBackupResult;
   /** Narrow failure-injection seam used by migration transaction smoke tests. */
   readonly migrationTransactionHooks?: SqliteMigrationTransactionHooks;
+  /** Trusted test seam. Production entrypoints do not accept hooks. */
+  readonly publicationHook?: SqlitePublicationHook;
 }
 
 function nowIso() {
@@ -384,15 +387,41 @@ export class SqliteStorageAdapter implements StorageAdapter {
   private db: Database | null = null;
   private loadedPersistedDatabase = false;
   private lifecycleMigrationPreflightComplete = false;
+  private writer: SqliteWriter | null = null;
+  private poisoned = false;
+  private schemaReady = false;
 
   constructor(
     private readonly databasePath: string,
     private readonly options: SqliteStorageAdapterOptions = {},
   ) {}
 
-  async ensureSchema() {
-    const db = await this.getDatabase();
+  /** Trusted lifecycle only. Disable this adapter before releasing the OS lease. */
+  @sqliteOperation
+  async close(): Promise<void> {
+    this.poisoned = true;
+    const db = this.db, writer = this.writer;
+    this.db = null;
+    this.writer = null;
+    try { db?.close(); }
+    finally { await writer?.release(); }
+  }
 
+  @sqliteOperation
+  async ensureSchema() {
+    if (this.poisoned) throw new SqliteStorageError("SQLITE_RESTART_REQUIRED");
+    const db = await this.getDatabase();
+    if (this.schemaReady) return;
+    try {
+      await this.initializeSchema(db);
+      this.schemaReady = true;
+    } catch (error) {
+      this.poisoned = true;
+      throw error;
+    }
+  }
+
+  private async initializeSchema(db: Database) {
     this.ensureTaskPackLifecycleMigrationPreflight(db);
 
     db.run(`
@@ -569,6 +598,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     this.persist();
   }
 
+  @sqliteOperation
   async health(): Promise<StorageHealth> {
     const row = await this.getOne<Record<string, unknown>>("SELECT 1 AS ok;");
 
@@ -582,6 +612,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     };
   }
 
+  @sqliteOperation
   async getWorkspaceBackupSnapshot(): Promise<WorkspaceBackupStorageSnapshot> {
     const db = await this.getDatabase();
     // BEGIN is outside the catch: if it fails, we do not own the transaction.
@@ -644,11 +675,12 @@ export class SqliteStorageAdapter implements StorageAdapter {
       db.run("COMMIT;");
       return snapshot;
     } catch (error) {
-      try { db.run("ROLLBACK;"); } catch { /* Preserve the original read/mapping failure. */ }
+      try { db.run("ROLLBACK;"); } catch { this.poisoned = true; }
       throw error;
     }
   }
 
+  @sqliteOperation
   async listProjects(): Promise<ProjectRecord[]> {
     const rows = await this.getAll<ProjectRow>(`
       SELECT *
@@ -659,6 +691,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return rows.map(mapProjectRow);
   }
 
+  @sqliteOperation
   async getProjectById(projectId: number): Promise<ProjectRecord | null> {
     const row = await this.getOne<ProjectRow>(
       `
@@ -672,6 +705,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return row ? mapProjectRow(row) : null;
   }
 
+  @sqliteOperation
   async upsertScannedProject(project: ScannedProject): Promise<ProjectRecord> {
     const timestamp = nowIso();
     const existing = await this.getOne<{ id: number; created_at: string }>(
@@ -760,6 +794,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return mapProjectRow(createdRow);
   }
 
+  @sqliteOperation
   async listActiveTaskPackDrafts(projectId?: number): Promise<TaskPackDraftRecord[]> {
     const rows = await this.getAll<TaskPackDraftPersistenceRow>(
       projectId === undefined
@@ -774,6 +809,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return rows.map(mapTaskPackDraftPersistenceRow);
   }
 
+  @sqliteOperation
   async getTaskPackDraftById(draftId: string): Promise<TaskPackDraftRecord | null> {
     const row = await this.getOne<TaskPackDraftPersistenceRow>(
       "SELECT * FROM task_pack_drafts WHERE id = ?;",
@@ -782,6 +818,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return row ? mapTaskPackDraftPersistenceRow(row) : null;
   }
 
+  @sqliteOperation
   async createTaskPackDraft(input: CreateTaskPackDraftInput): Promise<TaskPackDraftRecord> {
     const timestamp = nowIso();
     const candidate: TaskPackDraftRecord = {
@@ -861,6 +898,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     });
   }
 
+  @sqliteOperation
   async updateTaskPackDraft(input: UpdateTaskPackDraftInput): Promise<TaskPackDraftRecord> {
     assertTaskPackDraftVersionToken(input.draftId, input.expectedDraftVersion);
     return this.withTransaction(async () => {
@@ -918,6 +956,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     });
   }
 
+  @sqliteOperation
   async discardTaskPackDraft(input: DiscardTaskPackDraftInput): Promise<TaskPackDraftRecord> {
     assertTaskPackDraftVersionToken(input.draftId, input.expectedDraftVersion);
     return this.withTransaction(async () => {
@@ -974,6 +1013,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     });
   }
 
+  @sqliteOperation
   async materializeTaskPackDraft(
     input: MaterializeTaskPackDraftInput,
   ): Promise<MaterializeTaskPackDraftResult> {
@@ -1160,6 +1200,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     });
   }
 
+  @sqliteOperation
   async listTaskPacks(): Promise<TaskPackRecord[]> {
     const rows = await this.getAll<TaskPackRow>(`
       SELECT
@@ -1187,6 +1228,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
 
+  @sqliteOperation
   async getTaskPackById(taskPackId: number): Promise<TaskPackRecord | null> {
     const row = await this.getOne<TaskPackRow>(
       `
@@ -1216,6 +1258,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return row ? mapTaskPackRow(row) : null;
   }
 
+  @sqliteOperation
   async listTaskPackCurrentRecords(): Promise<TaskPackCurrentRecord[]> {
     const rows = await this.getAll<TaskPackCurrentRow>(`
       SELECT
@@ -1246,6 +1289,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return rows.map(mapTaskPackCurrentRow);
   }
 
+  @sqliteOperation
   async getTaskPackCurrentRecordById(
     taskPackId: number,
   ): Promise<TaskPackCurrentRecord | null> {
@@ -1281,6 +1325,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return row ? mapTaskPackCurrentRow(row) : null;
   }
 
+  @sqliteOperation
   async createTaskPack(input: CreateTaskPackInput): Promise<TaskPackRecord> {
     const timestamp = nowIso();
     const content = buildCreatedTaskPackRevisionContent(input);
@@ -1350,6 +1395,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return mapTaskPackRow(row);
   }
 
+  @sqliteOperation
   async createTaskPackWithInitialRevision(
     input: CreateTaskPackWithInitialRevisionInput,
   ): Promise<TaskPackRecord> {
@@ -1423,6 +1469,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return mapTaskPackRow(row);
   }
 
+  @sqliteOperation
   async getTaskPackGitHubCreatedIssueLink(
     taskPackId: number,
   ): Promise<TaskPackGitHubCreatedIssueLinkRecord | null> {
@@ -1463,6 +1510,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return link;
   }
 
+  @sqliteOperation
   async createTaskPackGitHubCreatedIssueLink(
     input: CreateTaskPackGitHubCreatedIssueLinkInput,
   ): Promise<TaskPackGitHubCreatedIssueLinkRecord> {
@@ -1523,6 +1571,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
 
+  @sqliteOperation
   async updateTaskPackGenerationRecipe(
     taskPackId: number,
     generationRecipe: unknown | null
@@ -1545,6 +1594,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
 
+  @sqliteOperation
   async updateTaskPackContent(
     taskPackId: number,
     input: UpdateTaskPackContentInput
@@ -1574,11 +1624,13 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return this.getTaskPackById(taskPackId);
   }
 
+  @sqliteOperation
   async listTaskPackCurrentWorkflowSnapshots(): Promise<TaskPackCurrentWorkflowSnapshot[]> {
     const rows = await this.getAll<Record<string, unknown>>(TASK_PACK_CURRENT_WORKFLOW_SQL);
     return mapTaskPackCurrentWorkflowRows(rows);
   }
 
+  @sqliteOperation
   async getTaskPackAggregate(taskPackId: number): Promise<TaskPackAggregateRecord | null> {
     const row = await this.getOne<TaskPackAggregatePersistenceRow>(
       `SELECT id, project_id, title, lifecycle_state, archived_from_state,
@@ -1591,6 +1643,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return row ? mapTaskPackAggregatePersistenceRow(row) : null;
   }
 
+  @sqliteOperation
   async getCurrentTaskPackRevision(taskPackId: number): Promise<TaskPackRevisionRecord | null> {
     const row = await this.getOne<TaskPackRevisionPersistenceRow>(
       `SELECT r.*
@@ -1602,6 +1655,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return row ? mapTaskPackRevisionPersistenceRow(row) : null;
   }
 
+  @sqliteOperation
   async getTaskPackRevisionById(
     taskPackId: number,
     revisionId: number,
@@ -1613,6 +1667,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return row ? mapTaskPackRevisionPersistenceRow(row) : null;
   }
 
+  @sqliteOperation
   async listTaskPackRevisions(taskPackId: number): Promise<TaskPackRevisionRecord[]> {
     const rows = await this.getAll<TaskPackRevisionPersistenceRow>(
       `SELECT * FROM task_pack_revisions
@@ -1623,12 +1678,14 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return rows.map(mapTaskPackRevisionPersistenceRow);
   }
 
+  @sqliteOperation
   async getTaskPackRevisionHistorySnapshot(taskPackId: number): Promise<TaskPackRevisionHistorySnapshot | null> {
     // One statement reads all history coherently, without write locks or sql.js persist.
     const rows = await this.getAll<Record<string, unknown>>(taskPackRevisionHistorySql("?"), [taskPackId]);
     return mapTaskPackRevisionHistoryRows(taskPackId, rows);
   }
 
+  @sqliteOperation
   async appendTaskPackRevision(
     input: AppendTaskPackRevisionInput,
   ): Promise<TaskPackRevisionRecord> {
@@ -1719,6 +1776,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     });
   }
 
+  @sqliteOperation
   async transitionTaskPackAggregateLifecycle(
     input: TransitionTaskPackAggregateLifecycleInput,
   ): Promise<TransitionTaskPackAggregateLifecycleResult> {
@@ -1788,6 +1846,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     }
   }
 
+  @sqliteOperation
   async appendTaskPackAggregateLifecycleEvent(
     event: TaskPackAggregateLifecycleEventRecord,
   ): Promise<void> {
@@ -1822,6 +1881,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     );
   }
 
+  @sqliteOperation
   async listTaskPackAggregateLifecycleEvents(
     taskPackId: number,
   ): Promise<TaskPackAggregateLifecycleEventRecord[]> {
@@ -1834,6 +1894,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return rows.map(mapTaskPackLifecycleEventPersistenceRow);
   }
 
+  @sqliteOperation
   async transitionTaskPackRevisionReview(
     input: TransitionTaskPackRevisionReviewInput,
   ): Promise<TransitionTaskPackRevisionReviewResult> {
@@ -1910,6 +1971,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     } catch (error) { throw taskPackReviewStorageError(error); }
   }
 
+  @sqliteOperation
   async appendTaskPackRevisionReviewEvent(
     event: TaskPackRevisionReviewEventRecord,
   ): Promise<void> {
@@ -1938,6 +2000,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     );
   }
 
+  @sqliteOperation
   async listTaskPackRevisionReviewEvents(
     taskPackId: number,
     revisionId?: number,
@@ -1953,6 +2016,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return rows.map(mapTaskPackReviewEventPersistenceRow);
   }
 
+  @sqliteOperation
   async listProjectMemories(projectId: number): Promise<ProjectMemoryRecord[]> {
     const rows = await this.getAll<ProjectMemoryRow>(
       `
@@ -1967,6 +2031,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return rows.map(mapProjectMemoryRow);
   }
 
+  @sqliteOperation
   async createProjectMemory(input: CreateProjectMemoryInput): Promise<ProjectMemoryRecord> {
     const timestamp = nowIso();
 
@@ -2014,6 +2079,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return mapProjectMemoryRow(row);
   }
 
+  @sqliteOperation
   async updateProjectMemory(
     projectId: number,
     memoryId: number,
@@ -2069,6 +2135,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return updated ? mapProjectMemoryRow(updated) : null;
   }
 
+  @sqliteOperation
   async deleteProjectMemory(projectId: number, memoryId: number): Promise<boolean> {
     const existing = await this.getOne<{ id: number }>(
       `
@@ -2096,18 +2163,16 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async getSettingValue<T>(key: string, fallback: T): Promise<T> {
-    const row = await this.getOne<{ value: string }>(
-      "SELECT value FROM app_settings WHERE key = ?;",
-      [key]
-    );
-
-    if (!row) {
-      return fallback;
-    }
-
-    return parseJsonValue(row.value, fallback);
+    return runSqliteOperation(this, async () => {
+      const row = await this.getOne<{ value: string }>(
+        "SELECT value FROM app_settings WHERE key = ?;",
+        [key],
+      );
+      return row ? parseJsonValue(row.value, fallback) : fallback;
+    });
   }
 
+  @sqliteOperation
   async setSettingValue(key: string, value: unknown): Promise<void> {
     await this.run(
       `
@@ -2124,6 +2189,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
 
+  @sqliteOperation
   async readRulesAndTemplatesCatalog(): Promise<RulesAndTemplatesStore> {
     await this.ensureSchema();
 
@@ -2170,8 +2236,13 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return store;
   }
 
+  @sqliteOperation
   async writeRulesAndTemplatesCatalog(store: RulesAndTemplatesStore): Promise<void> {
     await this.ensureSchema();
+    await this.withTransaction(() => this.replaceRulesAndTemplatesCatalog(store));
+  }
+
+  private async replaceRulesAndTemplatesCatalog(store: RulesAndTemplatesStore): Promise<void> {
     await this.run("DELETE FROM rules_templates_catalog_items;", [], false);
 
     const writeItem = async (
@@ -2220,9 +2291,9 @@ export class SqliteStorageAdapter implements StorageAdapter {
 
     await this.setStorageMetadata("rules_templates_catalog_source", "sqlite");
     await this.setStorageMetadata("rules_templates_catalog_updated_at", nowIso());
-    this.persist();
   }
 
+  @sqliteOperation
   async importRulesAndTemplatesCatalog(
     store: RulesAndTemplatesStore
   ): Promise<{ imported: boolean; count: number }> {
@@ -2237,10 +2308,11 @@ export class SqliteStorageAdapter implements StorageAdapter {
       };
     }
 
-    await this.writeRulesAndTemplatesCatalog(store);
-    await this.setStorageMetadata("rules_templates_imported_from", "json");
-    await this.setStorageMetadata("rules_templates_imported_at", nowIso());
-    this.persist();
+    await this.withTransaction(async () => {
+      await this.replaceRulesAndTemplatesCatalog(store);
+      await this.setStorageMetadata("rules_templates_imported_from", "json");
+      await this.setStorageMetadata("rules_templates_imported_at", nowIso());
+    });
 
     return {
       imported: true,
@@ -2248,6 +2320,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     };
   }
 
+  @sqliteOperation
   async getRulesAndTemplatesCatalogStats(): Promise<RulesAndTemplatesCatalogStats> {
     await this.ensureSchema();
 
@@ -2288,6 +2361,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
 
+  @sqliteOperation
   async getSchemaInfo(): Promise<StorageSchemaInfo> {
     await this.ensureSchema();
 
@@ -2340,7 +2414,6 @@ export class SqliteStorageAdapter implements StorageAdapter {
       "SELECT id FROM schema_migrations;"
     );
     const appliedIds = new Set(appliedRows.map((row) => row.id));
-    let changed = false;
 
     for (const migration of SQLITE_MIGRATIONS) {
       if (appliedIds.has(migration.id)) {
@@ -2357,7 +2430,6 @@ export class SqliteStorageAdapter implements StorageAdapter {
         this.options.migrationTransactionHooks,
       );
 
-      changed = true;
     }
 
     await this.setStorageMetadata("schema_version", SQLITE_SCHEMA_VERSION);
@@ -2365,9 +2437,6 @@ export class SqliteStorageAdapter implements StorageAdapter {
     await this.setStorageMetadata("schema_checked_at", nowIso());
     await this.setStorageMetadata("storage_mode", "sqlite-first");
 
-    if (changed) {
-      this.persist();
-    }
   }
 
   private async setStorageMetadata(key: string, value: unknown) {
@@ -2386,28 +2455,37 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   private async getDatabase() {
+    if (this.poisoned) throw new SqliteStorageError("SQLITE_RESTART_REQUIRED");
     if (this.db) {
-      return this.db;
+      try {
+        if (!this.writer) throw new SqliteStorageError("SQLITE_RESTART_REQUIRED");
+        this.writer.assertLease();
+        return this.db;
+      } catch (error) {
+        this.poisoned = true;
+        throw error;
+      }
     }
 
-    fs.mkdirSync(path.dirname(this.databasePath), { recursive: true });
-
-    if (!this.sqlJs) {
+    try {
+      this.writer = await SqliteWriter.open(this.databasePath);
       const sqlJsDistPath = getSqlJsDistPath();
 
       this.sqlJs = await initSqlJs({
         locateFile: (file: string) => path.join(sqlJsDistPath, file)
       });
+      const bytes = this.writer.load();
+      if (bytes !== null) this.validateImage(bytes, true);
+      this.writer.recover(this.options.publicationHook);
+      this.loadedPersistedDatabase = bytes !== null;
+      const db = new this.sqlJs.Database(bytes);
+      db.run("PRAGMA foreign_keys = ON;");
+      this.db = db;
+      return db;
+    } catch (error) {
+      this.poisoned = true;
+      throw error;
     }
-
-    const databaseExists = fs.existsSync(this.databasePath);
-    const databaseBytes = databaseExists ? fs.readFileSync(this.databasePath) : null;
-    this.loadedPersistedDatabase = Boolean(databaseBytes?.length);
-
-    this.db = new this.sqlJs.Database(databaseBytes);
-    this.db.run("PRAGMA foreign_keys = ON;");
-
-    return this.db;
   }
 
   private ensureTaskPackLifecycleMigrationPreflight(db: Database): void {
@@ -2422,11 +2500,14 @@ export class SqliteStorageAdapter implements StorageAdapter {
 
     const createBackup =
       this.options.createPreMigrationBackup ?? createSqlitePreMigrationBackup;
+    if (!this.writer) throw new SqliteStorageError("SQLITE_RESTART_REQUIRED");
+    this.writer.assertPrimary();
     createBackup({
-      databasePath: this.databasePath,
+      databasePath: this.writer.primary,
       migrationId: TASK_PACK_LIFECYCLE_MIGRATION_ID,
       backupDirectory: this.options.migrationBackupDirectory,
     });
+    this.writer.assertPrimary();
     this.lifecycleMigrationPreflightComplete = true;
   }
 
@@ -2551,19 +2632,20 @@ export class SqliteStorageAdapter implements StorageAdapter {
   private async withTransaction<T>(work: () => Promise<T>): Promise<T> {
     const db = await this.getDatabase();
     db.run("BEGIN IMMEDIATE;");
+    let result: T;
     try {
-      const result = await work();
+      result = await work();
       db.run("COMMIT;");
-      this.persist();
-      return result;
     } catch (error) {
       try {
         db.run("ROLLBACK;");
       } catch {
-        // Preserve the original storage error.
+        this.poisoned = true;
       }
       throw error;
     }
+    this.persist();
+    return result;
   }
 
   private insertDefaultSetting(key: string, value: unknown) {
@@ -2580,15 +2662,35 @@ export class SqliteStorageAdapter implements StorageAdapter {
     );
   }
 
-  private persist() {
-    if (!this.db) {
-      return;
+  private validateImage(bytes: Buffer, opening: boolean) {
+    if (!this.sqlJs || bytes.length < 100 || !bytes.subarray(0, 16).equals(Buffer.from("SQLite format 3\0"))) {
+      throw new SqliteStorageError("SQLITE_PRIMARY_INVALID");
     }
+    let candidate: Database | undefined;
+    try {
+      candidate = new this.sqlJs.Database(bytes);
+      const result = candidate.exec(opening ? "PRAGMA integrity_check;" : "PRAGMA quick_check;");
+      if (result.length !== 1 || result[0].values.length !== 1 || result[0].values[0][0] !== "ok") {
+        throw new SqliteStorageError("SQLITE_PRIMARY_INVALID");
+      }
+      // A legacy database is checked for foreign keys after migration.
+      if (!opening && candidate.exec("PRAGMA foreign_key_check;").some(row => row.values.length > 0)) {
+        throw new SqliteStorageError("SQLITE_PRIMARY_INVALID");
+      }
+    } catch (cause) {
+      throw new SqliteStorageError("SQLITE_PRIMARY_INVALID", cause);
+    } finally { candidate?.close(); }
+  }
 
-    fs.mkdirSync(path.dirname(this.databasePath), { recursive: true });
-    const exported = Buffer.from(this.db.export());
-    // sql.js export resets connection-local PRAGMA state; keep ownership/cascade enforcement active.
-    this.db.run("PRAGMA foreign_keys = ON;");
-    fs.writeFileSync(this.databasePath, exported);
+  private persist() {
+    if (this.poisoned || !this.db || !this.writer) throw new SqliteStorageError("SQLITE_RESTART_REQUIRED");
+    try {
+      const exported = Buffer.from(this.db.export());
+      this.db.run("PRAGMA foreign_keys = ON;");
+      this.writer.publish(exported, bytes => this.validateImage(bytes, false), this.options.publicationHook);
+    } catch (error) {
+      this.poisoned = true;
+      throw error;
+    }
   }
 }

@@ -190,6 +190,12 @@ scenario("SQLite owned read failure rolls back and preserves original failure", 
   await snapshot(); // No abandoned transaction.
 });
 scenario("SQLite rollback failure does not replace original read failure", async () => {
+  const failedPath = path.join(root,"rollback-failure.sqlite");
+  fs.copyFileSync(path.join(root,"snapshot.sqlite"),failedPath,fs.constants.COPYFILE_EXCL);
+  const failed = new SqliteStorageAdapter(failedPath);
+  await failed.health();
+  const db = (failed as unknown as {db:Database}).db;
+  const snapshot = () => failed.getWorkspaceBackupSnapshot();
   const failure = new Error("Original failure"), originalPrepare = db.prepare, originalRun = db.run;
   db.prepare = (() => { throw failure; }) as typeof db.prepare;
   db.run = ((...args: Parameters<Database["run"]>) => {
@@ -197,6 +203,7 @@ scenario("SQLite rollback failure does not replace original read failure", async
   }) as typeof db.run;
   try { await assert.rejects(snapshot(), error => error === failure); }
   finally { db.prepare = originalPrepare; db.run = originalRun; db.run("ROLLBACK;"); }
+  try { await assert.rejects(snapshot(), {code:"SQLITE_RESTART_REQUIRED"}); } finally { await failed.close(); }
 });
 scenario("SQLite malformed project JSON fails instead of mapper fallback/default repair", async () => {
   const old = rows("projects")[0].readiness_report;
@@ -323,7 +330,7 @@ scenario("source contracts: no awaited SQLite owned work or writer semantics cha
     if(name==="SqliteStorageAdapter"){
       const owned=method.slice(method.indexOf('db.run("BEGIN DEFERRED;'));
       assert.doesNotMatch(owned,/await\s+|Promise\.|queueMicrotask|setTimeout/);
-      assert.match(source,/db\.run\("BEGIN IMMEDIATE;"\)/);assert.match(source,/const result = await work\(\);[\s\S]*?this\.persist\(\)/);
+      assert.match(source,/db\.run\("BEGIN IMMEDIATE;"\)/);assert.match(source,/result = await work\(\);\s*db\.run\("COMMIT;"\);[\s\S]*?this\.persist\(\)/);
     }else{assert.doesNotMatch(method,/pool\.query/);assert.match(method,/finally \{ client.release\(\); \}/);}
   }
 });
@@ -331,4 +338,4 @@ try {
   await adapter.ensureSchema();db=(adapter as unknown as {db:Database}).db;
   for(const {name,run}of scenarios){await run();console.log(`PASS ${name}`);}
   console.log(`Workspace backup snapshot smoke: ${scenarios.length}/${scenarios.length} passed (real SQLite; PostgreSQL fake-client/source, no live PostgreSQL).`);
-} finally { if(db!)db.close();fs.rmSync(root,{recursive:true,force:true}); }
+} finally { await adapter.close();fs.rmSync(root,{recursive:true,force:true}); }

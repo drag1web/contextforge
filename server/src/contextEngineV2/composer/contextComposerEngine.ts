@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { TaskFileSelection } from "../../ollama/taskFileSelector.js";
 
 import {
   createLegacyTaskFileSelectionProjection,
@@ -94,6 +95,7 @@ async function executePreparedContextComposerV2(
   input: ContextComposerCanonicalExecutionInput,
   runtime?: Pick<ContextComposerV2ExecutionInput,
     "tracker" | "modelPlanner" | "modelPlannerTracker" | "observeModelPlanner">,
+  readSnapshotFile?: (relativePath: string) => Promise<Buffer>,
 ): Promise<ContextComposerV2ExecutionResult> {
   assertContextComposerCanonicalInput(input);
   const { executionBasis, explicitTargets, negativeConstraints, snapshot } = input;
@@ -110,6 +112,7 @@ async function executePreparedContextComposerV2(
       negativeConstraints,
       clock,
       abortSignal: abortController.signal,
+      ...(readSnapshotFile ? { readSnapshotFile } : {}),
       plannerMode: executionBasis.plannerIdentifier === CONTEXT_COMPOSER_MODEL_PLANNER_IDENTIFIER
         ? "model_assisted"
         : "deterministic",
@@ -593,11 +596,30 @@ function isIntegrityFailure(error: unknown): boolean {
     (error instanceof Error && ["canonical_input_mismatch", "v2_integrity_violation", "snapshot_mismatch", "repository_changed"].includes(error.message));
 }
 
+/** The comparison contract consumes selection roles and source, not provider diagnostics. */
+function selectionForComparison(selection: TaskFileSelection): TaskFileSelection {
+  const { selectedFiles, rejectedModelPaths, source, usedFallback, durationMs, notes, effectiveTaskArea, assetMode, diagnostics } = selection;
+  return {
+    selectedFiles: selectedFiles.map(({ path, kind, usage, reason, confidence }) => ({ path, kind, usage, reason, confidence })),
+    rejectedModelPaths, source, usedFallback, durationMs, notes, effectiveTaskArea, assetMode,
+    ...(diagnostics && {
+      diagnostics: {
+        selectorVersion: diagnostics.selectorVersion, safetyProfile: diagnostics.safetyProfile,
+        generationMode: diagnostics.generationMode, model: diagnostics.model,
+        requestedTaskType: diagnostics.requestedTaskType, effectiveTaskArea: diagnostics.effectiveTaskArea,
+        usedFallback: diagnostics.usedFallback,
+        ...(diagnostics.selectionSource ? { selectionSource: diagnostics.selectionSource } : {}),
+      },
+    }),
+  };
+}
+
 export async function resolveContextComposerEngine(input: {
   mode: ContextComposerEngineMode;
   executionInput: ContextComposerV2ExecutionInput;
   legacySelection: NonNullable<ContextComposerEngineResolution["selection"]>;
   executor?: ContextComposerV2Executor;
+  readSnapshotFile?: (relativePath: string) => Promise<Buffer>;
 }): Promise<ContextComposerEngineResolution> {
   if (input.mode === "legacy") return createLegacyContextComposerEngineResolution({ mode: input.mode, legacySelection: input.legacySelection });
   let canonical: ContextComposerCanonicalExecutionInput;
@@ -611,7 +633,7 @@ export async function resolveContextComposerEngine(input: {
   try {
     rawExecution = await (input.executor
       ? input.executor(canonical)
-      : executePreparedContextComposerV2(canonical, input.executionInput));
+      : executePreparedContextComposerV2(canonical, input.executionInput, input.readSnapshotFile));
   } catch (error) {
     if (isIntegrityFailure(error)) {
       const reason = error instanceof Error && error.message === "canonical_input_mismatch"
@@ -629,7 +651,7 @@ export async function resolveContextComposerEngine(input: {
   }
   try {
     const summary = createOfflineCompatibilityComparison().compare({
-    legacySelection: input.legacySelection,
+    legacySelection: input.readSnapshotFile ? selectionForComparison(input.legacySelection) : input.legacySelection,
     v2Projection: execution.projection,
     snapshot: canonical.snapshot,
     negativeConstraints: canonical.negativeConstraints,

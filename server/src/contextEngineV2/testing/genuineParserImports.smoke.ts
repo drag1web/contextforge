@@ -13,7 +13,9 @@ const admission = base + "genuineTypeScriptParserAdmission.ts";
 const contract = base + "typescriptParserCapabilities.ts";
 const wrapper = base + "typescriptJavaScriptFactExtractor.ts";
 const helper = base + "extractionSupport.ts";
+const namedCapture = base + "namedExportCapture.ts";
 const semantic = "contextEngineV2/domain/semanticLiteralSafety.ts";
+const routeCallback = "contextEngineV2/contracts/routeCallback.ts";
 const options = ts.parseJsonConfigFileContent(ts.readConfigFile(path.join(root, "../tsconfig.json"), ts.sys.readFile).config, ts.sys, path.join(root, "..")).options;
 const program = ts.createProgram([core, admission, wrapper, contract].map(f => path.join(root, f)), { ...options, noEmit: false });
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -55,10 +57,55 @@ let scenarios = 0;
 function check(name: string, fn: () => void) { fn(); scenarios++; process.stdout.write(`PASS ${name}\n`); }
 const safe = closure(core), normal = closure(wrapper), issuer = source(admission), contractSource = source(contract);
 check("exact import-safe core closure unchanged with actual NodeNext emission", () => {
-  assert.deepEqual(safe.local, [core, helper, semantic].sort()); assert.deepEqual(safe.external, ["node:crypto"]);
+  assert.deepEqual(safe.local, [core, helper, semantic, routeCallback].sort()); assert.deepEqual(safe.external, ["node:crypto"]);
+});
+function assertRouteCallbackLiteralModule(emitted: string) {
+  const ast = ts.createSourceFile(routeCallback, emitted, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  assert.equal(ast.statements.length, 3);
+  const exports = ast.statements.map(statement => {
+    assert.ok(ts.isVariableStatement(statement));
+    assert.deepEqual(statement.modifiers?.map(modifier => modifier.kind), [ts.SyntaxKind.ExportKeyword]);
+    assert.ok(statement.declarationList.flags & ts.NodeFlags.Const);
+    assert.equal(statement.declarationList.declarations.length, 1);
+    const [declaration] = statement.declarationList.declarations;
+    assert.ok(ts.isIdentifier(declaration.name));
+    assert.ok(declaration.initializer && ts.isStringLiteral(declaration.initializer));
+    return [declaration.name.text, declaration.initializer.text];
+  });
+  assert.deepEqual(Object.fromEntries(exports), {
+    ROUTE_REGISTRATION_SYNTAX: "router_method_literal_path",
+    REGISTERED_CALLBACK_PREDICATE: "registers_callback",
+    NAMED_RUNTIME_EXPORT_PREDICATE: "named_runtime_export",
+  });
+}
+check("route callback contract is a leaf with exactly three exported string literals", () => {
+  const leaf = closure(routeCallback);
+  assert.deepEqual(leaf.local, [routeCallback]);
+  assert.deepEqual(leaf.external, []);
+  const node = program.getSourceFile(path.join(root, routeCallback));
+  assert.ok(node);
+  let emitted: string | undefined;
+  program.emit(node, (name, text) => { if (name.endsWith(".js")) emitted = text; });
+  assert.ok(emitted);
+  assertRouteCallbackLiteralModule(emitted);
+});
+check("route callback contract rejects runtime imports, aliases and executable initializers", () => {
+  const prefix = 'export const ROUTE_REGISTRATION_SYNTAX = "router_method_literal_path";\n' +
+    'export const REGISTERED_CALLBACK_PREDICATE = "registers_callback";\n';
+  for (const [name, statement] of [
+    ["filesystem import", 'import "node:fs";'],
+    ["network re-export", 'export { createServer } from "node:net";'],
+    ["dynamic import", 'export const NAMED_RUNTIME_EXPORT_PREDICATE = import("node:fs");'],
+    ["CommonJS require", 'export const NAMED_RUNTIME_EXPORT_PREDICATE = require("node:fs");'],
+    ["top-level call", 'export const NAMED_RUNTIME_EXPORT_PREDICATE = process.cwd();'],
+    ["top-level statement", 'Object.freeze({});'],
+    ["export alias", 'export { REGISTERED_CALLBACK_PREDICATE as NAMED_RUNTIME_EXPORT_PREDICATE };'],
+  ]) {
+    assert.throws(() => assertRouteCallbackLiteralModule(prefix + statement), { name: "AssertionError" }, name);
+  }
 });
 check("explicit trusted production closure has no scanner provider DB runner or live runtime", () => {
-  assert.deepEqual(normal.local, [wrapper, admission, contract, ...safe.local].sort());
+  assert.deepEqual(normal.local, [wrapper, admission, contract, namedCapture, ...safe.local].sort());
   assert.deepEqual(normal.external, ["node:crypto", "node:fs", "node:module", "node:path", "typescript"]);
   assert.ok(!normal.local.some(f => /investigationRunner|facade|retirement|scanner|settings|storage|provider/u.test(f)));
 });

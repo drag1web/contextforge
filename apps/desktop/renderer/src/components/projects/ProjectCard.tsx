@@ -65,7 +65,11 @@ export function ProjectCard({
   onGenerateAgents,
   onCreateTaskPack
 }: ProjectCardProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const readSession = Boolean(window.contextforge?.readonlyBackend && !window.contextforge.localTaskPacks);
+  const taskPackUnavailable = i18n.resolvedLanguage?.startsWith("ru")
+    ? "Создание пакетов задач недоступно в сеансе чтения."
+    : "Task Pack creation is unavailable in the READ session.";
   const issuesCount = project.readinessReport.issues.length;
   const readinessLabel = getReadinessLabel(project.readinessScore, t);
   const checksPassed = project.readinessReport.checks.filter((check) => check.passed).length;
@@ -172,7 +176,9 @@ export function ProjectCard({
         <aside className="grid content-center gap-2 border-t border-neutral-900 pt-4 xl:border-l xl:border-t-0 xl:pl-4 xl:pt-0">
           <Button
             variant="primary"
-            disabled={isLoading}
+            disabled={isLoading || readSession}
+            title={readSession ? taskPackUnavailable : undefined}
+            aria-label={readSession ? taskPackUnavailable : undefined}
             onClick={onCreateTaskPack}
             className="justify-center rounded-xl"
           >

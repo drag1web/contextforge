@@ -1,3 +1,5 @@
+import { LocalTaskPackContext } from "../components/taskPacks/LocalTaskPack";
+import type { LocalTaskPackAuthoring } from "../types/localTaskPacks";
 import {
   useCallback,
   useEffect,
@@ -166,6 +168,7 @@ function createPerformanceSessionId() {
 }
 
 interface TaskPackBuilderPageProps {
+  localTaskPackSaved?: () => Promise<void>;
   draft: TaskPackDraft;
   session: TaskPackDraftSession;
   persistenceOperation: TaskPackDraftOperation | null;
@@ -2924,6 +2927,7 @@ function RulesManagerModal({
 }
 
 export function TaskPackBuilderPage({
+  localTaskPackSaved,
   draft,
   session,
   persistenceOperation,
@@ -2941,6 +2945,22 @@ export function TaskPackBuilderPage({
   onOpenContextComposer,
   onGenerate
 }: TaskPackBuilderPageProps) {
+  const localMode = Boolean(localTaskPackSaved);
+  const canAnalyzeInDesktop = Boolean(window.contextforge?.localTaskPacks?.understand && window.contextforge?.localTaskPacks?.preview);
+  const latestDraft = useRef(draft);
+  useLayoutEffect(() => { latestDraft.current = draft; }, [draft]);
+  const localTitle = draft.desktopTitle ?? "";
+  const [manualContext, setManualContext] = useState(Boolean(draft.desktopContextSelection));
+
+  const [localPending, setLocalPending] = useState(false);
+  const splitLines = (text?: string) => (text ?? "").split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
+  const authoring: LocalTaskPackAuthoring = {
+    taskType: draft.taskType, targetTool: draft.targetTool, templateId: draft.templateId || undefined,
+    ruleProfileId: draft.ruleProfileId || undefined, enabledRuleIds: draft.enabledRuleIds ?? [],
+    customRules: splitLines(draft.customRulesText), acceptanceCriteriaPresetId: draft.acceptanceCriteriaPresetId || undefined,
+    acceptanceCriteria: splitLines(draft.acceptanceCriteriaText),
+  };
+  const localVersion = JSON.stringify([localTitle, draft.rawTask, authoring, draft.desktopContextSelection, draft.clarifications]);
   const [persistenceConfirmation, setPersistenceConfirmation] = useState<{
     kind: "discarding" | "reloading";
     sessionId: string;
@@ -2967,7 +2987,7 @@ export function TaskPackBuilderPage({
   const [understandingError, setUnderstandingError] = useState<string | null>(null);
   const [pendingUnderstandingAction, setPendingUnderstandingAction] =
     useState<TaskUnderstandingPendingAction>(null);
-  const [activeBuilderSection, setActiveBuilderSection] = useState<BuilderSection>("task");
+  const [activeBuilderSection, setActiveBuilderSection] = useState<BuilderSection>(draft.desktopContextSelection ? "context" : "task");
   const [contextFileFilter, setContextFileFilter] = useState<ContextFileFilter>("all");
   const [contextReviewMode, setContextReviewMode] = useState<ContextReviewMode>("files");
   const [showContextTechnicalDetails, setShowContextTechnicalDetails] = useState(false);
@@ -2989,7 +3009,7 @@ export function TaskPackBuilderPage({
   const currentIssue = currentMaterializationIssue ?? (persistenceIssue?.sessionId === session.sessionId ? persistenceIssue : null);
   const currentOperation = persistenceOperation?.sessionId === session.sessionId ? persistenceOperation : null;
   const canAnalyze = taskLength >= 3 && !isLoading && !isUnderstanding && !persistenceBusy && editable;
-  const canGenerate = canAnalyze && (!persisted || canMaterializeTaskPackDraft(session));
+  const canGenerate = canAnalyze && (!persisted || canMaterializeTaskPackDraft(session)) && (!localMode || canAnalyzeInDesktop);
   const canSave = editable && canPersistTaskPackDraft(draft) && persistenceDirty &&
     !isLoading && !isUnderstanding && !persistenceBusy;
   const persistenceStatus = currentIssue?.conflict ? "conflict"
@@ -3105,7 +3125,7 @@ export function TaskPackBuilderPage({
         value: "task",
         label: workspaceText("sections.task"),
         description:
-          taskLength >= 120
+          localMode ? t("localTaskPack.taskTab") : taskLength >= 120
             ? workspaceText("sections.ready")
             : taskLength >= 3
               ? workspaceText("sections.needsDetail")
@@ -3133,7 +3153,7 @@ export function TaskPackBuilderPage({
       {
         value: "context",
         label: workspaceText("sections.context"),
-        description: contextSummary.isAnalyzed
+        description: localMode && manualContext ? t("localTaskPack.sourceTab") : contextSummary.isAnalyzed
           ? workspaceText("sections.filesCount", { count: contextSummary.files.length })
           : workspaceText("sections.notAnalyzed"),
         icon: <Search size={14} />
@@ -3145,6 +3165,8 @@ export function TaskPackBuilderPage({
       draft.targetTool,
       draft.taskType,
       enabledRuleIds.length,
+      localMode,
+      manualContext,
       taskLength,
       totalCriteriaCount,
       t
@@ -3297,8 +3319,8 @@ export function TaskPackBuilderPage({
   }, [draft.projectId]);
 
   useEffect(() => {
-    void loadGitStatus();
-  }, [loadGitStatus]);
+    if (!localMode) void loadGitStatus();
+  }, [loadGitStatus, localMode]);
 
   const contextFilterOptions = useMemo<SegmentedFilterOption<ContextFileFilter>[]>(
     () => [
@@ -3634,6 +3656,7 @@ export function TaskPackBuilderPage({
   );
 
   function updateDraft(patch: Partial<TaskPackDraft>) {
+    const draft = latestDraft.current;
     const rawTaskChanged =
       typeof patch.rawTask === "string" && patch.rawTask !== draft.rawTask;
     const understandingInputChanged =
@@ -3646,9 +3669,11 @@ export function TaskPackBuilderPage({
       clearUnderstandingState();
     }
 
-    onChange({
+    const next = {
       ...draft,
       ...patch,
+      desktopContextSelection: understandingInputChanged ? undefined :
+        Object.prototype.hasOwnProperty.call(patch, "desktopContextSelection") ? patch.desktopContextSelection : draft.desktopContextSelection,
       understandingSnapshotId: understandingInputChanged
         ? undefined
         : patch.understandingSnapshotId ??
@@ -3661,7 +3686,9 @@ export function TaskPackBuilderPage({
         rawTaskChanged && patch.clarifications === undefined
           ? []
           : patch.clarifications ?? draft.clarifications
-    });
+    };
+    latestDraft.current = next;
+    onChange(next);
   }
 
   function handleAddLocalChangesNote() {
@@ -3866,6 +3893,7 @@ export function TaskPackBuilderPage({
       return;
     }
 
+    const draft = latestDraft.current;
     if (draft.templateId && draft.ruleProfileId) {
       return;
     }
@@ -3873,8 +3901,7 @@ export function TaskPackBuilderPage({
     const template = findDefaultTemplate(templates, draft.targetTool, draft.taskType);
     const profile = findDefaultProfile(ruleProfiles, draft.taskType);
 
-    onChange({
-      ...draft,
+    updateDraft({
       templateId: draft.templateId ?? template?.id,
       ruleProfileId: draft.ruleProfileId ?? profile?.id,
       enabledRuleIds:
@@ -3902,13 +3929,14 @@ export function TaskPackBuilderPage({
               </div>
 
               <h1 className="mt-2 text-[27px] font-semibold leading-[1.05] tracking-[-0.05em] text-white">
-                {workspaceText("headerTitle")}
+                {localMode ? t("localTaskPack.headerTitle") : workspaceText("headerTitle")}
               </h1>
 
               <p className="mt-1.5 max-w-3xl text-xs leading-5 text-neutral-500">
-                {workspaceText("headerDescription")}
+                {localMode ? t("localTaskPack.editorHelp") : workspaceText("headerDescription")}
               </p>
 
+              {localMode ? <div className="mt-3"><Pill>{t("localTaskPack.localLabel")}</Pill></div> : (
               <div className="mt-3 flex flex-wrap gap-2">
                 <span role="status" aria-live="polite">
                   <Pill>{currentMaterialization
@@ -3927,16 +3955,29 @@ export function TaskPackBuilderPage({
                       ? catalogError || workspaceText("catalogFailed")
                       : workspaceText("catalogLoading")}
                 </Pill>
-              </div>
+              </div>)}
             </div>
 
             <div className="flex shrink-0 flex-wrap items-center gap-2">
-              <Button variant="secondary" onClick={onClose}>
+              <Button variant="secondary" onClick={onClose} disabled={localPending}>
                 <ArrowLeft size={15} />
                 {t("taskPackBuilder.back")}
               </Button>
 
-              <Button
+              {localMode ? (
+                <>
+                  <Button type="button" variant="secondary" disabled={localPending} onClick={() => {
+                    if (draft.desktopContextSelection) updateDraft({ desktopContextSelection: undefined });
+                    setManualContext(true);
+                    setActiveBuilderSection("context");
+                  }}>{t("localTaskPack.selectSources")}</Button>
+                  <Button type="button" variant="primary" disabled={!canAnalyze || !canAnalyzeInDesktop || localPending}
+                    onClick={() => {
+                      setManualContext(false);
+                      void handleAnalyzeContext();
+                    }}><Sparkles size={15} />{t("taskPackBuilder.analyzeContext")}</Button>
+                </>
+              ) : <>              <Button
                 variant="secondary"
                 onClick={() => void onPersistenceAction("saving", session.sessionId)}
                 disabled={!canSave}
@@ -3985,7 +4026,7 @@ export function TaskPackBuilderPage({
                     : persisted && persistenceDirty
                       ? t("taskPackDraftMaterialization.saveAndCreate")
                       : t("taskPackBuilder.generateTaskPack")}
-              </Button>
+              </Button></>}
             </div>
           </div>
           {persisted && (
@@ -4050,7 +4091,7 @@ export function TaskPackBuilderPage({
                 items={builderSectionItems}
                 activeIndex={activeBuilderSectionIndex}
                 getItemKey={(item) => item.value}
-                onSelect={(item) => setActiveBuilderSection(item.value)}
+                onSelect={(item) => { if (!localPending) setActiveBuilderSection(item.value); }}
                 ariaLabel={workspaceText("workflowAria")}
                 className="h-14"
                 itemClassName="rounded-[0.95rem]"
@@ -4086,7 +4127,12 @@ export function TaskPackBuilderPage({
               />
             </div>
 
-            <motion.div
+            {localTaskPackSaved && (
+              <LocalTaskPackContext projectId={draft.projectId} title={localTitle} description={draft.rawTask}
+                authoring={authoring} formVersion={localVersion} selectedContext={draft.desktopContextSelection} active={activeBuilderSection === "context" && manualContext}
+                onSaved={localTaskPackSaved} onPending={setLocalPending} />
+            )}
+            {(!localMode || !manualContext || activeBuilderSection !== "context") && <motion.div
               key={activeBuilderSection}
               className="min-h-0 flex-1 overflow-y-auto p-4"
               initial={{ opacity: 0, y: 8 }}
@@ -4102,11 +4148,11 @@ export function TaskPackBuilderPage({
                       </p>
 
                       <h2 className="mt-2 text-xl font-semibold tracking-[-0.035em] text-white">
-                        {workspaceText("task.title")}
+                        {localMode ? t("localTaskPack.taskTab") : workspaceText("task.title")}
                       </h2>
 
                       <p className="mt-2 max-w-3xl text-sm leading-6 text-neutral-500">
-                        {workspaceText("task.description")}
+                        {localMode ? t("localTaskPack.taskHelp") : workspaceText("task.description")}
                       </p>
                     </div>
 
@@ -4127,6 +4173,14 @@ export function TaskPackBuilderPage({
                     </div>
                   </div>
 
+                  {localMode && (
+                    <label className="mb-4 grid gap-2 text-sm text-neutral-200">
+                      {t("localTaskPack.title")}
+                      <input value={localTitle} maxLength={100} disabled={localPending}
+                        onChange={event => updateDraft({ desktopTitle: event.target.value })}
+                        className="rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-white focus-visible:outline focus-visible:outline-2" />
+                    </label>
+                  )}
                   <div className="mb-3 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                     <div className="flex flex-wrap gap-2">
                       {taskExamples.map((example) => (
@@ -4160,27 +4214,32 @@ export function TaskPackBuilderPage({
                         <div className="min-w-0">
                           <p className="text-xs font-semibold text-white">{workspaceText("task.briefTitle")}</p>
                           <p className="mt-0.5 text-[10px] text-neutral-600">
-                            {workspaceText("task.briefDescription")}
+                            {localMode ? t("localTaskPack.briefHelp") : workspaceText("task.briefDescription")}
                           </p>
                         </div>
                       </div>
 
                       <div className="flex items-center gap-2 text-[10px] text-neutral-600">
                         <span>{workspaceText("task.characters", { count: taskLength })}</span>
-                        <span className="size-1 rounded-full bg-neutral-800" />
-                        <span>{taskQuality.label}</span>
+                        {!localMode && <>
+                          <span className="size-1 rounded-full bg-neutral-800" />
+                          <span>{taskQuality.label}</span>
+                        </>}
                       </div>
                     </div>
 
                     <textarea
                       value={draft.rawTask}
+                      aria-label={localMode ? t("localTaskPack.description") : workspaceText("task.briefTitle")}
+                      maxLength={localMode ? 6000 : undefined}
+                      disabled={localPending}
                       onChange={(event) => updateDraft({ rawTask: event.target.value })}
                       placeholder={t("taskPackBuilder.placeholder")}
                       className="min-h-[250px] flex-1 resize-none overflow-y-auto bg-transparent px-5 py-4 text-sm leading-7 text-white outline-none placeholder:text-neutral-700"
                     />
                   </div>
 
-                  <section className="mt-4 rounded-[1.5rem] border border-neutral-900 bg-black/30 p-3">
+                  {!localMode && <section className="mt-4 rounded-[1.5rem] border border-neutral-900 bg-black/30 p-3">
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-3 px-1">
                       <div>
                         <p className="cf-tech-label text-[9px] uppercase text-neutral-600">
@@ -4261,7 +4320,7 @@ export function TaskPackBuilderPage({
                         />
                       )}
                     </div>
-                  </section>
+                  </section>}
 
                   {understandingError && (
                     <div className="mt-3 rounded-2xl border border-red-400/20 bg-red-400/[0.055] p-3 text-xs leading-5 text-red-100">
@@ -4900,11 +4959,12 @@ export function TaskPackBuilderPage({
                   </article>
                 </section>
               )}
-            </motion.div>
+            </motion.div>}
           </main>
 
           <aside className="min-h-0 overflow-y-auto pr-1">
             <div className="sticky top-0">
+              {localMode && <p className="mb-2 px-2 text-xs leading-5 text-neutral-400">{t("localTaskPack.authoringHealth")}</p>}
               <PackStatusCard
                 health={healthResult}
                 quality={qualityResult}

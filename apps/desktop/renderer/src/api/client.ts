@@ -53,7 +53,6 @@ import { parseTaskPackWorkflowIndex } from "../utils/taskPackWorkflowIndex";
 import { assertTaskPackRevisionReadId, parseTaskPackRevisionHistoryResponse,
   parseTaskPackRevisionDetailResponse } from "../utils/taskPackRevisionHistory";
 
-const API_URL = "http://localhost:4000/api";
 
 export class ApiRequestError extends Error {
   status: number;
@@ -73,25 +72,28 @@ export class ApiRequestError extends Error {
 }
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_URL}${url}`, {
-    headers: {
-      "Content-Type": "application/json",
-      ...options?.headers,
-    },
-    ...options,
-  });
-
-  const data = await response.json();
-
-  if (!data.ok) {
-    throw new ApiRequestError(
-      data.message ?? "Request failed",
-      response.status,
-      data,
-    );
+  const error = (code: string, status: number) => {
+    const ru = window.document.documentElement.lang.toLowerCase().startsWith("ru");
+    const message = status === 403
+      ? (ru ? "Операция недоступна в сеансе чтения." : "Operation unavailable in the READ session.")
+      : (ru ? "Локальный backend недоступен." : "The local backend is unavailable.");
+    return new ApiRequestError(message, status, { code });
+  };
+  const bridge = window.contextforge?.readonlyBackend;
+  if (!bridge) throw error("desktop_disconnected", 503);
+  let result: Awaited<ReturnType<typeof bridge.request>>;
+  try {
+    const body = typeof options?.body === "string" ? JSON.parse(options.body) : undefined;
+    result = await bridge.request({ method: options?.method ?? "GET", path: url, ...(body === undefined ? {} : { body }) });
+  } catch {
+    throw error("desktop_transport_failed", 503);
   }
-
-  return data;
+  const data = result.data;
+  if (typeof data !== "object" || data === null || !("ok" in data) || data.ok !== true || result.status !== 200) {
+    const code = typeof data === "object" && data !== null && "code" in data && typeof data.code === "string" ? data.code : "desktop_request_failed";
+    throw error(code, result.status);
+  }
+  return data as T;
 }
 
 export async function getGitHubIntegrationStatus(): Promise<GitHubIntegrationStatus> {
@@ -668,6 +670,8 @@ export async function understandTaskPack(input: {
   performanceSessionId?: string;
   understandingSnapshotId?: string;
 }): Promise<TaskUnderstandingResponse> {
+  const local = window.contextforge?.localTaskPacks?.understand;
+  if (local) return local(input);
   const data = await request<{ ok: true } & TaskUnderstandingResponse>(
     "/task-packs/understand",
     {
@@ -835,6 +839,8 @@ export async function createContextComposerPreview(input: {
   understandingSnapshotId?: string;
   reviewedUnderstandingSnapshotId?: string;
 }): Promise<ContextComposerPreview> {
+  const local = window.contextforge?.localTaskPacks?.preview;
+  if (local) return local(input);
   const data = await request<{
     ok: true;
     preview: ContextComposerPreview;

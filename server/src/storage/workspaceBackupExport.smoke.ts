@@ -260,5 +260,5 @@ try {
   for(const {name,run}of scenarios){await run();console.log(`PASS ${name}`);}
   console.log(`Workspace backup export smoke: ${scenarios.length}/${scenarios.length} passed (real SQLite/filesystem/HTTP, failure injection).`);
 } finally {
-  (storage as unknown as {db:Database}).db?.close();process.chdir(originalCwd);fs.rmSync(root,{recursive:true,force:true});
+  await (await import("./index.js")).closeSqliteStorage();process.chdir(originalCwd);fs.rmSync(root,{recursive:true,force:true});
 }

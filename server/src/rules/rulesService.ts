@@ -14,6 +14,7 @@ import type {
   RuleCategory,
   RuleItem,
   RuleProfile,
+  RulesAndTemplatesStore,
   TargetTool,
   TemplateTaskType
 } from "./types.js";
@@ -314,6 +315,15 @@ export async function getAcceptanceCriteriaPresets() {
     BUILT_IN_ACCEPTANCE_CRITERIA_PRESETS,
     store.acceptanceCriteriaPresets
   );
+}
+
+export function composeRulesAndTemplatesCatalog(store: RulesAndTemplatesStore) {
+  return {
+    templates: mergeById(BUILT_IN_TEMPLATES, store.templates),
+    ruleItems: mergeById(BUILT_IN_RULE_ITEMS, store.ruleItems),
+    ruleProfiles: mergeById(BUILT_IN_RULE_PROFILES, store.ruleProfiles),
+    acceptanceCriteriaPresets: mergeById(BUILT_IN_ACCEPTANCE_CRITERIA_PRESETS, store.acceptanceCriteriaPresets),
+  };
 }
 
 export async function getRulesAndTemplatesCatalog() {
@@ -719,7 +729,10 @@ export async function deleteRuleProfile(id: string) {
 }
 
 async function validateRuleIds(ruleIds: string[]) {
-  const allRules = await getRuleItems();
+  assertRuleIds(ruleIds, await getRuleItems());
+}
+
+function assertRuleIds(ruleIds: string[], allRules: RuleItem[]) {
   const knownRuleIds = new Set(allRules.map((rule) => rule.id));
   const unknownRuleIds = ruleIds.filter((ruleId) => !knownRuleIds.has(ruleId));
 
@@ -789,13 +802,17 @@ function selectDefaultProfile(
   );
 }
 
-export async function buildTaskPackRulesTemplatePrompt(
-  input: BuildTaskPackTemplateInput
+export async function buildTaskPackRulesTemplatePrompt(input: BuildTaskPackTemplateInput) {
+  return buildTaskPackRulesTemplatePromptFromCatalog(input, await getRulesAndTemplatesCatalog());
+}
+
+/** Build the original template and rules contract from one supplied catalogue snapshot. */
+export function buildTaskPackRulesTemplatePromptFromCatalog(
+  input: BuildTaskPackTemplateInput,
+  catalog: ReturnType<typeof composeRulesAndTemplatesCatalog>,
 ) {
   const targetTool = normalizeTargetTool(input.targetTool);
   const taskType = normalizeTaskType(input.taskType);
-
-  const catalog = await getRulesAndTemplatesCatalog();
 
   const template = input.templateId
     ? catalog.templates.find((item) => item.id === input.templateId)
@@ -819,7 +836,7 @@ export async function buildTaskPackRulesTemplatePrompt(
     ? sanitizeTextList(input.enabledRuleIds, 80, 180)
     : profile?.enabledRuleIds ?? [];
 
-  await validateRuleIds(enabledRuleIds);
+  assertRuleIds(enabledRuleIds, catalog.ruleItems);
 
   const enabledRuleIdSet = new Set(enabledRuleIds);
   const selectedRuleItems = catalog.ruleItems.filter((rule) =>

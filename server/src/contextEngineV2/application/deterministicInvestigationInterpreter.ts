@@ -6,6 +6,7 @@ import type {
   InvestigationRequest,
   KnowledgeGap,
 } from "../contracts/index.js";
+import { REGISTERED_CALLBACK_PREDICATE } from "../contracts/routeCallback.js";
 import {
   InvariantViolationError,
   assertValidInvestigationRequest,
@@ -95,7 +96,7 @@ function predicatesFor(category: SeedDimension, seedKey: unknown): string[] {
         if (seedKey.kind === "configuration_path") return [CONFIGURATION_IDENTITY_PREDICATE];
         if (seedKey.kind === "source_path") return [SOURCE_IDENTITY_PREDICATE];
       }
-      return ["calls", "contains", "defines_endpoint", "defines_route", "imports", "re_exports"];
+      return ["calls", "contains", "defines_endpoint", "defines_route", "imports", "re_exports", REGISTERED_CALLBACK_PREDICATE];
     case "behavior":
       return ["calls", "contains", "defines_endpoint"];
     case "data_flow":

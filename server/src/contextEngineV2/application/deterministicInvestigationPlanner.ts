@@ -42,6 +42,7 @@ import {
 } from "./operationIdentity.js";
 import { pathMatchesNegativeConstraints } from "./negativeConstraintMatcher.js";
 import { isOperationRetryEligible } from "./operationRetryPolicy.js";
+import { isCallbackBinding, isCallbackRegistration, isParserRouteRegistration, namesRequestedRoute } from "./routeCallbackEvidence.js";
 import { selectDeterministicTaskTerms } from "./deterministicTaskTerms.js";
 
 const POLICY_FIELDS = [
@@ -712,6 +713,44 @@ export function deriveGroundedOperationCandidates(
   return synthesizeGroundedCandidates(state).map(cloneDomainValue);
 }
 
+function requestedCallbackContinuation(state: DeterministicPlannerState) {
+  const task = state.taskUnderstanding?.normalizedTask;
+  if (!task) return undefined;
+  const routes = state.facts.filter(isParserRouteRegistration).filter(route =>
+    route.status === "active" && route.snapshotId === state.snapshotId && namesRequestedRoute(route, task));
+  if (routes.length !== 1) return undefined;
+  const route = routes[0]!;
+  const callbacks = state.facts.filter(fact => isCallbackRegistration(route, fact));
+  if (callbacks.length !== 1) return undefined;
+  const callback = callbacks[0]!;
+  const binding = state.facts.find(fact => isCallbackBinding(callback, fact) &&
+    fact.predicate === "imports" && fact.subject.id === route.subject.id);
+  if (!binding || binding.kind !== "relation" || binding.source.kind !== "source_span") return undefined;
+  const { path, fileId, contentFingerprint } = binding.source;
+  const query = moduleSpecifierFromFact(binding);
+  const specifier = binding.object.attributes?.moduleSpecifier;
+  const source = fileForPath(state, path);
+  if (!query || typeof specifier !== "string" || source?.id !== fileId ||
+      source.contentFingerprint !== contentFingerprint ||
+      !state.operationRecords.some(record => record.status === "completed" &&
+        record.operation.type === "parse_file" && record.operation.path === path &&
+        record.operation.id === binding.provenance.operationId &&
+        [route, callback, binding].every(fact => record.producedFactIds.includes(fact.id)))) return undefined;
+  const target = resolveExplicitRelativeImport(path, specifier, state.snapshot.files);
+  if (!target || pathMatchesNegativeConstraints(target.normalizedPath, state.negativeConstraints)) return undefined;
+  const resolved = state.operationRecords.some(record => record.status === "completed" &&
+    record.operation.type === "search_paths" && record.operation.query === query);
+  return (operation: InvestigationOperation): boolean => {
+    if (operation.type === "follow_relationship") {
+      return operation.fromEntityId === binding.subject.id && operation.maxHops === 1 &&
+        operation.predicates.length === 1 && operation.predicates[0] === binding.predicate;
+    }
+    if (operation.type === "search_paths") return operation.query === query;
+    return resolved && (operation.type === "read_file" || operation.type === "parse_file") &&
+      operation.path === target.normalizedPath;
+  };
+}
+
 function planFromGroundedCandidates(
   state: DeterministicPlannerState,
   candidates: readonly GroundedCandidate[],
@@ -753,14 +792,26 @@ function planFromGroundedCandidates(
     if (!retryEligible || onlyResolvedGapGrounding) skipped.push(operation.id);
     return retryEligible && !onlyResolvedGapGrounding;
   });
+  const callbackContinuation = requestOwnedPurpose ? requestedCallbackContinuation(state) : undefined;
   const ranked = eligible
-    .map((candidate) => ({ candidate, tier: operationTier(candidate, state) }))
-    .sort((left, right) =>
-      left.tier - right.tier || compareQueuedOperations(left.candidate.operation, right.candidate.operation),
-    );
+    .map((candidate) => {
+      const tier = operationTier(candidate, state);
+      const { operation } = candidate;
+      const preferred = tier === 1 && operation.safetyClassification === "safe" &&
+        state.questions.some(question => question.category === "owner" && question.priority === "critical" &&
+          question.status !== "answered" && operation.questionIds.includes(question.id)) &&
+        callbackContinuation?.(operation) === true && canFitOperationCost(state.budgetState, operation.estimatedCost);
+      return { candidate, tier, preferred };
+    })
+    .sort((left, right) => left.tier - right.tier || Number(right.preferred) - Number(left.preferred) ||
+      compareQueuedOperations(left.candidate.operation, right.candidate.operation));
   let selected = ranked.slice(0, state.policy.maxOperationsPerRound);
   const first = ranked[0];
-  if (requestOwnedPurpose && first) {
+  if (first?.preferred) {
+    // Give the admitted continuation one turn without the Runner queue
+    // reordering it behind generic leads. Leave those leads for fallback.
+    selected = [first];
+  } else if (requestOwnedPurpose && first) {
     // This runs AFTER the private purpose, grounding, retry and resolved-gap
     // filters. A completed read record is navigation evidence, never a grant:
     // canPlan and Runner's opaque ticket/read digest checks still own authority.

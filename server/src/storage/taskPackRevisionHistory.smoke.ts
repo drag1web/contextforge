@@ -361,6 +361,6 @@ try {
   for (const { name, run } of scenarios) { await run(); console.log(`PASS ${name}`); }
   console.log(`Task Pack revision history storage smoke: ${scenarios.length}/${scenarios.length} passed (real SQLite; PostgreSQL fake pool/source, no live PostgreSQL).`);
 } finally {
-  (adapter as unknown as { db: Database | null }).db?.close();
+  await adapter.close();
   fs.rmSync(root, { recursive: true, force: true });
 }

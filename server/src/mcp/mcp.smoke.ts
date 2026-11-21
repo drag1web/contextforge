@@ -949,16 +949,37 @@ async function main() {
     await testRoundTrip(fixture);
     await testCreateGuards(fixture);
     await testRevisionReads(fixture);
+    // The in-memory test server and its adapter have completed. Process-level
+    // smoke tests now take the same lease in turn.
+    await fixture.storage.close();
     await testRawStdio(fixture);
     await testHttpTaskPackContract(fixture);
-    const endpointTest = await testContextForgeMcpConnection(fixture.storage, {
-      timeoutMs: 10_000,
-      forceSource: true,
-      environment: {
-        STORAGE_DRIVER: "sqlite",
-        SQLITE_DB_PATH: fixture.databasePath,
-      },
-    });
+    const compete = new SqliteStorageAdapter(fixture.databasePath);
+    try {
+      await compete.health();
+      await assert.rejects(testContextForgeMcpConnection(compete, {
+        timeoutMs: 10_000, forceSource: true,
+        environment: { STORAGE_DRIVER: "sqlite", SQLITE_DB_PATH: fixture.databasePath },
+      }));
+      const lastTest = await compete.getSettingValue<{ ok: boolean } | null>("mcp_last_test", null);
+      assert.equal(lastTest?.ok, false);
+    } finally { await compete.close(); }
+    // Permissions and diagnostic bookkeeping belong to a separate disposable
+    // SQLite database when the connection test targets a free primary.
+    const diagnosticStorage = new SqliteStorageAdapter(path.join(fixture.tempDirectory, "diagnostic.sqlite"));
+    const endpointTest = await (async () => {
+      try {
+        await diagnosticStorage.ensureSchema();
+        return await testContextForgeMcpConnection(diagnosticStorage, {
+          timeoutMs: 10_000,
+          forceSource: true,
+          environment: {
+            STORAGE_DRIVER: "sqlite",
+            SQLITE_DB_PATH: fixture.databasePath,
+          },
+        });
+      } finally { await diagnosticStorage.close(); }
+    })();
     assert.equal(endpointTest.ok, true);
     assert.deepEqual(
       endpointTest.tools.sort(),
@@ -966,6 +987,7 @@ async function main() {
     );
     console.log("ContextForge MCP smoke tests passed.");
   } finally {
+    await fixture.storage.close();
     await fs.rm(fixture.tempDirectory, { recursive: true, force: true });
   }
 }

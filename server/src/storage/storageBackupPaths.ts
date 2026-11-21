@@ -57,8 +57,14 @@ export function createSqlitePreMigrationBackup(
   const filePath = path.join(backupDirectory, fileName);
   const temporaryPath = `${filePath}.tmp`;
 
+  let created = false;
   try {
-    fs.writeFileSync(temporaryPath, databaseBytes, { flag: "wx" });
+    const handle = fs.openSync(temporaryPath, "wx", 0o600);
+    created = true;
+    try {
+      fs.writeFileSync(handle, databaseBytes);
+      fs.fsyncSync(handle);
+    } finally { fs.closeSync(handle); }
     const backupBytes = fs.readFileSync(temporaryPath);
     if (
       backupBytes.length !== databaseBytes.length ||
@@ -68,9 +74,7 @@ export function createSqlitePreMigrationBackup(
     }
     fs.renameSync(temporaryPath, filePath);
   } catch (error) {
-    if (fs.existsSync(temporaryPath)) {
-      fs.unlinkSync(temporaryPath);
-    }
+    if (created) { try { fs.unlinkSync(temporaryPath); } catch { /* Preserve the backup failure. */ } }
     throw error;
   }
 

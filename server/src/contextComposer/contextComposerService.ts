@@ -2,9 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import { storage } from "../storage/index.js";
-import { getAppSettings } from "../settings/settingsService.js";
+import { getAppSettings, type AppSettings } from "../settings/settingsService.js";
 import {
   analyzeTaskIntent,
+  buildDeterministicTaskIntentFallback,
   type TaskIntentAnalysis
 } from "../ollama/taskIntentAnalyzer.js";
 import {
@@ -368,7 +369,8 @@ function buildContextEngineSuggestedFileGroups(input: {
 
 async function readFileSnippet(
   projectRoot: string,
-  file: ProjectInventoryFile
+  file: ProjectInventoryFile,
+  readSnapshotFile?: (relativePath: string) => Promise<Buffer>,
 ): Promise<ComposerSnippet | null> {
   if (!shouldReadSnippet(file)) {
     return null;
@@ -381,7 +383,7 @@ async function readFileSnippet(
   const absolutePath = path.join(projectRoot, file.path);
 
   try {
-    const content = await fs.readFile(absolutePath, "utf8");
+    const content = readSnapshotFile ? (await readSnapshotFile(file.path)).toString("utf8") : await fs.readFile(absolutePath, "utf8");
     const truncated = content.length > MAX_SNIPPET_CHARS;
 
     return {
@@ -398,11 +400,13 @@ async function readFileSnippet(
 async function buildSnippets({
   projectRoot,
   inventory,
-  fileSelection
+  fileSelection,
+  readSnapshotFile,
 }: {
   projectRoot: string;
   inventory: ProjectInventory;
   fileSelection: TaskFileSelection;
+  readSnapshotFile?: (relativePath: string) => Promise<Buffer>;
 }) {
   const snippets: ComposerSnippet[] = [];
 
@@ -417,7 +421,7 @@ async function buildSnippets({
       continue;
     }
 
-    const snippet = await readFileSnippet(projectRoot, inventoryFile);
+    const snippet = await readFileSnippet(projectRoot, inventoryFile, readSnapshotFile);
 
     if (snippet) {
       snippets.push(snippet);
@@ -516,6 +520,13 @@ async function getProjectById(projectId: number): Promise<ProjectRow | null> {
   return storage.getProjectById(projectId);
 }
 
+interface AdmittedComposerSource {
+  project: ProjectRow;
+  inventory: ProjectInventory;
+  settings: AppSettings;
+  readSnapshotFile(relativePath: string): Promise<Buffer>;
+}
+
 export async function buildContextComposerPreview(input: {
   projectId: number;
   rawTask: string;
@@ -524,15 +535,15 @@ export async function buildContextComposerPreview(input: {
   clarifications?: TaskClarification[];
   understandingSnapshotId?: string;
   reviewedUnderstandingSnapshotId?: string;
-}): Promise<ContextComposerPreview> {
-  const project = await getProjectById(input.projectId);
+}, admitted?: AdmittedComposerSource): Promise<ContextComposerPreview> {
+  const project = admitted ? admitted.project : await getProjectById(input.projectId);
 
   if (!project) {
     throw new Error("Project not found");
   }
 
-  const inventory = await scanProjectInventory(project.localPath);
-  const settings = await getAppSettings();
+  const inventory = admitted ? admitted.inventory : await scanProjectInventory(project.localPath);
+  const settings = admitted ? admitted.settings : await getAppSettings();
   const analysisSignature = buildTaskUnderstandingAnalysisSignature(settings);
   const clarifications = normalizeTaskClarifications(input.clarifications);
   const selectionTask = buildSelectionTaskText(input.rawTask, clarifications);
@@ -550,7 +561,9 @@ export async function buildContextComposerPreview(input: {
   const analyzedTaskIntent =
     snapshotResolution.hit && snapshotResolution.snapshot
       ? snapshotResolution.snapshot.taskIntent
-      : await analyzeTaskIntent({
+      : admitted
+        ? buildDeterministicTaskIntentFallback({ rawTask: selectionTask, taskType: input.taskType, projectTree: inventory.files.map(file => file.path) })
+        : await analyzeTaskIntent({
           rawTask: selectionTask,
           taskType: input.taskType,
           targetTool: input.targetTool,
@@ -643,12 +656,15 @@ export async function buildContextComposerPreview(input: {
   const contextEngineResolution = await resolveContextComposerEngine({
     mode: settings.contextComposerEngineMode ?? "legacy",
     legacySelection: legacyFileSelectionForPreview,
+    ...(admitted && { readSnapshotFile: admitted.readSnapshotFile }),
     executionInput: {
       projectId: String(project.id),
       projectRoot: project.localPath,
       inventory,
       normalizedTask: selectionTask,
-      structuredTargets: taskIntent.structuredIntent?.primaryTargets ?? [],
+      structuredTargets: admitted
+        ? (taskIntent.structuredIntent?.primaryTargets ?? []).map(({ kind, value, path, name, provenance }) => ({ kind, value, path, name, provenance }))
+        : taskIntent.structuredIntent?.primaryTargets ?? [],
       protectedScopes: taskIntent.structuredIntent?.protectedScopes ?? [],
       requestedTaskType: input.taskType,
       effectiveTaskArea,
@@ -741,7 +757,8 @@ export async function buildContextComposerPreview(input: {
   const snippets = await buildSnippets({
     projectRoot: project.localPath,
     inventory,
-    fileSelection: fileSelectionForPreview
+    fileSelection: fileSelectionForPreview,
+    readSnapshotFile: admitted?.readSnapshotFile,
   });
 
   return {

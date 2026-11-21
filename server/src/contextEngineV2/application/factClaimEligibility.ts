@@ -8,6 +8,7 @@ import type {
   RepositoryEntity,
   RepositorySnapshot,
 } from "../contracts/index.js";
+import { REGISTERED_CALLBACK_PREDICATE } from "../contracts/routeCallback.js";
 import { sortedUnique, stableCompare } from "../domain/investigationDomainSupport.js";
 import { isFileBackedDefinitionFact } from "./entityRolePolicy.js";
 import { pathMatchesNegativeConstraints } from "./negativeConstraintMatcher.js";
@@ -25,6 +26,8 @@ import {
   isExactSourceIdentityFact,
 } from "./sourceIdentity.js";
 import { deterministicSourcePathOwnerHypothesisId } from "./deterministicInvestigationInterpreter.js";
+import { isParserRouteRegistration } from "./routeCallbackEvidence.js";
+import { deriveAuthenticatedRouteOwner } from "./routeCallbackOwner.js";
 import {
   buildStrictBoundedRelationshipChainsFromPrepared,
   prepareStrictRelationshipAdjacency,
@@ -40,6 +43,7 @@ const CLAIM_PREDICATES: Readonly<Record<ClaimRecord["type"], ReadonlySet<string>
     "defines_route",
     "imports",
     "re_exports",
+    REGISTERED_CALLBACK_PREDICATE,
     DOCUMENT_IDENTITY_PREDICATE,
     CONFIGURATION_IDENTITY_PREDICATE,
     SOURCE_IDENTITY_PREDICATE,
@@ -355,6 +359,17 @@ export function deriveImplementationOwnerProofs(
       (OWNER_LINK_PREDICATES.has(fact.predicate) ||
         isFileBackedOwnerDefinitionFact(fact, input.snapshot)),
   );
+  const parserRoutesPresent = input.facts.some((fact) => fact.status === "active" &&
+    fact.snapshotId === input.snapshot.id && isParserRouteRegistration(fact));
+  const registeredOwner = parserRoutesPresent && input.request ? deriveAuthenticatedRouteOwner({
+    task: input.request.task.normalizedTask,
+    snapshot: input.snapshot,
+    negativeConstraints: input.request.negativeConstraints,
+    allFacts: input.facts,
+    groundedFacts,
+    operationRecords: input.operationRecords.filter((record) => operationServesHypothesis(record.operation, input.hypothesis)),
+    currentOperation: input.operation,
+  }) : undefined;
   const proofs: ImplementationOwnerProof[] = [
     ...documentProofs.values(),
     ...configurationProofs.values(),
@@ -386,6 +401,12 @@ export function deriveImplementationOwnerProofs(
     });
     if (explicitPath) {
       proofs.push(explicitPath);
+      continue;
+    }
+    if (parserRoutesPresent) {
+      if (registeredOwner?.definition.id === candidateFact.id) {
+        proofs.push({ candidate: candidateFact.object, factIds: registeredOwner.factIds, basis: "relationship_chain" });
+      }
       continue;
     }
     diagnostics?.relationshipChainBuildStarted?.();

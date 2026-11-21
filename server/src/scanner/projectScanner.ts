@@ -233,7 +233,13 @@ function isConfigPath(relativePath: string) {
   return CONFIG_PATTERNS.some((pattern) => pattern.test(name));
 }
 
-async function collectInventory(projectRoot: string): Promise<ScanInventory> {
+type ProjectReadPort = {
+  readdir(root: string, options: { withFileTypes: true }): Promise<import("node:fs").Dirent[]>;
+  stat(file: string): Promise<import("node:fs").Stats>;
+  readFile(file: string, encoding: "utf-8"): Promise<string>;
+};
+
+async function collectInventory(projectRoot: string, reader: ProjectReadPort): Promise<ScanInventory> {
   const files: string[] = [];
   const directories: string[] = [];
   let entryCount = 0;
@@ -247,7 +253,7 @@ async function collectInventory(projectRoot: string): Promise<ScanInventory> {
     let entries: import("node:fs").Dirent[];
 
     try {
-      entries = await fs.readdir(currentDir, { withFileTypes: true });
+      entries = await reader.readdir(currentDir, { withFileTypes: true });
     } catch {
       return;
     }
@@ -295,17 +301,17 @@ async function collectInventory(projectRoot: string): Promise<ScanInventory> {
   };
 }
 
-async function readPackageJson(projectRoot: string, relativePath: string): Promise<PackageInfo | null> {
+async function readPackageJson(projectRoot: string, relativePath: string, reader: ProjectReadPort): Promise<PackageInfo | null> {
   const absolutePath = path.join(projectRoot, relativePath);
 
   try {
-    const stats = await fs.stat(absolutePath);
+    const stats = await reader.stat(absolutePath);
 
     if (!stats.isFile() || stats.size > MAX_PACKAGE_JSON_BYTES) {
       return null;
     }
 
-    const raw = await fs.readFile(absolutePath, "utf-8");
+    const raw = await reader.readFile(absolutePath, "utf-8");
     const parsed = JSON.parse(raw) as PackageJson;
 
     return {
@@ -674,10 +680,13 @@ function buildReadinessReport(signals: ScannerSignals, files: string[], scripts:
 export async function scanProjectWithObservation(
   projectPath: string
 ): Promise<ProjectScanResult> {
-  const projectRoot = await resolveProjectRoot(projectPath);
-  const inventory = await collectInventory(projectRoot);
+  return scanAdmittedProject(await resolveProjectRoot(projectPath), fs);
+}
+
+export async function scanAdmittedProject(projectRoot: string, reader: ProjectReadPort): Promise<ProjectScanResult> {
+  const inventory = await collectInventory(projectRoot, reader);
   const packageJsonPaths = uniqueSorted(inventory.files.filter((file) => baseName(file) === "package.json"));
-  const packageInfos = (await Promise.all(packageJsonPaths.map((file) => readPackageJson(projectRoot, file)))).filter(
+  const packageInfos = (await Promise.all(packageJsonPaths.map((file) => readPackageJson(projectRoot, file, reader)))).filter(
     (packageInfo): packageInfo is PackageInfo => Boolean(packageInfo)
   );
 

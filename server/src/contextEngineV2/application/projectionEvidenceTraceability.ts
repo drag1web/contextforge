@@ -3,6 +3,8 @@ import type {
   ExplicitTargetConstraint,
   FactRecord,
   Finding,
+  InvestigationOperationRecord,
+  NegativeConstraint,
   RepositoryEntity,
   RepositorySnapshot,
 } from "../contracts/index.js";
@@ -11,6 +13,8 @@ import { buildStrictBoundedRelationshipChains } from "./strictRelationshipChain.
 import { isSnapshotBoundDocumentIdentityFact } from "./documentIdentity.js";
 import { isSnapshotBoundConfigurationIdentityFact } from "./configurationIdentity.js";
 import { isSnapshotBoundSourceIdentityFact } from "./sourceIdentity.js";
+import { isNamedRuntimeExport, isParserRouteRegistration } from "./routeCallbackEvidence.js";
+import { revalidateRegisteredRouteOwner } from "./routeCallbackOwner.js";
 const DIRECT_FILE_FINDINGS = new Set<Finding["type"]>([
   "behavior_summary",
   "constraint",
@@ -145,6 +149,10 @@ export function evaluateProjectionEvidenceForEntity(input: {
   factsById: ReadonlyMap<FactRecord["id"], FactRecord>;
   snapshot: RepositorySnapshot;
   explicitTargets: readonly ExplicitTargetConstraint[];
+  routeOwnerContext?: {
+    operationRecords: readonly InvestigationOperationRecord[];
+    negativeConstraints: readonly NegativeConstraint[];
+  };
 }): ProjectionEvidenceTraceability {
   const evidenceById = new Map(input.evidence.map((record) => [record.id, record]));
   const referencedEvidence = input.finding.evidenceIds
@@ -182,9 +190,27 @@ export function evaluateProjectionEvidenceForEntity(input: {
   });
   const requiresDefinition =
     input.finding.type === "implementation_target" || input.finding.type === "test_target";
+  const registrations = proofFacts.filter(isParserRouteRegistration);
+  let exactOwnerFactIds: Set<FactRecord["id"]> | undefined;
+  if (input.finding.type === "implementation_target" &&
+    input.finding.status === "confirmed" && input.finding.authorizationHint === "eligible" &&
+    input.routeOwnerContext && registrations.length === 1 && proofFacts.some(isNamedRuntimeExport)) {
+    const facts = [...input.factsById.values()];
+    const owner = revalidateRegisteredRouteOwner({
+      registration: registrations[0]!,
+      snapshot: input.snapshot,
+      allFacts: facts,
+      groundedFacts: facts,
+      ...input.routeOwnerContext,
+    });
+    const proofFactIds = new Set(proofFacts.map((fact) => fact.id));
+    if (owner && owner.definition.object.id === input.entity.id && owner.factIds.every((id) => proofFactIds.has(id))) {
+      exactOwnerFactIds = new Set(owner.factIds);
+    }
+  }
   const connectedDefinitionIds = new Set(definitionFacts
     .filter((definition) => proofFacts.some((fact) =>
-      fact.id !== definition.id &&
+      fact.id !== definition.id && !isNamedRuntimeExport(fact) &&
       hasStrictPathToDefinition([fact], [definition], proofFacts)))
     .map((definition) => definition.id));
   const traceable = referencedEvidence.filter((record) => {
@@ -208,8 +234,13 @@ export function evaluateProjectionEvidenceForEntity(input: {
         const directDefinition = recordFacts.some((fact) =>
           definitionFacts.some((definition) => definition.id === fact.id) &&
           (explicitEntityTarget || connectedDefinitionIds.has(fact.id)));
+        // A named export attests the exact definition in a verified chain. Its
+        // function's ordinary outgoing edges cannot compete with that binding.
+        if (recordFacts.some((fact) => isNamedRuntimeExport(fact) && exactOwnerFactIds?.has(fact.id))) return true;
         return definitionFacts.length > 0 &&
-          (directDefinition || hasStrictPathToDefinition(recordFacts, definitionFacts, proofFacts));
+          (directDefinition || hasStrictPathToDefinition(
+            recordFacts.filter((fact) => !isNamedRuntimeExport(fact)), definitionFacts, proofFacts,
+          ));
       }
       return directlyReferencesEntity ||
         (definitionFacts.length > 0 && hasStrictPathToDefinition(recordFacts, definitionFacts, proofFacts));

@@ -1,7 +1,7 @@
 import { pathMatchesNegativeConstraints } from "../../domain/negativeConstraintMatcher.js";
 import { hasLexicalMatch, lexicalQuery, repositorySearchValues, safeSearchLiteral } from "./repositorySearchLexical.js";
 import type { NegativeConstraint, RepositorySnapshot } from "../../contracts/index.js";
-import type { InvestigationCancellationPort, RepositorySearchPort, SearchResult } from "../../ports/index.js";
+import type { InvestigationCancellationPort, PathSearchQuery, RepositorySearchPort, SearchResult } from "../../ports/index.js";
 import type { ProjectInventory } from "../../../scanner/projectInventoryScanner.js";
 
 export interface LiveRepositorySearchInput {
@@ -35,7 +35,7 @@ export function createLiveRepositorySearch(input: LiveRepositorySearchInput): Re
   const descriptorsByPath = new Map(input.snapshot.files.map((file) => [file.normalizedPath, file]));
 
   async function search(
-    query: { snapshotId: string; query: string; limit: number },
+    query: PathSearchQuery,
     mode: "paths" | "text" | "symbols",
   ): Promise<SearchResult[]> {
     const cancelled = () => input.cancellation.isCancellationRequested() || input.abortSignal?.aborted;
@@ -46,6 +46,7 @@ export function createLiveRepositorySearch(input: LiveRepositorySearchInput): Re
     const exact: SearchResult[] = [];
     const approximate: SearchResult[] = [];
     const lexical = mode === "text" ? lexicalQuery(needle) : undefined;
+    const exactPath = mode === "paths" ? query.exactPath : undefined;
     for (let index = 0; index < input.inventory.files.length; index += 1) {
       if (index % 32 === 0 && cancelled()) {
         return [];
@@ -59,8 +60,12 @@ export function createLiveRepositorySearch(input: LiveRepositorySearchInput): Re
       const descriptor = descriptorsByPath.get(normalized);
       if (!descriptor || descriptor.snapshotId !== input.snapshot.id || normalizePath(descriptor.path) !== normalized ||
         pathMatchesNegativeConstraints(normalized, input.negativeConstraints)) continue;
-      const values = repositorySearchValues(file, mode);
       const lead: SearchResult = { kind: "lead", snapshotId: input.snapshot.id, path: normalized, entityId: descriptor.id };
+      if (exactPath !== undefined) {
+        if (normalized === exactPath) retainLead(exact, lead, limit);
+        continue;
+      }
+      const values = repositorySearchValues(file, mode);
       if (values.some((value) => value.toLocaleLowerCase("en-US").includes(needle))) {
         retainLead(exact, lead, limit);
       } else if (exact.length === 0 && lexical && hasLexicalMatch(values, lexical)) {

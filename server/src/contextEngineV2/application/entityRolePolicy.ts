@@ -3,12 +3,14 @@ import type {
   RepositoryEntity,
   RepositorySnapshot,
 } from "../contracts/index.js";
+import { REGISTERED_CALLBACK_PREDICATE } from "../contracts/routeCallback.js";
 
 export const REFERENCE_OBJECT_PREDICATES: ReadonlySet<string> = new Set([
   "calls",
   "exports",
   "imports",
   "re_exports",
+  REGISTERED_CALLBACK_PREDICATE,
   "renders",
   "tests",
 ]);

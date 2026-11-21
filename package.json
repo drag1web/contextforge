@@ -11,10 +11,10 @@
     "packages/shared"
   ],
   "scripts": {
-    "dev": "concurrently --raw -k \"npm run dev:server\" \"npm run dev:renderer\" \"npm run dev:electron\"",
+    "dev": "node scripts/desktopDev.mjs",
     "dev:server": "npm run dev -w @contextforge/server",
     "dev:renderer": "npm run dev -w @contextforge/renderer",
-    "dev:electron": "wait-on tcp:5173 tcp:4000 && cross-env ELECTRON_RENDERER_URL=http://localhost:5173 electron apps/desktop/electron/main.cjs",
+    "dev:electron": "node scripts/desktopDev.mjs",
     "build": "npm run build -w @contextforge/renderer && npm run build -w @contextforge/server",
     "mcp:dev": "npm run mcp:dev -w @contextforge/server",
     "mcp:start": "npm run mcp:start -w @contextforge/server",

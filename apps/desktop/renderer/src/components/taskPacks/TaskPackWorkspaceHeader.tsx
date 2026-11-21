@@ -20,10 +20,11 @@ interface Props {
   isCopied: boolean;
   actions: Array<{ id: string; label: string; icon: ReactNode; onClick: () => void }>;
   editorOpenError: string;
+  views?: readonly TaskPackWorkspaceView[];
 }
 
 /** Quiet workspace chrome: secondary capabilities stay in the shared, viewport-clamped menu. */
-export function TaskPackWorkspaceHeader({ taskPack, workflow, view, onViewChange, onBack, onCopy, isCopied, actions, editorOpenError }: Props) {
+export function TaskPackWorkspaceHeader({ taskPack, workflow, view, onViewChange, onBack, onCopy, isCopied, actions, editorOpenError, views = TASK_PACK_WORKSPACE_VIEWS }: Props) {
   const { t } = useTranslation();
   return <header className="relative z-30 min-w-0 shrink-0 border-b border-white/[0.06]">
     <div className="flex min-w-0 flex-wrap items-start justify-between gap-4 px-2 pb-4 pt-1 sm:px-4">
@@ -46,8 +47,8 @@ export function TaskPackWorkspaceHeader({ taskPack, workflow, view, onViewChange
       </div>
     </div>
     <div className="px-2 pb-3 sm:px-4">
-      <HorizontalSlidingSelector items={TASK_PACK_WORKSPACE_VIEWS}
-        activeIndex={TASK_PACK_WORKSPACE_VIEWS.indexOf(view)} getItemKey={(item) => item} onSelect={onViewChange}
+      <HorizontalSlidingSelector items={views}
+        activeIndex={views.indexOf(view)} getItemKey={(item) => item} onSelect={onViewChange}
         ariaLabel={t("taskPackWorkspace.viewLabel")} className="h-11 w-full max-w-xl" itemClassName="rounded-[0.95rem]"
         renderItem={(item, isActive) => {
           const Icon = viewIcons[item];

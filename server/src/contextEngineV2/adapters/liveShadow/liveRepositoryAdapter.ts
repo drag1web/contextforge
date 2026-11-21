@@ -27,6 +27,7 @@ export interface LiveShadowRepositoryAdapterInput {
   cancellation: InvestigationCancellationPort;
   abortSignal?: AbortSignal;
   qualifiedSource?: QualifiedInMemoryRepositorySource;
+  readSnapshotFile?: (relativePath: string) => Promise<Buffer>;
 }
 
 function inventoryContentPreview(content: string): string {
@@ -114,6 +115,9 @@ export function createLiveShadowRepositoryAdapter(
         if (qualifiedSourceFileSize(qualifiedSource, normalized) !== descriptor.sizeBytes) return failure(request, "fingerprint_mismatch");
         bytes = qualifiedSourceBytes(qualifiedSource, normalized, request.maxBytes);
         if (bytes.length !== descriptor.sizeBytes) return failure(request, "fingerprint_mismatch");
+        readResult = { bytesRead: bytes.length };
+      } else if (input.readSnapshotFile) {
+        bytes = await input.readSnapshotFile(normalized);
         readResult = { bytesRead: bytes.length };
       } else {
         handle = await fs.open(absolute, "r");

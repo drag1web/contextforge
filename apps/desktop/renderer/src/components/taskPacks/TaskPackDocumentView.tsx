@@ -20,10 +20,11 @@ interface Props {
   onEdit: () => void;
   canEdit: boolean;
   editExplanation: string;
+  managedActions?: ReactNode;
 }
 
 /** Document-only surface. Workflow ownership and edit authority stay in the Result page. */
-export function TaskPackDocumentView({ taskPack, viewMode, onViewModeChange, freshness, onReviewProject, onEdit, canEdit, editExplanation }: Props) {
+export function TaskPackDocumentView({ taskPack, viewMode, onViewModeChange, freshness, onReviewProject, onEdit, canEdit, editExplanation, managedActions }: Props) {
   const { t } = useTranslation();
   const generatedPrompt = taskPack.generatedPrompt ?? "";
   return <section className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl bg-black/25"
@@ -45,11 +46,11 @@ export function TaskPackDocumentView({ taskPack, viewMode, onViewModeChange, fre
     {!canEdit ? <p className="shrink-0 px-4 py-2 text-xs leading-5 text-neutral-400 sm:px-6">{editExplanation}</p> : null}
     <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-3" data-document-scroll>
       {freshness.status !== "current" ? <TaskPackFreshnessNotice compact quietUnknown freshness={freshness} onReviewProject={onReviewProject} /> : null}
-      <PromptPanel viewMode={viewMode} generatedPrompt={generatedPrompt} />
+      <PromptPanel viewMode={viewMode} generatedPrompt={generatedPrompt} localDocument={Boolean(managedActions)} />
     </div>
     <footer className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-white/[0.05] px-4 py-2.5 sm:px-6">
       <span className="text-[10px] text-neutral-500">{t("taskPackResult.localOnly")}</span>
-      <TaskPackExportActions taskPack={taskPack} compact />
+      {managedActions ?? <TaskPackExportActions taskPack={taskPack} compact />}
     </footer>
   </section>;
 }
@@ -106,9 +107,11 @@ function ViewModeSwitch({
 function PromptPanel({
   viewMode,
   generatedPrompt,
+  localDocument,
 }: {
   viewMode: PromptViewMode;
   generatedPrompt: string;
+  localDocument: boolean;
 }) {
   return (
     <div className="min-w-0">
@@ -121,7 +124,8 @@ function PromptPanel({
           transition={PAGE_TRANSITION}
         >
           <div className="cf-markdown-preview mx-auto max-w-5xl break-words">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>
+            <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml={localDocument}
+              disallowedElements={localDocument ? ["img", "a"] : undefined} unwrapDisallowed={localDocument}>
               {generatedPrompt}
             </ReactMarkdown>
           </div>
@@ -129,6 +133,7 @@ function PromptPanel({
       ) : (
         <motion.pre
           key="raw"
+          aria-label={localDocument ? "Markdown" : undefined}
           className="min-w-0 whitespace-pre-wrap break-words rounded-[1rem] p-3 font-mono text-xs leading-6 text-neutral-300 sm:p-5"
           initial={{ opacity: 0, y: 8, scale: 0.995 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
