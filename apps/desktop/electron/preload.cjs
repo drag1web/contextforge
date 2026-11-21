@@ -22,10 +22,11 @@ contextBridge.exposeInMainWorld("contextforge", {
     preview: (input) => invokeDesktop("desktop:task-pack-preview", input),
     candidates: (projectId) => invokeDesktop("desktop:task-pack-candidates", projectId),
     prepare: (input) => invokeDesktop("desktop:task-pack-prepare", input),
+    prepareRevision: (input) => invokeDesktop("desktop:task-pack-prepare-revision", input),
     save: (draftId, documentSha256, language) => invokeDesktop("desktop:task-pack-save", draftId, documentSha256, language),
-    open: (packId) => invokeDesktop("desktop:task-pack-saved", packId),
-    copy: (packId) => invokeDesktop("desktop:task-pack-copy", packId),
-    export: (packId, language, format = "md") => invokeDesktop("desktop:task-pack-export", packId, language, format)
+    open: (packId, revisionId) => invokeDesktop("desktop:task-pack-saved", packId, revisionId),
+    copy: (packId, revisionId) => invokeDesktop("desktop:task-pack-copy", packId, revisionId),
+    export: (packId, language, format = "md", revisionId) => invokeDesktop("desktop:task-pack-export", packId, language, format, revisionId)
   },
   readonlyBackend: {
     request: (input) => invokeDesktop("desktop:request", input),

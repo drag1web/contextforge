@@ -43,7 +43,8 @@ const prepareInput = projectInput.extend({
 const discardInput = projectInput.extend({ discardDraftId: hex }).strict();
 const draftInput = z.object({ draftId: hex }).strict();
 const saveInput = draftInput.extend({ documentSha256: hex }).strict();
-const savedInput = z.object({ packId: id }).strict();
+const savedInput = z.object({ packId: id, revisionId: id.optional() }).strict();
+const revisedInput = z.object({ packId: id, baseRevisionId: id, markdown: z.string().min(3).max(maxMarkdownBytes) }).strict();
 const storedIdentity = z.object({ format: z.literal(packFormat), documentSha256: hex });
 const storedAuthoring = z.object({
   template: z.object({ name: z.string() }),
@@ -134,11 +135,13 @@ async function renderAuthoredRecipe(
   }
 }
 
-export function isLocalTaskPack(record: TaskPackRecord) {
+export function isReviewedRevision(record: Pick<TaskPackRecord, "generationRecipe" | "generatedPrompt">) {
   const identity = storedIdentity.safeParse(record.generationRecipe);
   return identity.success && Buffer.byteLength(record.generatedPrompt) <= maxMarkdownBytes &&
     hash(record.generatedPrompt) === identity.data.documentSha256;
 }
+
+export function isLocalTaskPack(record: TaskPackRecord) { return isReviewedRevision(record); }
 
 export function createLocalTaskPacks(
   storage: StorageAdapter,
@@ -148,10 +151,14 @@ export function createLocalTaskPacks(
   intelligentSelection?: DesktopIntelligentSelection,
 ) {
   const drafts = new Map<string, Draft>();
+  const revisions = new Map<string, {
+    packId: number; baseRevisionId: number; title: string; markdown: string; documentSha256: string; expiresAt: number;
+  }>();
   const offered = new Map<number, { grant: string; files: FileIdentity[] }>();
   let busy = false;
   function expire() {
     for (const [key, draft] of drafts) if (now() >= draft.expires) drafts.delete(key);
+    for (const [key, draft] of revisions) if (now() >= draft.expiresAt) revisions.delete(key);
   }
   async function exclusive<T>(action: () => Promise<T>): Promise<T> {
     if (busy) unavailable("task_pack_busy");
@@ -281,12 +288,58 @@ export function createLocalTaskPacks(
       return { ...summary(draft), markdown };
     });
   }
+  async function prepareRevision(raw: unknown) {
+    const input = parse(revisedInput, raw);
+    if (Buffer.byteLength(input.markdown) > maxMarkdownBytes || unsafeText.test(input.markdown) ||
+        sensitiveText(input.markdown)) unavailable("task_pack_invalid");
+    return exclusive(async () => {
+      expire();
+      const base = await saved({ packId: input.packId });
+      const aggregate = await storage.getTaskPackAggregate(input.packId);
+      if (base.revisionId !== input.baseRevisionId || base.markdown === input.markdown ||
+          aggregate?.lifecycle.state !== "active" || aggregate.currentRevisionId !== input.baseRevisionId) unavailable("task_pack_stale");
+      const history = await storage.listTaskPackRevisions(input.packId);
+      if (history.length >= 128) unavailable("task_pack_invalid");
+      for (const [key, draft] of revisions) if (draft.packId === input.packId) revisions.delete(key);
+      if (revisions.size >= 8) unavailable("task_pack_busy");
+      const draftId = randomBytes(32).toString("hex");
+      const draft = { ...input, title: base.title, documentSha256: hash(input.markdown), expiresAt: now() + draftLifetime };
+      revisions.set(draftId, draft);
+      return { draftId, markdown: draft.markdown, documentSha256: draft.documentSha256, expiresAt: draft.expiresAt };
+    });
+  }
   function describe(raw: unknown) {
-    return summary(validDraft(parse(draftInput, raw).draftId));
+    const { draftId } = parse(draftInput, raw);
+    expire();
+    const revision = revisions.get(draftId);
+    return revision ? {
+      draftId, title: revision.title, documentSha256: revision.documentSha256,
+      expiresAt: revision.expiresAt, projectName: "", sources: [], bytes: 0, revision: true,
+    } : summary(validDraft(draftId));
   }
   async function save(raw: unknown) {
     const input = parse(saveInput, raw);
     return exclusive(async () => {
+      expire();
+      const revision = revisions.get(input.draftId);
+      if (revision) {
+        if (revision.documentSha256 !== input.documentSha256) unavailable("task_pack_stale");
+        const current = await saved({ packId: revision.packId });
+        const base = await storage.getTaskPackRevisionById(revision.packId, revision.baseRevisionId);
+        if (!base || current.revisionId !== base.id || revisions.get(input.draftId) !== revision ||
+            now() >= revision.expiresAt) unavailable("task_pack_stale");
+        revisions.delete(input.draftId);
+        await storage.appendTaskPackRevision({
+          taskPackId: revision.packId, baseRevisionId: base.id, sourceKind: "manual_edit",
+          rawTask: base.rawTask, taskType: base.taskType, targetTool: base.targetTool,
+          generatedPrompt: revision.markdown, generationMode: base.generationMode,
+          generationModel: null, generationMessage: null, generationUsedFallback: false, generationDurationMs: null,
+          generationRecipe: { format: packFormat, documentSha256: revision.documentSha256 },
+          diagnostics: null, groundedContextSnapshot: null, freshnessBasis: null,
+          createdAt: new Date(now()).toISOString(), generatedAt: null,
+        }).catch(() => unavailable("task_pack_save_failed"));
+        return { id: current.id, title: current.title, alreadySaved: false };
+      }
       const draft = validDraft(input.draftId);
       if (draft.documentSha256 !== input.documentSha256) unavailable("task_pack_stale");
       const project = projectFor(draft.projectId);
@@ -327,17 +380,15 @@ export function createLocalTaskPacks(
     });
   }
   async function saved(raw: unknown) {
-    const { packId } = parse(savedInput, raw);
+    const { packId, revisionId } = parse(savedInput, raw);
     const pack = await storage.getTaskPackCurrentRecordById(packId);
     if (!pack || !isLocalTaskPack(pack)) unavailable("task_pack_saved_unavailable");
-    const revision = await storage.getTaskPackRevisionById(pack.id, pack.currentRevisionId);
-    const identity = storedIdentity.parse(pack.generationRecipe);
-    if (!revision || revision.revisionNumber !== 1 || revision.generatedPrompt !== pack.generatedPrompt ||
-        storedIdentity.safeParse(revision.generationRecipe).data?.documentSha256 !== identity.documentSha256) {
-      unavailable("task_pack_saved_unavailable");
-    }
+    const revision = await storage.getTaskPackRevisionById(pack.id, revisionId ?? pack.currentRevisionId);
+    if (!revision || !isReviewedRevision(revision) ||
+        (revision.id === pack.currentRevisionId && revision.generatedPrompt !== pack.generatedPrompt)) unavailable("task_pack_saved_unavailable");
+    const identity = storedIdentity.parse(revision.generationRecipe);
     const text = revision.generatedPrompt.replace(/^#{1,6} /gmu, "");
-    return { id: pack.id, title: pack.title, markdown: revision.generatedPrompt, documentSha256: identity.documentSha256,
+    return { id: pack.id, revisionId: revision.id, title: pack.title, markdown: revision.generatedPrompt, documentSha256: identity.documentSha256,
       text, textSha256: hash(text), authoring: storedAuthoring.safeParse(revision.generationRecipe).data ?? null };
   }
   async function exportInfo(raw: unknown) {
@@ -345,5 +396,5 @@ export function createLocalTaskPacks(
     const roots = new Set([...(await storage.listProjects()).map(project => project.localPath), ...access.roots()]);
     return { ...pack, roots: [...roots] };
   }
-  return { candidates, prepare, describe, save, saved, exportInfo, clear: () => { drafts.clear(); offered.clear(); } };
+  return { candidates, prepare, prepareRevision, describe, save, saved, exportInfo, clear: () => { drafts.clear(); revisions.clear(); offered.clear(); } };
 }

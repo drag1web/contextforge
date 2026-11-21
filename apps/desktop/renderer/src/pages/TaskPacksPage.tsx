@@ -904,7 +904,7 @@ export function TaskPacksPage({
   const workflowIndex = workflowProjection;
   const localBridge = window.contextforge?.localTaskPacks;
   const localOnly = Boolean(localBridge);
-  const workflowReady = !localOnly && workflowIndex.status === "ready";
+  const workflowReady = workflowIndex.status === "ready";
   const effectiveLifecycleFilter = workflowReady ? lifecycleFilter : "all";
   const pairedWorkflows = workflowProjection.byTaskPackId;
   const lifecycleCounts = useMemo(() => getTaskPackLifecycleCounts(taskPacks, pairedWorkflows), [taskPacks, pairedWorkflows]);
@@ -1293,7 +1293,7 @@ export function TaskPacksPage({
                       key={taskPack.id}
                       taskPack={taskPack}
                       localOnly={localOnly}
-                      workflow={localOnly ? undefined : pairedWorkflows.get(taskPack.id)}
+                      workflow={pairedWorkflows.get(taskPack.id)}
                       isCopied={copiedTaskPackId === taskPack.id}
                       projectName={getTaskPackProjectName(taskPack, t)}
                       bodyLabel={getTaskPackBodyBadge(taskPack, t)}

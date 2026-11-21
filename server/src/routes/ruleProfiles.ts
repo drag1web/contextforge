@@ -1,5 +1,5 @@
 import { Router, type Response } from "express";
-import { z } from "zod";
+import { ruleProfilePayloadSchema, ruleItemPayloadSchema, acceptanceCriteriaPayloadSchema, updateRuleProfilePayloadSchema, updateRuleItemPayloadSchema, updateAcceptanceCriteriaPayloadSchema } from "../rules/catalogPayloads.js";
 
 import {
   createAcceptanceCriteriaPreset,
@@ -16,63 +16,6 @@ import {
 } from "../rules/rulesService.js";
 
 export const ruleProfilesRouter = Router();
-
-const taskTypeSchema = z.enum([
-  "general",
-  "ui",
-  "backend",
-  "fullstack",
-  "build",
-  "bugfix",
-  "refactor",
-  "docs",
-  "tests"
-]);
-
-const ruleProfilePayloadSchema = z.object({
-  name: z.string().trim().min(2).max(120),
-  description: z.string().trim().max(500).optional(),
-  taskType: taskTypeSchema,
-  enabledRuleIds: z.array(z.string().trim().min(1).max(180)).max(80).optional(),
-  customRules: z.array(z.string().trim().min(1).max(700)).max(20).optional(),
-  acceptanceCriteriaPresetId: z.string().trim().min(1).max(180).nullable().optional()
-});
-
-const updateRuleProfilePayloadSchema = ruleProfilePayloadSchema.partial();
-
-const ruleCategorySchema = z.enum([
-  "general",
-  "ui",
-  "backend",
-  "bugfix",
-  "refactor",
-  "docs",
-  "tests",
-  "assets",
-  "verification"
-]);
-
-const ruleItemPayloadSchema = z.object({
-  title: z.string().trim().min(2).max(120),
-  description: z.string().trim().max(500).optional(),
-  category: ruleCategorySchema,
-  content: z.string().trim().min(10).max(2_000)
-});
-
-const updateRuleItemPayloadSchema = ruleItemPayloadSchema.partial();
-
-const acceptanceCriteriaPayloadSchema = z.object({
-  name: z.string().trim().min(2).max(120),
-  description: z.string().trim().max(500).optional(),
-  taskType: taskTypeSchema,
-  criteria: z
-    .array(z.string().trim().min(2).max(700))
-    .min(1)
-    .max(30)
-});
-
-const updateAcceptanceCriteriaPayloadSchema =
-  acceptanceCriteriaPayloadSchema.partial();
 
 function handleRouteError(res: Response, error: unknown) {
   if (error instanceof RulesServiceError) {

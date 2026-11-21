@@ -790,7 +790,6 @@ export function ContextBuilderPage({
                     <ProjectMemoryWorkspace
                       project={selectedProject}
                       memories={projectMemories}
-                      readOnly={readOnly}
                       isLoading={isLoading || isProjectMemoryLoading}
                       onCreate={handleCreateProjectMemory}
                       onUpdate={handleUpdateProjectMemory}

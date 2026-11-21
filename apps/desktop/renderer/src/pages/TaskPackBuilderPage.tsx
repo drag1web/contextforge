@@ -3942,7 +3942,7 @@ export function TaskPackBuilderPage({
 
               <div className="mt-3 flex flex-wrap gap-2">
                 <span role="status" aria-live="polite">
-                  <Pill>{localMode ? t("localTaskPack.editorDraft") : currentMaterialization
+                  <Pill>{localMode && !persisted && !persistenceDirty ? t("localTaskPack.editorDraft") : currentMaterialization
                     ? t(`taskPackDraftMaterialization.${currentMaterialization.phase}`)
                     : t(`taskPackDraftPersistence.${persistenceStatus}`)}</Pill>
                 </span>
@@ -3967,11 +3967,10 @@ export function TaskPackBuilderPage({
                 {t("taskPackBuilder.back")}
               </Button>
 
-              {!localMode && <>
               <Button
                 variant="secondary"
                 onClick={() => void onPersistenceAction("saving", session.sessionId)}
-                disabled={!canSave}
+                disabled={!canSave || localPending}
               >
                 {currentOperation?.kind === "saving" && <Loader2 size={15} className="animate-spin" />}
                 {t(currentOperation?.kind === "saving" ? "taskPackDraftPersistence.saving"
@@ -3988,8 +3987,6 @@ export function TaskPackBuilderPage({
                 }]} />
               )}
 
-              </>}
-
               <Button
                 variant="secondary"
                 onClick={() => { setManualContext(false); void handleAnalyzeContext(); }}
@@ -4003,7 +4000,7 @@ export function TaskPackBuilderPage({
                 variant="primary"
                 onClick={() => { setManualContext(false); void handleGenerateTaskPack(); }}
                 disabled={!canGenerate || localPending}
-                title={persisted ? t("taskPackDraftMaterialization.helper") : undefined}
+                title={persisted && !localMode ? t("taskPackDraftMaterialization.helper") : undefined}
               >
                 {isLoading || isUnderstanding ? (
                   <Loader2 size={15} className="animate-spin" />
@@ -4016,13 +4013,13 @@ export function TaskPackBuilderPage({
                   ? t("taskUnderstanding.analyzing")
                   : isLoading
                     ? t("taskPackBuilder.generating")
-                    : persisted && persistenceDirty
+                    : !localMode && persisted && persistenceDirty
                       ? t("taskPackDraftMaterialization.saveAndCreate")
                       : t("taskPackBuilder.generateTaskPack")}
               </Button>
             </div>
           </div>
-          {persisted && (
+          {persisted && !localMode && (
             <p className="mt-3 max-w-3xl text-xs leading-5 text-neutral-400">{t("taskPackDraftMaterialization.helper")}</p>
           )}
           {currentIssue && (

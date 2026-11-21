@@ -7,6 +7,7 @@ import { TaskPackRevisionComparison } from "./TaskPackRevisionComparison";
 import { Button } from "../ui/Button";
 
 interface Props extends TaskPackRevisionHistorySnapshot {
+  revisionActions?: ReactNode;
   onRefresh: () => Promise<void>;
   onRetryHistory: () => Promise<void>;
   onSelectRevision: (revisionId: number) => Promise<void>;
@@ -37,7 +38,7 @@ function Metadata({ label, children }: { label: string; children: ReactNode }) {
 
 /** Pure read surface: callbacks can only read history/detail, never edit or transition. */
 export function TaskPackRevisionHistoryPanel({ status, history, selectedRevisionId, detailStatus, detail,
-  detailUnavailable, comparison, onRefresh, onRetryHistory, onSelectRevision, onRetryDetail,
+  detailUnavailable, comparison, revisionActions, onRefresh, onRetryHistory, onSelectRevision, onRetryDetail,
   onStartComparison, onChooseComparisonRevision, onCompareSelectedRevisions, onSwapComparisonSides, onClearComparison, onRetryComparison }: Props) {
   const { t, i18n } = useTranslation();
   const date = (value: string) => <time dateTime={value}>{new Date(value).toLocaleString(i18n.language)}</time>;
@@ -140,6 +141,7 @@ export function TaskPackRevisionHistoryPanel({ status, history, selectedRevision
               <pre data-historical-generated-document tabIndex={0} aria-label={t("taskPackRevisionHistory.generatedDocument")}
                 className="max-h-96 min-w-0 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-white/10 bg-black/15 p-4 text-sm leading-relaxed text-neutral-300">{item.generatedPrompt}</pre>
             </section>
+            {revisionActions}
           </article>}
           </>}
         </div>

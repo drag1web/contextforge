@@ -35,6 +35,7 @@ process.on("message", async (message: unknown) => {
         else if (input.type === "task-pack-preview") value = await server.taskAnalysis.composer(input.payload);
         else if (input.type === "task-pack-candidates") value = await server.taskPacks.candidates(input.payload);
         else if (input.type === "task-pack-prepare") value = await server.taskPacks.prepare(input.payload);
+        else if (input.type === "task-pack-prepare-revision") value = await server.taskPacks.prepareRevision(input.payload);
         else if (input.type === "task-pack-describe") value = server.taskPacks.describe(input.payload);
         else if (input.type === "task-pack-save") value = await server.taskPacks.save(input.payload);
         else if (input.type === "task-pack-saved") value = await server.taskPacks.saved(input.payload);

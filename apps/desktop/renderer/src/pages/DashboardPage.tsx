@@ -1477,7 +1477,7 @@ export function DashboardPage() {
   );
 
   const draftDiscovery = useTaskPackDraftDiscovery({
-    startupReady: !window.contextforge?.readonlyBackend && !isWelcomeVisible && minimumSplashDone && shellSettingsReady &&
+    startupReady: !isWelcomeVisible && minimumSplashDone && shellSettingsReady &&
       desktopLaunchReady.sync && desktopLaunchReady.navigation &&
       !shouldShowFirstRunOnboarding && !dashboard.isLoading,
     canOffer: !isWelcomeVisible && !shouldShowFirstRunOnboarding && !specialStartupNavigation.current &&

@@ -1,10 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Download } from "lucide-react";
+import { Archive, ArchiveRestore, Download } from "lucide-react";
+import { Modal } from "../ui/Modal";
 import { Button } from "../ui/Button";
 import { TaskPackWorkspaceHeader, type TaskPackWorkspaceView } from "./TaskPackWorkspaceHeader";
+import { TaskPackRevisionHistoryPanel } from "./TaskPackRevisionHistoryPanel";
+import { getTaskPackWorkflow, transitionTaskPackLifecycle } from "../../api/client";
+import { useTaskPackRevisionHistory } from "../../hooks/useTaskPackRevisionHistory";
+import { createTaskPackEditorSession, type TaskPackEditorSession } from "../../utils/taskPackEditorSession";
 import { TaskPackDocumentView, type PromptViewMode } from "./TaskPackDocumentView";
-import type { TaskPack } from "../../types";
+import type { TaskPack, TaskPackWorkflowState } from "../../types";
 import type { TaskPackFreshness } from "../../utils/taskPackFreshness";
 import type { LocalSavedDocument, LocalTaskPackAuthoring, LocalTaskPackDocument, LocalTaskPackDraft, LocalTaskPackSource } from "../../types/localTaskPacks";
 
@@ -232,10 +237,24 @@ export function LocalTaskPackContext({ projectId, title, description, authoring,
   );
 }
 
-export function LocalSavedTaskPack({ taskPack, freshness, onClose }: { taskPack: TaskPack; freshness: TaskPackFreshness; onClose: () => void }) {
+export function LocalSavedTaskPack({ taskPack, freshness, onClose, onTaskPackUpdated, onWorkflowActivity, renderEditor }: {
+  taskPack: TaskPack;
+  freshness: TaskPackFreshness;
+  onClose: () => void;
+  onTaskPackUpdated?: (pack: TaskPack) => void;
+  onWorkflowActivity?: () => void;
+  renderEditor: (session: TaskPackEditorSession, save: (input: {
+    expectedCurrentRevisionId: number; generatedPrompt?: string; rawTask?: string;
+  }) => Promise<TaskPack>, close: () => void) => ReactNode;
+}) {
   const packId = taskPack.id;
   const { t, i18n } = useTranslation();
   const bridge = window.contextforge?.localTaskPacks;
+  const revisionHistory = useTaskPackRevisionHistory(packId);
+  const [workflow, setWorkflow] = useState<TaskPackWorkflowState | null>(null);
+  const [lifecycleBusy, setLifecycleBusy] = useState(false);
+  const [archiveConfirmation, setArchiveConfirmation] = useState<number | null>(null);
+  const [editor, setEditor] = useState<TaskPackEditorSession | null>(null);
   const [document, setDocument] = useState<LocalSavedDocument | null>(null);
   const [workspaceView, setWorkspaceView] = useState<TaskPackWorkspaceView>("document");
   const [viewMode, setViewMode] = useState<PromptViewMode>("raw");
@@ -247,6 +266,11 @@ export function LocalSavedTaskPack({ taskPack, freshness, onClose }: { taskPack:
   useEffect(() => {
     const current = ++requestGeneration.current;
     setDocument(null);
+    setEditor(null);
+    setWorkflow(null);
+    setLifecycleBusy(false);
+    setArchiveConfirmation(null);
+    void getTaskPackWorkflow(packId).then(result => { if (current === requestGeneration.current) setWorkflow(result); }).catch(() => undefined);
     setNotice(null);
     setExporting(false);
     void bridge?.open(packId).then(result => {
@@ -256,13 +280,13 @@ export function LocalSavedTaskPack({ taskPack, freshness, onClose }: { taskPack:
     });
     return () => { requestGeneration.current++; };
   }, [bridge, packId]);
-  async function exportDocument() {
+  async function exportDocument(revisionId?: number) {
     if (!bridge || !document || exporting) return;
     const current = requestGeneration.current;
     setExporting(true);
     setNotice(null);
     try {
-      const saved = await bridge.export(packId, i18n.resolvedLanguage ?? "en", format);
+      const saved = await bridge.export(packId, i18n.resolvedLanguage ?? "en", format, revisionId ?? document.revisionId);
       if (current === requestGeneration.current) setNotice({ key: saved ? "exported" : "exportCancelled" });
     } catch (error) {
       if (current === requestGeneration.current) setNotice({ key: errorKey(error, "exportFailed"), error: true });
@@ -270,11 +294,63 @@ export function LocalSavedTaskPack({ taskPack, freshness, onClose }: { taskPack:
       if (current === requestGeneration.current) setExporting(false);
     }
   }
-  async function copyPrompt() {
+  async function copyPrompt(revisionId?: number) {
     if (!bridge || !document) return;
-    try { setCopied(await bridge.copy(packId)); }
+    try { setCopied(await bridge.copy(packId, revisionId ?? document.revisionId)); }
     catch { setNotice({ key: "openFailed", error: true }); }
   }
+  async function saveRevision(input: { expectedCurrentRevisionId: number; generatedPrompt?: string }) {
+    const current = requestGeneration.current;
+    if (!bridge || !input.generatedPrompt || input.expectedCurrentRevisionId !== document?.revisionId) {
+      throw new Error(t("localTaskPack.stale"));
+    }
+    let saved;
+    try {
+      const approval = await bridge.prepareRevision({
+        packId, baseRevisionId: input.expectedCurrentRevisionId, markdown: input.generatedPrompt,
+      });
+      if (approval.markdown !== input.generatedPrompt || current !== requestGeneration.current) throw new Error("task_pack_stale");
+      saved = await bridge.save(approval.draftId, approval.documentSha256, i18n.resolvedLanguage ?? "en");
+    } catch (error) {
+      throw new Error(t("localTaskPack." + errorKey(error, "saveUncertain")));
+    }
+    if (!saved) throw new Error(t("localTaskPack.cancelled"));
+    const latest = await bridge.open(packId).catch(() => null);
+    if (!latest || current !== requestGeneration.current) throw new Error(t("localTaskPack.savedRefreshFailed"));
+    setDocument(latest);
+    setNotice({ key: "saved" });
+    const updated = { ...taskPack, currentRevisionId: latest.revisionId, generatedPrompt: latest.markdown };
+    onTaskPackUpdated?.(updated);
+    void revisionHistory.invalidateAndRefresh();
+    void getTaskPackWorkflow(packId).then(next => { if (current === requestGeneration.current) setWorkflow(next); }).catch(() => undefined);
+    onWorkflowActivity?.();
+    return updated;
+  }
+  async function changeArchiveState(action: "archive" | "unarchive", expectedLifecycleVersion: number) {
+    if (!workflow || lifecycleBusy || editor) return;
+    const current = requestGeneration.current;
+    setArchiveConfirmation(null);
+    setLifecycleBusy(true);
+    setNotice(null);
+    try {
+      await transitionTaskPackLifecycle(packId, { action, expectedLifecycleVersion });
+      onWorkflowActivity?.();
+      const next = await getTaskPackWorkflow(packId);
+      if (current === requestGeneration.current) setWorkflow(next);
+    } catch {
+      if (current === requestGeneration.current) setNotice({ key: "lifecycleFailed", error: true });
+    } finally {
+      if (current === requestGeneration.current) setLifecycleBusy(false);
+    }
+  }
+  const archiveActions = workflow && !lifecycleBusy && !editor ? [{
+    id: "archive",
+    label: t(workflow.lifecycle.state === "archived" ? "taskPackWorkflow.actions.unarchive" : "taskPackWorkflow.actions.archive"),
+    icon: workflow.lifecycle.state === "archived" ? <ArchiveRestore size={15} /> : <Archive size={15} />,
+    onClick: () => workflow.lifecycle.state === "archived"
+      ? void changeArchiveState("unarchive", workflow.lifecycleVersion)
+      : setArchiveConfirmation(workflow.lifecycleVersion),
+  }] : [];
   const actions = document ? <div className="flex flex-wrap items-center gap-2">
     <Button type="button" aria-pressed={format === "md"} onClick={() => setFormat("md")}>Markdown</Button>
     <Button type="button" aria-pressed={format === "txt"} onClick={() => { setFormat("txt"); setViewMode("raw"); }}>TXT</Button>
@@ -284,9 +360,16 @@ export function LocalSavedTaskPack({ taskPack, freshness, onClose }: { taskPack:
   </div> : null;
   return (
     <section className="grid h-[calc(100vh-96px)] min-h-0 grid-rows-[auto_auto_minmax(0,1fr)] gap-4 overflow-hidden pr-1">
-      <TaskPackWorkspaceHeader taskPack={taskPack} workflow={null} view={workspaceView} onViewChange={setWorkspaceView}
-        views={["document", "details"]} onBack={onClose} onCopy={() => void copyPrompt()} isCopied={copied}
-        actions={[]} editorOpenError="" />
+      <TaskPackWorkspaceHeader taskPack={taskPack} workflow={workflow} view={workspaceView} onViewChange={setWorkspaceView}
+        views={["document", "review", "details"]} onBack={onClose} onCopy={() => void copyPrompt()} isCopied={copied}
+        actions={archiveActions} editorOpenError="" />
+      {archiveConfirmation !== null && <Modal maxWidth="max-w-md" title={t("taskPackWorkflow.confirm.archive.title")}
+        onClose={() => setArchiveConfirmation(null)} footer={<div className="flex justify-end gap-2">
+          <Button onClick={() => setArchiveConfirmation(null)}>{t("common.cancel")}</Button>
+          <Button variant="primary" onClick={() => void changeArchiveState("archive", archiveConfirmation)}>{t("taskPackWorkflow.actions.archive")}</Button>
+        </div>}>
+        <p className="text-sm text-neutral-300">{t("taskPackWorkflow.confirm.archive.description")}</p>
+      </Modal>}
       <div>
         <p className="text-xs leading-5 text-neutral-400">{t("localTaskPack.savedHelp")}</p>
         {notice && <p role={notice.error ? "alert" : "status"} className="text-sm text-neutral-200">{t("localTaskPack." + notice.key)}</p>}
@@ -295,8 +378,28 @@ export function LocalSavedTaskPack({ taskPack, freshness, onClose }: { taskPack:
       {document && workspaceView === "document" && <TaskPackDocumentView
         taskPack={{ ...taskPack, generatedPrompt: format === "md" ? document.markdown : document.text }}
         freshness={freshness} onReviewProject={() => {}} viewMode={format === "txt" ? "raw" : viewMode}
-        onViewModeChange={setViewMode} onEdit={() => {}} canEdit={false}
+        onViewModeChange={setViewMode} onEdit={() => setEditor(createTaskPackEditorSession({
+          ...taskPack, currentRevisionId: document.revisionId, generatedPrompt: document.markdown,
+        }, "prompt"))} canEdit={format === "md" && Boolean(bridge?.prepareRevision) && workflow?.lifecycle.state === "active"}
         editExplanation={t("localTaskPack.savedLabel")} managedActions={actions} />}
+      {document && workspaceView === "review" && <div className="min-h-0 overflow-auto">
+        <TaskPackRevisionHistoryPanel {...revisionHistory} onRefresh={revisionHistory.refresh}
+          onRetryHistory={revisionHistory.retryHistory} onSelectRevision={revisionHistory.selectRevision}
+          onRetryDetail={revisionHistory.retryDetail} onStartComparison={revisionHistory.startComparison}
+          onChooseComparisonRevision={revisionHistory.chooseComparisonRevision}
+          onCompareSelectedRevisions={revisionHistory.compareSelectedRevisions}
+          onSwapComparisonSides={revisionHistory.swapComparisonSides} onClearComparison={revisionHistory.clearComparison}
+          onRetryComparison={revisionHistory.retryComparison}
+          revisionActions={revisionHistory.detail && <div className="flex flex-wrap gap-2">
+            <Button type="button" onClick={() => void copyPrompt(revisionHistory.detail!.revision.id)}>
+              {t("taskPacksPage.copyPrompt")}
+            </Button>
+            <Button type="button" disabled={exporting} onClick={() => void exportDocument(revisionHistory.detail!.revision.id)}>
+              {t(format === "md" ? "localTaskPack.export" : "localTaskPack.exportText")}
+            </Button>
+          </div>} />
+      </div>}
+      {editor && renderEditor(editor, saveRevision, () => setEditor(null))}
       {document && workspaceView === "details" && <section className="space-y-2 p-4 text-sm">
         <h2>{t("taskPackWorkspace.details")}</h2>
         <p>{taskPack.taskType} · {taskPack.targetTool}</p>

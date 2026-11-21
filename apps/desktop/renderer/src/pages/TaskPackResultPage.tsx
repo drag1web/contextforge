@@ -840,7 +840,10 @@ function TaskPackEditorDrawer({
 
 export function TaskPackResultPage(props: TaskPackResultPageProps) {
   return window.contextforge?.localTaskPacks?.open
-    ? <LocalSavedTaskPack taskPack={props.taskPack} freshness={props.freshness} onClose={props.onClose} />
+    ? <LocalSavedTaskPack taskPack={props.taskPack} freshness={props.freshness} onClose={props.onClose}
+        onTaskPackUpdated={props.onTaskPackUpdated} onWorkflowActivity={props.onWorkflowActivity} renderEditor={(session, onSave, onClose) =>
+          <TaskPackEditorDrawer key={session.expectedCurrentRevisionId} session={session} canEdit
+            editExplanation="" onSave={onSave} onClose={onClose} />} />
     : <LegacyTaskPackResultPage {...props} />;
 }
 

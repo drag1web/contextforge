@@ -48,6 +48,7 @@ interface LocalTaskPackAnalysisInput {
 }
 export interface LocalSavedDocument extends LocalTaskPackDocument {
   id: number;
+  revisionId: number;
   text: string;
   textSha256: string;
   authoring: {
@@ -64,8 +65,9 @@ export interface LocalTaskPackBridge {
   candidates(projectId: number): Promise<LocalTaskPackSource[]>;
   prepare(input: LocalTaskPackPrepareInput): Promise<LocalTaskPackDraft>;
   prepare(input: { projectId: number; discardDraftId: string }): Promise<null>;
+  prepareRevision(input: { packId: number; baseRevisionId: number; markdown: string }): Promise<LocalTaskPackDocument & { draftId: string; expiresAt: number }>;
   save(draftId: string, documentSha256: string, language: string): Promise<{ id: number; title: string; alreadySaved: boolean } | null>;
-  open(packId: number): Promise<LocalSavedDocument>;
-  copy(packId: number): Promise<true>;
-  export(packId: number, language: string, format?: "md" | "txt"): Promise<boolean>;
+  open(packId: number, revisionId?: number): Promise<LocalSavedDocument>;
+  copy(packId: number, revisionId?: number): Promise<true>;
+  export(packId: number, language: string, format?: "md" | "txt", revisionId?: number): Promise<boolean>;
 }

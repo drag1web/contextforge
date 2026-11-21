@@ -93,6 +93,16 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRo
     verifySession(event, generation);
     return result;
   });
+  handle("desktop:task-pack-prepare-revision", async (event, input) => {
+    if (!input || typeof input !== "object" || Array.isArray(input) ||
+        Object.keys(input).sort().join(",") !== "baseRevisionId,markdown,packId" ||
+        !validId(input.packId) || !validId(input.baseRevisionId) ||
+        typeof input.markdown !== "string" || Buffer.byteLength(input.markdown) > 24_576) invalid();
+    const generation = backend.sessionGeneration();
+    const prepared = await backend.prepareTaskPackRevision(input);
+    verifySession(event, generation);
+    return prepared;
+  });
   handle("desktop:task-pack-save", async (event, draftId, documentSha256, language) => {
     if (!validToken(draftId) || !validToken(documentSha256)) invalid();
     if (selecting || taskDialog) throw new Error("task_pack_busy");
@@ -109,34 +119,34 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRo
       return result;
     } finally { taskDialog = false; }
   });
-  handle("desktop:task-pack-saved", async (event, packId) => {
-    if (!validId(packId)) invalid();
+  handle("desktop:task-pack-saved", async (event, packId, revisionId) => {
+    if (!validId(packId) || (revisionId !== undefined && !validId(revisionId))) invalid();
     const generation = backend.sessionGeneration();
-    const result = await backend.readSavedTaskPack(packId);
+    const result = await backend.readSavedTaskPack(packId, revisionId);
     verifySession(event, generation);
     return result;
   });
-  handle("desktop:task-pack-copy", async (event, packId) => {
-    if (!validId(packId)) invalid();
+  handle("desktop:task-pack-copy", async (event, packId, revisionId) => {
+    if (!validId(packId) || (revisionId !== undefined && !validId(revisionId))) invalid();
     const generation = backend.sessionGeneration();
-    const pack = await backend.readSavedTaskPack(packId);
+    const pack = await backend.readSavedTaskPack(packId, revisionId);
     verifySession(event, generation);
     copyTaskPackText(pack.markdown);
     return true;
   });
-  handle("desktop:task-pack-export", async (event, packId, language, format = "md") => {
-    if (!validId(packId) || !["md", "txt"].includes(format)) invalid();
+  handle("desktop:task-pack-export", async (event, packId, language, format = "md", revisionId) => {
+    if (!validId(packId) || (revisionId !== undefined && !validId(revisionId)) || !["md", "txt"].includes(format)) invalid();
     if (selecting || taskDialog) throw new Error("task_pack_busy");
     taskDialog = true;
     try {
       const generation = backend.sessionGeneration();
-      const pack = await backend.readSavedTaskPack(packId);
+      const pack = await backend.readSavedTaskPack(packId, revisionId);
       verifySession(event, generation);
       const destination = await chooseExport(pack.id, language === "ru", format);
       if (!destination) return false;
       verifySession(event, generation);
       const selection = captureDestination(destination, format);
-      const current = await backend.taskPackExportInfo(packId);
+      const current = await backend.taskPackExportInfo(packId, pack.revisionId);
       verifySession(event, generation);
       if (current.documentSha256 !== pack.documentSha256) throw new Error("task_pack_stale");
       if (format === "txt" && current.textSha256 !== pack.textSha256) throw new Error("task_pack_stale");

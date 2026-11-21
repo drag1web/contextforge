@@ -589,7 +589,8 @@ function createWindow() {
     confirmTaskPack: async (draft, ru) => {
       const result = await dialog.showMessageBox(win, {
         type: "question",
-        title: ru ? "Сохранить проверенный пакет задач" : "Save reviewed Task Pack",
+        title: draft.revision ? (ru ? "Сохранить новую ревизию" : "Save new revision") :
+          (ru ? "Сохранить проверенный пакет задач" : "Save reviewed Task Pack"),
         message: draft.title,
         detail: [
           ru ? "Сохранить выбранный текст в локальной базе ContextForge? Файлы проекта останутся без изменений."

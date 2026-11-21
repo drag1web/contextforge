@@ -439,8 +439,8 @@ export async function createRuleItem(input: {
   description?: string;
   category: string;
   content: string;
-}) {
-  const store = await getCustomStore();
+}, catalog = defaultTemplateCatalog) {
+  const store = await catalog.readRulesAndTemplatesCatalog();
 
   const ruleItem: RuleItem = {
     id: `custom.rule.${crypto.randomUUID()}`,
@@ -454,16 +454,16 @@ export async function createRuleItem(input: {
   };
 
   store.ruleItems.push(ruleItem);
-  await writeRulesAndTemplatesStore(store);
+  await catalog.writeRulesAndTemplatesCatalog(store);
 
   return ruleItem;
 }
 
-export async function updateRuleItem(id: string, input: Partial<RuleItem>) {
+export async function updateRuleItem(id: string, input: Partial<RuleItem>, catalog = defaultTemplateCatalog) {
   const builtInIds = new Set(BUILT_IN_RULE_ITEMS.map((rule) => rule.id));
   ensureNotBuiltin(id, builtInIds, "rule");
 
-  const store = await getCustomStore();
+  const store = await catalog.readRulesAndTemplatesCatalog();
   const index = store.ruleItems.findIndex((rule) => rule.id === id);
 
   if (index === -1) {
@@ -491,16 +491,17 @@ export async function updateRuleItem(id: string, input: Partial<RuleItem>) {
   };
 
   store.ruleItems[index] = updated;
-  await writeRulesAndTemplatesStore(store);
+  await catalog.writeRulesAndTemplatesCatalog(store);
 
   return updated;
 }
 
-export async function deleteRuleItem(id: string) {
+export async function deleteRuleItem(id: string, catalog = defaultTemplateCatalog) {
   const builtInIds = new Set(BUILT_IN_RULE_ITEMS.map((rule) => rule.id));
   ensureNotBuiltin(id, builtInIds, "rule");
 
-  const profiles = await getRuleProfiles();
+  const store = await catalog.readRulesAndTemplatesCatalog();
+  const profiles = composeRulesAndTemplatesCatalog(store).ruleProfiles;
   const usedByProfiles = profiles.filter((profile) =>
     profile.enabledRuleIds.includes(id)
   );
@@ -512,7 +513,6 @@ export async function deleteRuleItem(id: string) {
     );
   }
 
-  const store = await getCustomStore();
   const nextRules = store.ruleItems.filter((rule) => rule.id !== id);
 
   if (nextRules.length === store.ruleItems.length) {
@@ -520,7 +520,7 @@ export async function deleteRuleItem(id: string) {
   }
 
   store.ruleItems = nextRules;
-  await writeRulesAndTemplatesStore(store);
+  await catalog.writeRulesAndTemplatesCatalog(store);
 
   return true;
 }
@@ -530,8 +530,8 @@ export async function createAcceptanceCriteriaPreset(input: {
   description?: string;
   taskType: string;
   criteria?: string[];
-}) {
-  const store = await getCustomStore();
+}, catalog = defaultTemplateCatalog) {
+  const store = await catalog.readRulesAndTemplatesCatalog();
 
   const preset: AcceptanceCriteriaPreset = {
     id: `custom.criteria.${crypto.randomUUID()}`,
@@ -545,21 +545,22 @@ export async function createAcceptanceCriteriaPreset(input: {
   };
 
   store.acceptanceCriteriaPresets.push(preset);
-  await writeRulesAndTemplatesStore(store);
+  await catalog.writeRulesAndTemplatesCatalog(store);
 
   return preset;
 }
 
 export async function updateAcceptanceCriteriaPreset(
   id: string,
-  input: Partial<AcceptanceCriteriaPreset>
+  input: Partial<AcceptanceCriteriaPreset>,
+  catalog = defaultTemplateCatalog
 ) {
   const builtInIds = new Set(
     BUILT_IN_ACCEPTANCE_CRITERIA_PRESETS.map((preset) => preset.id)
   );
   ensureNotBuiltin(id, builtInIds, "acceptance criteria preset");
 
-  const store = await getCustomStore();
+  const store = await catalog.readRulesAndTemplatesCatalog();
   const index = store.acceptanceCriteriaPresets.findIndex(
     (preset) => preset.id === id
   );
@@ -589,18 +590,19 @@ export async function updateAcceptanceCriteriaPreset(
   };
 
   store.acceptanceCriteriaPresets[index] = updated;
-  await writeRulesAndTemplatesStore(store);
+  await catalog.writeRulesAndTemplatesCatalog(store);
 
   return updated;
 }
 
-export async function deleteAcceptanceCriteriaPreset(id: string) {
+export async function deleteAcceptanceCriteriaPreset(id: string, catalog = defaultTemplateCatalog) {
   const builtInIds = new Set(
     BUILT_IN_ACCEPTANCE_CRITERIA_PRESETS.map((preset) => preset.id)
   );
   ensureNotBuiltin(id, builtInIds, "acceptance criteria preset");
 
-  const profiles = await getRuleProfiles();
+  const store = await catalog.readRulesAndTemplatesCatalog();
+  const profiles = composeRulesAndTemplatesCatalog(store).ruleProfiles;
   const usedByProfiles = profiles.filter(
     (profile) => profile.acceptanceCriteriaPresetId === id
   );
@@ -612,7 +614,6 @@ export async function deleteAcceptanceCriteriaPreset(id: string) {
     );
   }
 
-  const store = await getCustomStore();
   const nextPresets = store.acceptanceCriteriaPresets.filter(
     (preset) => preset.id !== id
   );
@@ -622,7 +623,7 @@ export async function deleteAcceptanceCriteriaPreset(id: string) {
   }
 
   store.acceptanceCriteriaPresets = nextPresets;
-  await writeRulesAndTemplatesStore(store);
+  await catalog.writeRulesAndTemplatesCatalog(store);
 
   return true;
 }
@@ -634,14 +635,14 @@ export async function createRuleProfile(input: {
   enabledRuleIds?: string[];
   customRules?: string[];
   acceptanceCriteriaPresetId?: string | null;
-}) {
-  await validateRuleIds(input.enabledRuleIds ?? []);
+}, catalog = defaultTemplateCatalog) {
+  await validateRuleIds(input.enabledRuleIds ?? [], catalog);
 
   if (input.acceptanceCriteriaPresetId) {
-    await ensureAcceptanceCriteriaPresetExists(input.acceptanceCriteriaPresetId);
+    await ensureAcceptanceCriteriaPresetExists(input.acceptanceCriteriaPresetId, catalog);
   }
 
-  const store = await getCustomStore();
+  const store = await catalog.readRulesAndTemplatesCatalog();
 
   const profile: RuleProfile = {
     id: `custom.profile.${crypto.randomUUID()}`,
@@ -657,24 +658,24 @@ export async function createRuleProfile(input: {
   };
 
   store.ruleProfiles.push(profile);
-  await writeRulesAndTemplatesStore(store);
+  await catalog.writeRulesAndTemplatesCatalog(store);
 
   return profile;
 }
 
-export async function updateRuleProfile(id: string, input: Partial<RuleProfile>) {
+export async function updateRuleProfile(id: string, input: Partial<RuleProfile>, catalog = defaultTemplateCatalog) {
   const builtInIds = new Set(BUILT_IN_RULE_PROFILES.map((profile) => profile.id));
   ensureNotBuiltin(id, builtInIds, "rule profile");
 
   if (input.enabledRuleIds) {
-    await validateRuleIds(input.enabledRuleIds);
+    await validateRuleIds(input.enabledRuleIds, catalog);
   }
 
   if (input.acceptanceCriteriaPresetId) {
-    await ensureAcceptanceCriteriaPresetExists(input.acceptanceCriteriaPresetId);
+    await ensureAcceptanceCriteriaPresetExists(input.acceptanceCriteriaPresetId, catalog);
   }
 
-  const store = await getCustomStore();
+  const store = await catalog.readRulesAndTemplatesCatalog();
   const index = store.ruleProfiles.findIndex((profile) => profile.id === id);
 
   if (index === -1) {
@@ -711,16 +712,16 @@ export async function updateRuleProfile(id: string, input: Partial<RuleProfile>)
   };
 
   store.ruleProfiles[index] = updated;
-  await writeRulesAndTemplatesStore(store);
+  await catalog.writeRulesAndTemplatesCatalog(store);
 
   return updated;
 }
 
-export async function deleteRuleProfile(id: string) {
+export async function deleteRuleProfile(id: string, catalog = defaultTemplateCatalog) {
   const builtInIds = new Set(BUILT_IN_RULE_PROFILES.map((profile) => profile.id));
   ensureNotBuiltin(id, builtInIds, "rule profile");
 
-  const store = await getCustomStore();
+  const store = await catalog.readRulesAndTemplatesCatalog();
   const nextProfiles = store.ruleProfiles.filter((profile) => profile.id !== id);
 
   if (nextProfiles.length === store.ruleProfiles.length) {
@@ -728,13 +729,13 @@ export async function deleteRuleProfile(id: string) {
   }
 
   store.ruleProfiles = nextProfiles;
-  await writeRulesAndTemplatesStore(store);
+  await catalog.writeRulesAndTemplatesCatalog(store);
 
   return true;
 }
 
-async function validateRuleIds(ruleIds: string[]) {
-  assertRuleIds(ruleIds, await getRuleItems());
+async function validateRuleIds(ruleIds: string[], catalog: typeof defaultTemplateCatalog) {
+  assertRuleIds(ruleIds, composeRulesAndTemplatesCatalog(await catalog.readRulesAndTemplatesCatalog()).ruleItems);
 }
 
 function assertRuleIds(ruleIds: string[], allRules: RuleItem[]) {
@@ -749,8 +750,8 @@ function assertRuleIds(ruleIds: string[], allRules: RuleItem[]) {
   }
 }
 
-async function ensureAcceptanceCriteriaPresetExists(presetId: string) {
-  const presets = await getAcceptanceCriteriaPresets();
+async function ensureAcceptanceCriteriaPresetExists(presetId: string, catalog: typeof defaultTemplateCatalog) {
+  const presets = composeRulesAndTemplatesCatalog(await catalog.readRulesAndTemplatesCatalog()).acceptanceCriteriaPresets;
 
   if (!presets.some((preset) => preset.id === presetId)) {
     throw new RulesServiceError(`Acceptance criteria preset not found: ${presetId}.`, 404);

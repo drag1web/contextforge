@@ -74,7 +74,9 @@ export class ApiRequestError extends Error {
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const error = (code: string, status: number) => {
     const ru = window.document.documentElement.lang.toLowerCase().startsWith("ru");
-    const message = status === 403
+    const message = code === "desktop_catalog_conflict"
+      ? (ru ? "Элемент используется в каталоге или достигнут лимит." : "The entry is in use or the catalog limit has been reached.")
+      : status === 403
       ? (ru ? "Операция недоступна в сеансе чтения." : "Operation unavailable in the READ session.")
       : (ru ? "Локальный backend недоступен." : "The local backend is unavailable.");
     return new ApiRequestError(message, status, { code });
@@ -395,12 +397,17 @@ export async function getProjectMemories(
   return data.memories;
 }
 
+function projectNotePath(projectId: number, memoryId?: number) {
+  const path = "/projects/" + projectId + (window.contextforge?.readonlyBackend ? "/notes" : "/memories");
+  return memoryId === undefined ? path : path + "/" + memoryId;
+}
+
 export async function createProjectMemory(
   projectId: number,
   input: ProjectMemoryInput,
 ): Promise<ProjectMemory> {
   const data = await request<{ ok: true; memory: ProjectMemory }>(
-    `/projects/${projectId}/memories`,
+    projectNotePath(projectId),
     {
       method: "POST",
       body: JSON.stringify(input),
@@ -416,7 +423,7 @@ export async function updateProjectMemory(
   input: Partial<ProjectMemoryInput>,
 ): Promise<ProjectMemory> {
   const data = await request<{ ok: true; memory: ProjectMemory }>(
-    `/projects/${projectId}/memories/${memoryId}`,
+    projectNotePath(projectId, memoryId),
     {
       method: "PATCH",
       body: JSON.stringify(input),
@@ -430,7 +437,7 @@ export async function deleteProjectMemory(
   projectId: number,
   memoryId: number,
 ): Promise<void> {
-  await request<{ ok: true }>(`/projects/${projectId}/memories/${memoryId}`, {
+  await request<{ ok: true }>(projectNotePath(projectId, memoryId), {
     method: "DELETE",
   });
 }
@@ -558,20 +565,27 @@ export async function transitionTaskPackRevisionReview(
   });
 }
 
+function desktopDraftPath(id?: string) {
+  const root = window.contextforge?.readonlyBackend ? "/desktop-drafts" : "/task-pack-drafts";
+  return id ? root + "/" + encodeURIComponent(id) : root;
+}
+
 export async function listActiveTaskPackDrafts(
   projectId?: number,
 ): Promise<TaskPackPersistedDraftSummary[]> {
   const query = new URLSearchParams({ state: "active" });
   if (projectId !== undefined) query.set("projectId", String(projectId));
   const data = await request<{ ok: true; drafts: TaskPackPersistedDraftSummary[] }>(
-    `/task-pack-drafts?${query.toString()}`,
+    window.contextforge?.readonlyBackend
+      ? (projectId === undefined ? desktopDraftPath() : desktopDraftPath() + "/project/" + projectId)
+      : `/task-pack-drafts?${query.toString()}`,
   );
   return data.drafts;
 }
 
 export async function getTaskPackDraft(draftId: string): Promise<TaskPackPersistedDraftView> {
   const data = await request<{ ok: true; draft: TaskPackPersistedDraftView }>(
-    `/task-pack-drafts/${encodeURIComponent(draftId)}`,
+    desktopDraftPath(draftId),
   );
   return data.draft;
 }
@@ -586,7 +600,7 @@ export async function createTaskPackDraft(
     content: input.content,
   };
   const data = await request<{ ok: true; draft: TaskPackPersistedDraftView }>(
-    "/task-pack-drafts",
+    desktopDraftPath(),
     { method: "POST", body: JSON.stringify(body) },
   );
   return data.draft;
@@ -601,7 +615,7 @@ export async function updateTaskPackDraft(
     content: input.content,
   };
   const data = await request<{ ok: true; draft: TaskPackPersistedDraftView }>(
-    `/task-pack-drafts/${encodeURIComponent(draftId)}`,
+    desktopDraftPath(draftId),
     { method: "PATCH", body: JSON.stringify(body) },
   );
   return data.draft;
@@ -613,7 +627,7 @@ export async function discardTaskPackDraft(
 ): Promise<TaskPackPersistedDraftView> {
   const body: DiscardTaskPackDraftRequest = { expectedDraftVersion };
   const data = await request<{ ok: true; draft: TaskPackPersistedDraftView }>(
-    `/task-pack-drafts/${encodeURIComponent(draftId)}/discard`,
+    desktopDraftPath(draftId) + "/discard",
     { method: "POST", body: JSON.stringify(body) },
   );
   return data.draft;
@@ -987,6 +1001,13 @@ export async function getRuleProfilesCatalog(): Promise<RuleProfilesCatalog> {
   };
 }
 
+function catalogWritePath(kind: "profiles" | "rules" | "criteria", id?: string) {
+  const root = window.contextforge?.readonlyBackend
+    ? "/catalog/" + kind
+    : "/rule-profiles" + (kind === "profiles" ? "" : "/" + kind);
+  return id ? root + "/" + id : root;
+}
+
 export async function createRuleProfile(input: {
   name: string;
   description?: string;
@@ -996,7 +1017,7 @@ export async function createRuleProfile(input: {
   acceptanceCriteriaPresetId?: string | null;
 }): Promise<RuleProfile> {
   const data = await request<{ ok: true; ruleProfile: RuleProfile }>(
-    "/rule-profiles",
+    catalogWritePath("profiles"),
     {
       method: "POST",
       body: JSON.stringify(input),
@@ -1021,7 +1042,7 @@ export async function updateRuleProfile(
   >,
 ): Promise<RuleProfile> {
   const data = await request<{ ok: true; ruleProfile: RuleProfile }>(
-    `/rule-profiles/${id}`,
+    catalogWritePath("profiles", id),
     {
       method: "PUT",
       body: JSON.stringify(input),
@@ -1032,7 +1053,7 @@ export async function updateRuleProfile(
 }
 
 export async function deleteRuleProfile(id: string): Promise<void> {
-  await request<{ ok: true }>(`/rule-profiles/${id}`, {
+  await request<{ ok: true }>(catalogWritePath("profiles", id), {
     method: "DELETE",
   });
 }
@@ -1044,7 +1065,7 @@ export async function createRuleItem(input: {
   content: string;
 }): Promise<RuleItem> {
   const data = await request<{ ok: true; ruleItem: RuleItem }>(
-    "/rule-profiles/rules",
+    catalogWritePath("rules"),
     {
       method: "POST",
       body: JSON.stringify(input),
@@ -1059,7 +1080,7 @@ export async function updateRuleItem(
   input: Partial<Pick<RuleItem, "title" | "description" | "category" | "content">>,
 ): Promise<RuleItem> {
   const data = await request<{ ok: true; ruleItem: RuleItem }>(
-    `/rule-profiles/rules/${id}`,
+    catalogWritePath("rules", id),
     {
       method: "PUT",
       body: JSON.stringify(input),
@@ -1070,7 +1091,7 @@ export async function updateRuleItem(
 }
 
 export async function deleteRuleItem(id: string): Promise<void> {
-  await request<{ ok: true }>(`/rule-profiles/rules/${id}`, {
+  await request<{ ok: true }>(catalogWritePath("rules", id), {
     method: "DELETE",
   });
 }
@@ -1084,7 +1105,7 @@ export async function createAcceptanceCriteriaPreset(input: {
   const data = await request<{
     ok: true;
     acceptanceCriteriaPreset: AcceptanceCriteriaPreset;
-  }>("/rule-profiles/criteria", {
+  }>(catalogWritePath("criteria"), {
     method: "POST",
     body: JSON.stringify(input),
   });
@@ -1101,7 +1122,7 @@ export async function updateAcceptanceCriteriaPreset(
   const data = await request<{
     ok: true;
     acceptanceCriteriaPreset: AcceptanceCriteriaPreset;
-  }>(`/rule-profiles/criteria/${id}`, {
+  }>(catalogWritePath("criteria", id), {
     method: "PUT",
     body: JSON.stringify(input),
   });
@@ -1110,7 +1131,7 @@ export async function updateAcceptanceCriteriaPreset(
 }
 
 export async function deleteAcceptanceCriteriaPreset(id: string): Promise<void> {
-  await request<{ ok: true }>(`/rule-profiles/criteria/${id}`, {
+  await request<{ ok: true }>(catalogWritePath("criteria", id), {
     method: "DELETE",
   });
 }

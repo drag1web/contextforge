@@ -409,10 +409,6 @@ function CatalogFilterButton({
   );
 }
 
-function canManageCatalog(kind: CatalogEntity["kind"]) {
-  return !window.contextforge?.readonlyBackend || kind === "template";
-}
-
 function ActionMenu({
   entity,
   c,
@@ -501,7 +497,7 @@ function ActionMenu({
             </button>
             <button
               type="button"
-              disabled={!canManageCatalog(entity.kind)}
+
               onClick={() => run(onDuplicate)}
               className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs text-neutral-300 transition hover:bg-white hover:text-black"
             >
@@ -511,7 +507,7 @@ function ActionMenu({
             {!isBuiltin(entity) ? (
               <button
                 type="button"
-                disabled={!canManageCatalog(entity.kind)}
+
                 onClick={() => run(onEdit)}
                 className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs text-neutral-300 transition hover:bg-white hover:text-black"
               >
@@ -532,7 +528,7 @@ function ActionMenu({
                 <div className="my-1 border-t border-neutral-900" />
                 <button
                   type="button"
-                  disabled={!canManageCatalog(entity.kind)}
+
                   onClick={() => run(onDelete)}
                   className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs text-red-200 transition hover:bg-red-500/10"
                 >
@@ -713,12 +709,10 @@ const EmptyCatalog = forwardRef(function EmptyCatalog({
   c,
   custom,
   onCreate,
-  readOnly,
 }: {
   c: TemplatesStudioCopy;
   custom: boolean;
   onCreate: () => void;
-  readOnly: boolean;
 }, ref: ForwardedRef<HTMLDivElement>) {
   return (
     <div ref={ref} className="grid min-h-[360px] place-items-center rounded-[1.4rem] border border-dashed border-neutral-800 bg-black/25 p-8 text-center">
@@ -732,7 +726,7 @@ const EmptyCatalog = forwardRef(function EmptyCatalog({
         <p className="mt-2 text-sm leading-6 text-neutral-600">
           {custom ? c.emptyCustomDescription : c.emptyDescription}
         </p>
-        <Button variant="primary" className="mt-5" disabled={readOnly} onClick={onCreate}>
+        <Button variant="primary" className="mt-5" onClick={onCreate}>
           <Plus size={15} />
           {c.create}
         </Button>
@@ -881,12 +875,12 @@ function Inspector({
             {entityDescription}
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
-            <Button variant="primary" disabled={!canManageCatalog(entity.kind)} onClick={() => onDuplicate(entity)}>
+            <Button variant="primary" onClick={() => onDuplicate(entity)}>
               <Copy size={14} />
               {c.duplicate}
             </Button>
             {!entity.data.isBuiltin ? (
-              <Button variant="secondary" disabled={!canManageCatalog(entity.kind)} onClick={() => onEdit(entity)}>
+              <Button variant="secondary" onClick={() => onEdit(entity)}>
                 <Pencil size={14} />
                 {c.edit}
               </Button>
@@ -894,7 +888,7 @@ function Inspector({
             {!entity.data.isBuiltin ? (
               <button
                 type="button"
-                disabled={!canManageCatalog(entity.kind)}
+
                 onClick={() => onDelete(entity)}
                 className="grid size-10 place-items-center rounded-xl border border-red-400/15 bg-red-500/[0.035] text-red-200 transition hover:border-red-300/35 hover:bg-red-500/10"
                 aria-label={c.delete}
@@ -2269,9 +2263,6 @@ export function TemplatesPage() {
               <p className="mt-2 max-w-3xl text-sm leading-6 text-neutral-600">
                 {c.description}
               </p>
-              {!canManageCatalog(kindForTab(activeTab)) && <p className="mt-2 text-xs text-neutral-400">
-                {i18n.t("localTaskPack.catalogReadOnly")}
-              </p>}
             </div>
           </div>
 
@@ -2290,7 +2281,7 @@ export function TemplatesPage() {
               )}
               {loading ? c.refreshing : c.refresh}
             </Button>
-            <Button variant="primary" disabled={!canManageCatalog(kindForTab(activeTab))} onClick={() => openCreate()}>
+            <Button variant="primary" onClick={() => openCreate()}>
               <Plus size={15} />
               {createLabel}
             </Button>
@@ -2470,7 +2461,6 @@ export function TemplatesPage() {
             <AnimatePresence mode="popLayout" initial={false}>
               {filteredEntities.length === 0 ? (
                 <EmptyCatalog
-                  readOnly={!canManageCatalog(kindForTab(activeTab))}
                   key="empty"
                   c={c}
                   custom={sourceFilter === "custom"}

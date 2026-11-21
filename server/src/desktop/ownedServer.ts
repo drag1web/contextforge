@@ -4,9 +4,16 @@ import { randomInt } from "node:crypto";
 import { z } from "zod";
 import { allowedRequest } from "../../../packages/shared/src/desktopTransport.cjs";
 import { scanAdmittedProject, type ProjectScanResult, type ScannedProject } from "../scanner/projectScanner.js";
+import { registerLocalDrafts } from "./localDrafts.js";
+import { TaskPackDraftApplicationError } from "../taskPacks/taskPackDraftApplicationService.js";
+import { registerLocalCatalog } from "./localCatalog.js";
 import { createSession } from "./session.js";
-import { createLocalTaskPacks, isLocalTaskPack } from "./localTaskPacks.js";
-import { composeRulesAndTemplatesCatalog, createTemplate, updateTemplate, deleteTemplate } from "../rules/rulesService.js";
+import { registerTaskPackWorkflowRoutes } from "../routes/taskPackWorkflowRoutes.js";
+import { createTaskPackApplicationService, TaskPackWorkflowApplicationError } from "../taskPacks/taskPackApplicationService.js";
+import { createTaskPackRevisionHistoryApplicationService } from "../taskPacks/taskPackRevisionHistoryApplicationService.js";
+import { registerTaskPackRevisionHistoryRoutes } from "../routes/taskPackRevisionHistoryRoutes.js";
+import { createLocalTaskPacks, isLocalTaskPack, isReviewedRevision } from "./localTaskPacks.js";
+import { composeRulesAndTemplatesCatalog, createTemplate, updateTemplate, deleteTemplate, RulesServiceError } from "../rules/rulesService.js";
 import { createDesktopTaskPackAnalysis } from "./taskPackAnalysis.js";
 import type { AppSettings } from "../settings/settingsService.js";
 import { SqliteStorageAdapter } from "../storage/SqliteStorageAdapter.js";
@@ -31,6 +38,13 @@ const templateBody = z.object({
   content: z.string().trim().min(20).max(20_000),
 }).strict();
 const templateUpdate = templateBody.partial().refine(value => Object.keys(value).length > 0);
+const projectNote = z.object({
+  title: z.string().trim().min(1).max(120),
+  content: z.string().trim().min(1).max(1200),
+  category: z.enum(["architecture", "do_not_change", "style", "verification", "workflow", "custom"]),
+  isEnabled: z.boolean().optional(),
+}).strict();
+const projectNoteUpdate = projectNote.partial().refine(value => Object.keys(value).length > 0);
 
 interface SessionProject extends ScannedProject {
   id: number;
@@ -189,6 +203,20 @@ export async function startOwnedServer(init: { credential: string; instance: str
     await runSqliteOperation(db, () => deleteTemplate(key, db));
     res.json({ ok: true });
   });
+  registerLocalCatalog(app, db);
+  async function draftProject(sessionId: number) {
+    const selected = projects.get(sessionId), storageId = durableIds.get(sessionId);
+    if (!selected || storageId === undefined || !await access.isApproved(selected.localPath) || projects.get(sessionId) !== selected) return null;
+    return { sessionId, storageId };
+  }
+  registerLocalDrafts(app, db, {
+    bySessionId: draftProject,
+    byStorageId: async storageId => {
+      const pair = [...durableIds].find(([, id]) => id === storageId);
+      return pair ? draftProject(pair[0]) : null;
+    },
+    active: async () => (await Promise.all([...projects.keys()].map(draftProject))).filter(value => value !== null),
+  });
   app.get("/api/rule-profiles", async (_req, res) => {
     const { ruleProfiles, ruleItems, acceptanceCriteriaPresets } = composeRulesAndTemplatesCatalog(await db.readRulesAndTemplatesCatalog());
     res.json({ ok: true, ruleProfiles, ruleItems, acceptanceCriteriaPresets });
@@ -199,6 +227,38 @@ export async function startOwnedServer(init: { credential: string; instance: str
     // describes automated generation and has no local equivalent.
     res.json({ ok: true, taskPacks: local.map(pack => ({ ...pack, generationRecipe: null })) });
   });
+  const historyRouter = express.Router();
+  registerTaskPackRevisionHistoryRoutes(historyRouter, createTaskPackRevisionHistoryApplicationService({
+    getTaskPackRevisionHistorySnapshot: packId => runSqliteOperation(db, async () => {
+      const pack = await db.getTaskPackCurrentRecordById(packId);
+      if (!pack || !isLocalTaskPack(pack)) return null;
+      const snapshot = await db.getTaskPackRevisionHistorySnapshot(packId);
+      if (!snapshot || snapshot.revisions.length > 128 || !snapshot.revisions.every(item => isReviewedRevision(item.revision))) {
+        throw new Error("desktop_revision_history_invalid");
+      }
+      return snapshot;
+    }),
+  }));
+  const workflow = createTaskPackApplicationService(db);
+  async function isReviewedPack(id: number) {
+    const pack = await db.getTaskPackCurrentRecordById(id);
+    return Boolean(pack && isLocalTaskPack(pack));
+  }
+  registerTaskPackWorkflowRoutes(historyRouter, {
+    getCurrentTaskPackWorkflowState: packId => runSqliteOperation(db, async () =>
+      await isReviewedPack(packId) ? workflow.getCurrentTaskPackWorkflowState(packId) : null),
+    listCurrentTaskPackWorkflowSummaries: () => runSqliteOperation(db, async () => {
+      const local = new Set((await db.listTaskPackCurrentRecords()).filter(isLocalTaskPack).map(pack => pack.id));
+      return (await workflow.listCurrentTaskPackWorkflowSummaries()).filter(item => local.has(item.taskPackId));
+    }),
+    transitionTaskPackLifecycle: input => runSqliteOperation(db, async () => {
+      if (input.action !== "archive" && input.action !== "unarchive") throw new TaskPackWorkflowApplicationError("TASK_PACK_WORKFLOW_INVALID");
+      if (!await isReviewedPack(input.taskPackId)) throw new TaskPackWorkflowApplicationError("TASK_PACK_LIFECYCLE_NOT_FOUND");
+      return workflow.transitionTaskPackLifecycle(input);
+    }),
+    transitionTaskPackRevisionReview: async () => { throw new Error("desktop_workflow_denied"); },
+  });
+  app.use("/api/task-packs", historyRouter);
   app.post("/api/projects/:id/rescan", async (req, res) => {
     z.object({}).strict().parse(req.body);
     const project = projectOf(Number(req.params.id));
@@ -218,6 +278,37 @@ export async function startOwnedServer(init: { credential: string; instance: str
     const head = await access.readGitHead(project.localPath);
     if (projects.get(project.id) !== project) throw new Error("desktop_project_denied");
     res.json({ ok: true, head });
+  });
+  async function withProjectNotes<T>(key: string, operation: (storageId: number) => Promise<T>) {
+    const project = projectOf(Number(key));
+    const storageId = durableIds.get(project.id);
+    return runSqliteOperation(db, async () => {
+      if (storageId === undefined || !await access.isApproved(project.localPath) || projects.get(project.id) !== project) {
+        throw new Error("desktop_project_denied");
+      }
+      return operation(storageId);
+    });
+  }
+  app.post("/api/projects/:id/notes", async (req, res) => {
+    const input = projectNote.parse(req.body);
+    const memory = await withProjectNotes(req.params.id, async projectId => {
+      if ((await db.listProjectMemories(projectId)).length >= 256) throw new Error("desktop_note_limit");
+      return db.createProjectMemory({ projectId, ...input });
+    });
+    res.json({ ok: true, memory: { ...memory, projectId: Number(req.params.id) } });
+  });
+  app.patch("/api/projects/:id/notes/:memoryId", async (req, res) => {
+    const input = projectNoteUpdate.parse(req.body), memoryId = id.parse(Number(req.params.memoryId));
+    const memory = await withProjectNotes(req.params.id, projectId => db.updateProjectMemory(projectId, memoryId, input));
+    if (!memory) throw new Error("desktop_note_unavailable");
+    res.json({ ok: true, memory: { ...memory, projectId: Number(req.params.id) } });
+  });
+  app.delete("/api/projects/:id/notes/:memoryId", async (req, res) => {
+    const memoryId = id.parse(Number(req.params.memoryId));
+    if (!await withProjectNotes(req.params.id, projectId => db.deleteProjectMemory(projectId, memoryId))) {
+      throw new Error("desktop_note_unavailable");
+    }
+    res.json({ ok: true });
   });
   app.get("/api/projects/:id/memories", async (req, res) => {
     const project = projectOf(Number(req.params.id));
@@ -270,6 +361,15 @@ export async function startOwnedServer(init: { credential: string; instance: str
   });
   app.use((_req, res) => res.status(403).json(unavailable()));
   app.use((_error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    if (_error instanceof TaskPackDraftApplicationError) {
+      const status = _error.code === "TASK_PACK_DRAFT_CONFLICT" ? 409 : _error.code === "TASK_PACK_DRAFT_NOT_FOUND" ? 404 : 403;
+      res.status(status).json({ ok: false, code: _error.code });
+      return;
+    }
+    if (_error instanceof RulesServiceError && _error.statusCode === 409) {
+      res.status(409).json({ ok: false, code: "desktop_catalog_conflict" });
+      return;
+    }
     res.status(403).json(denied());
   });
 

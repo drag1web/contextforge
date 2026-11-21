@@ -140,12 +140,13 @@ class OwnedBackend {
   previewTaskPack(payload) { return this.#control("task-pack-preview", { payload }); }
   taskPackCandidates(projectId) { return this.#control("task-pack-candidates", { payload: { projectId } }); }
   prepareTaskPack(payload) { return this.#control("task-pack-prepare", { payload }); }
+  prepareTaskPackRevision(payload) { return this.#control("task-pack-prepare-revision", { payload }); }
   describeTaskPack(draftId) { return this.#control("task-pack-describe", { payload: { draftId } }); }
   saveTaskPackFromHost(draftId, documentSha256) {
     return this.#control("task-pack-save", { payload: { draftId, documentSha256 } });
   }
-  readSavedTaskPack(packId) { return this.#control("task-pack-saved", { payload: { packId } }); }
-  taskPackExportInfo(packId) { return this.#control("task-pack-export", { payload: { packId } }); }
+  readSavedTaskPack(packId, revisionId) { return this.#control("task-pack-saved", { payload: { packId, ...(revisionId !== undefined && { revisionId }) } }); }
+  taskPackExportInfo(packId, revisionId) { return this.#control("task-pack-export", { payload: { packId, ...(revisionId !== undefined && { revisionId }) } }); }
   #terminate(child) {
     const previous = this.#terminations.get(child); if (previous) return previous;
     const work = new Promise((resolve, reject) => {

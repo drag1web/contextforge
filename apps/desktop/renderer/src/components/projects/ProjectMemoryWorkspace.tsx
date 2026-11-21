@@ -126,7 +126,7 @@ function MemoryForm({
           value={value.content}
           onChange={(event) => onChange({ ...value, content: event.target.value })}
           rows={4}
-          placeholder={t("contextBuilder.memoryContentPlaceholder")}
+          placeholder={t(window.contextforge?.readonlyBackend ? "contextBuilder.desktopMemoryPlaceholder" : "contextBuilder.memoryContentPlaceholder")}
           className="mt-2 w-full resize-none rounded-2xl border border-neutral-900 bg-black/55 px-4 py-3 text-sm leading-6 text-white outline-none transition placeholder:text-neutral-700 hover:border-neutral-800 focus:border-white/40 focus:ring-4 focus:ring-white/5"
         />
       </label>
@@ -182,6 +182,7 @@ export function ProjectMemoryWorkspace({
   const [filter, setFilter] = useState<MemoryFilter>("all");
   const [isComposerOpen, setIsComposerOpen] = useState(false);
   const [draft, setDraft] = useState<ProjectMemoryInput>(EMPTY_FORM);
+  const [mutationFailed, setMutationFailed] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editDraft, setEditDraft] = useState<ProjectMemoryInput>(EMPTY_FORM);
 
@@ -207,24 +208,25 @@ export function ProjectMemoryWorkspace({
     },
   ];
 
-  async function handleCreate() {
-    await onCreate({
-      ...draft,
-      title: draft.title.trim(),
-      content: draft.content.trim(),
-    });
-    setDraft(EMPTY_FORM);
-    setIsComposerOpen(false);
+  async function mutate(action: () => Promise<void>) {
+    setMutationFailed(false);
+    try { await action(); } catch { setMutationFailed(true); }
   }
 
-  async function handleSave(memoryId: number) {
-    await onUpdate(memoryId, {
-      ...editDraft,
-      title: editDraft.title.trim(),
-      content: editDraft.content.trim(),
+  function handleCreate() {
+    return mutate(async () => {
+      await onCreate({ ...draft, title: draft.title.trim(), content: draft.content.trim() });
+      setDraft(EMPTY_FORM);
+      setIsComposerOpen(false);
     });
-    setEditingId(null);
-    setEditDraft(EMPTY_FORM);
+  }
+
+  function handleSave(memoryId: number) {
+    return mutate(async () => {
+      await onUpdate(memoryId, { ...editDraft, title: editDraft.title.trim(), content: editDraft.content.trim() });
+      setEditingId(null);
+      setEditDraft(EMPTY_FORM);
+    });
   }
 
   function startEdit(memory: ProjectMemory) {
@@ -239,6 +241,7 @@ export function ProjectMemoryWorkspace({
 
   return (
     <div className="space-y-4">
+      {mutationFailed && <p role="alert" className="text-sm text-neutral-300">{t("contextBuilder.memoryMutationFailed")}</p>}
       <section className="rounded-[1.6rem] border border-neutral-900 bg-black/35 p-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex min-w-0 items-start gap-3">
@@ -253,7 +256,7 @@ export function ProjectMemoryWorkspace({
                 {t("contextBuilder.memoryWorkspaceTitle")}
               </h3>
               <p className="mt-1 max-w-3xl text-sm leading-6 text-neutral-500">
-                {t("contextBuilder.memoryWorkspaceDescription")}
+                {t(window.contextforge?.readonlyBackend ? "contextBuilder.desktopMemoryDescription" : "contextBuilder.memoryWorkspaceDescription")}
               </p>
             </div>
           </div>
@@ -398,7 +401,7 @@ export function ProjectMemoryWorkspace({
                           ? t("contextBuilder.memoryDisable")
                           : t("contextBuilder.memoryEnable"),
                         icon: memory.isEnabled ? <CircleOff size={14} /> : <CheckCircle2 size={14} />,
-                        onClick: () => void onUpdate(memory.id, { isEnabled: !memory.isEnabled }),
+                        onClick: () => void mutate(() => onUpdate(memory.id, { isEnabled: !memory.isEnabled })),
                         disabled: isLoading || readOnly,
                       },
                       {
@@ -410,7 +413,7 @@ export function ProjectMemoryWorkspace({
                       {
                         label: t("contextBuilder.memoryDelete"),
                         icon: <Trash2 size={14} />,
-                        onClick: () => void onDelete(memory.id),
+                        onClick: () => void mutate(() => onDelete(memory.id)),
                         disabled: isLoading || readOnly,
                       },
                     ]}
