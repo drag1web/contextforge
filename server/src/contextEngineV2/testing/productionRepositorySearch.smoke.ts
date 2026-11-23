@@ -72,6 +72,21 @@ async function differential(make = fixture, operation: Operation = "searchPaths"
   const expected = await createBaselineSearch(original)[operation]({ snapshotId: original.snapshot.id, query, limit });
   assert.deepEqual(actual, expected); return actual;
 }
+// Enumerated changes to the original contract. Assert the complete identified
+// results on each side. The original search and the strict differential above
+// are unchanged for every case outside this explicit revision.
+async function assertRevision(make: () => LiveRepositorySearchInput, operation: Operation, query: string,
+  productionPaths: readonly string[], historicalPaths: readonly string[]) {
+  for (const [factory, paths] of [[createLiveRepositorySearch, productionPaths], [createBaselineSearch, historicalPaths]] as const) {
+    const input=make();
+    const result=await factory(input)[operation]({snapshotId:input.snapshot.id,query,limit:20});
+    assert.deepEqual(result,paths.map(path=>{
+      const descriptor=input.snapshot.files.find(file=>file.normalizedPath===path);
+      assert(descriptor,path);
+      return {kind:"lead",snapshotId:input.snapshot.id,path,entityId:descriptor.id};
+    }));
+  }
+}
 const paths = (results: SearchResult[]) => results.map((item) => item.path);
 let scenarios = 0;
 async function check(name: string, run: () => void | Promise<void>) { await run(); scenarios += 1; process.stdout.write(`PASS ${name}\n`); }
@@ -99,15 +114,17 @@ await check("symbols exports and imports belong to symbol search exclusively", a
 await check("contentPreview role and unrelated metadata are not searched", async () => {
   for (const needle of ["preview-only", "service"]) for (const operation of operations) assert.deepEqual(await differential(fixture, operation, needle), []);
 });
-await check("production semanticFacts objects are NOT recursively stringified or flattened", async () => {
+await check("reviewed semantic declarations are indexed without traversing arbitrary objects", async () => {
   const make = () => fixture([file("src/inert.ts", { semanticFacts: { declarations: ["semantic-only"], references: [], assignments: [], objectProperties: [],
-    stateSymbols: [], translationKeys: [], translationEntries: [], routePaths: [] } })]);
-  assert.deepEqual(await differential(make, "searchText", "semantic-only"), []);
+    stateSymbols: [], translationKeys: [], translationEntries: [], routePaths: [],
+    symbolSyntax: { parser:"js-ts-lexical-v1", declarations:["out-of-channel"],references:[],imports:[],exports:[],symbols:[],moduleSpecifiers:[] } } })]);
+  await assertRevision(make,"searchText","semantic-only",["src/inert.ts"],[]);
+  assert.deepEqual(await differential(make,"searchText","out-of-channel"),[]);
 });
-await check("existing string/array scalar extraction is preserved for atypical semanticFacts", async () => {
+await check("production rejects out-of-schema scalar and array semantic facts", async () => {
   for (const value of ["semantic-only", ["semantic-only", 7, { private: "ignored-only" }]]) {
     const make = () => { const input = fixture(); input.inventory.files[0].semanticFacts = value as unknown as ProjectInventoryFile["semanticFacts"]; return input; };
-    assert.equal((await differential(make, "searchText", "semantic-only")).length, 1);
+    await assertRevision(make,"searchText","semantic-only",[],["src/inert.ts"]);
     assert.deepEqual(await differential(make, "searchText", "ignored-only"), []);
     for (const operation of ["searchPaths", "searchSymbols"] as const) assert.deepEqual(await differential(make, operation, "semantic-only"), []);
   }
@@ -143,37 +160,40 @@ await check("invalid limits retain empty results without coercion", async () => 
   for (const limit of [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, "4", null])
     assert.deepEqual(await differential(fixture, "searchPaths", "inert", limit as number), []);
 });
-await check("non-string query rejection is not converted into no-match", async () => {
-  for (const factory of [createLiveRepositorySearch, createBaselineSearch]) {
-    const input = fixture(); await assert.rejects(factory(input).searchPaths({ snapshotId: input.snapshot.id, query: 7 as unknown as string, limit: 10 }), TypeError);
-  }
+await check("malformed query is an empty production result and throws in the historical implementation", async () => {
+  const input=fixture();
+  const query={snapshotId:input.snapshot.id,query:7 as unknown as string,limit:10};
+  assert.deepEqual(await createLiveRepositorySearch(input).searchPaths(query),[]);
+  await assert.rejects(createBaselineSearch(input).searchPaths(query),TypeError);
 });
 await check("limits above 100 cap results only after traversal and sorting", async () => {
   const make = () => fixture(Array.from({ length: 130 }, (_, index) => file(`src/inert-${String(index).padStart(3, "0")}.ts`)).reverse());
   const result = await differential(make, "searchPaths", "inert", 1000); assert.equal(result.length, 100); assert.equal(result[0].path, "src/inert-000.ts");
   assert.equal((await differential(make, "searchPaths", "inert", 2)).length, 2);
 });
-await check("stable sorting uses existing localeCompare, not a replacement ranker", async () => {
+await check("production code-unit ordering is independent of the host locale", async () => {
   const names = ["src/z-inert.ts", "src/A-inert.ts", "src/a-inert.ts"];
-  assert.deepEqual(paths(await differential(() => fixture(names.map((name) => file(name))))), [...names].sort((a, b) => a.localeCompare(b)));
+  await assertRevision(()=>fixture(names.map(name=>file(name))),"searchPaths","inert",
+    [...names].sort(),[...names].sort((a,b)=>a.localeCompare(b)));
 });
 await check("multiple matching fields yield one lead per inventory row", async () => {
   const make = () => fixture([file("src/inert.ts", { symbols: ["inert", "inert"], imports: ["inert"], exports: ["inert"] })]);
   assert.equal((await differential(make, "searchSymbols")).length, 1);
 });
 await check("empty inventory returns empty results", async () => { assert.deepEqual(await differential(() => fixture([])), []); });
-await check("duplicate normalized inventory paths are not silently deduplicated", async () => {
+await check("duplicate inventory rows cannot produce repeated leads for the same descriptor", async () => {
   // Deliberately contradictory fixture, not a valid scanner/canonical snapshot.
   const make = () => { const input = fixture(); input.inventory.files.push(file("src\\inert.ts")); return input; };
-  const result = await differential(make); assert.equal(result.length, 2); assert.equal(result[0].entityId, result[1].entityId);
+  await assertRevision(make,"searchPaths","inert",["src/inert.ts"],["src/inert.ts","src/inert.ts"]);
 });
 await check("duplicate descriptor paths retain Map last-entry-wins behavior", async () => {
   const make = () => { const input = fixture(); input.snapshot.files.push({ ...input.snapshot.files[0], id: "file_last" as (typeof input.snapshot.files)[number]["id"] }); return input; };
   assert.equal((await differential(make))[0].entityId, "file_last");
 });
 await check("case-ambiguous paths retain distinct descriptor identities", async () => {
-  const result = await differential(() => fixture([file("src/Inert.ts"), file("src/inert.ts")]));
-  assert.equal(result.length, 2); assert.notEqual(result[0].entityId, result[1].entityId);
+  const names=["src/Inert.ts","src/inert.ts"];
+  await assertRevision(()=>fixture(names.map(name=>file(name))),"searchPaths","inert",
+    [...names].sort(),[...names].sort((a,b)=>a.localeCompare(b)));
 });
 await check("cancellation before search returns no partial leads", async () => {
   const make = () => { const input = fixture(); input.cancellation = { isCancellationRequested: () => true }; return input; };

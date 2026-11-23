@@ -1,5 +1,5 @@
-const SECRET_LIKE_PATTERNS = [
-  /\b(?:api|api[_-]?key|token|access[_-]?token|auth[_-]?token|password|passwd|secret|client[_-]?secret)\b\s*[:=]\s*["']?[^\s"',;}{]{6,}/iu,
+const CREDENTIAL_ASSIGNMENT = /\b(?:api|api[_-]?key|token|access[_-]?token|auth[_-]?token|password|passwd|secret|client[_-]?secret)\b\s*[:=]\s*["']?[^\s"',;}{]{6,}/iu;
+const OPAQUE_CREDENTIAL_PATTERNS = [
   /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/iu,
   /\bgh[pousr]_[A-Za-z0-9]{16,}\b/u,
   /\bsk-(?:proj-)?[A-Za-z0-9_-]{12,}\b/u,
@@ -38,7 +38,15 @@ function hasNonEmptyStructuredValue(value: unknown): boolean {
 }
 
 export function isSecretLikeSemanticLiteral(value: string): boolean {
-  return SECRET_LIKE_PATTERNS.some((pattern) => pattern.test(value));
+  return CREDENTIAL_ASSIGNMENT.test(value) || hasOpaqueCredentialMarker(value);
+}
+
+export function hasOpaqueCredentialMarker(value: string): boolean {
+  return OPAQUE_CREDENTIAL_PATTERNS.some((pattern) => pattern.test(value));
+}
+
+export function credentialAssignmentMatches(value: string): IterableIterator<RegExpMatchArray> {
+  return value.matchAll(new RegExp(CREDENTIAL_ASSIGNMENT.source, "giu"));
 }
 
 export function containsSecretLikeSemanticValue(

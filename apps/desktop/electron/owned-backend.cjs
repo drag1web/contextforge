@@ -124,7 +124,13 @@ class OwnedBackend {
     if (this.#state !== "ready" || !this.#child || this.#pending.size >= 32) throw new Error("desktop_disconnected");
     const child = this.#child, requestId = random();
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.#pending.delete(requestId); reject(new Error("desktop_control_timeout")); }, 7000);
+      const timer = setTimeout(() => {
+        this.#pending.delete(requestId);
+        if (type === "task-pack-understand" || type === "task-pack-preview") {
+          if (child.connected) child.send({ type: "cancel-analysis", requestId }, () => {});
+          reject(new Error("task_pack_timeout"));
+        } else reject(new Error("desktop_control_timeout"));
+      }, 7000);
       this.#pending.set(requestId, (error, value) => {
         clearTimeout(timer);
         if (this.#child !== child || this.#state !== "ready") reject(new Error("desktop_disconnected"));

@@ -11,7 +11,8 @@
     "packages/shared"
   ],
   "scripts": {
-    "dev": "node scripts/desktopDev.mjs",
+    "dev": "node scripts/desktopDev.mjs --default-local",
+    "dev:test": "node scripts/desktopDev.mjs --disposable-profile",
     "dev:server": "npm run dev -w @contextforge/server",
     "dev:renderer": "npm run dev -w @contextforge/renderer",
     "dev:electron": "node scripts/desktopDev.mjs",

@@ -56,7 +56,17 @@ interface SessionProject extends ScannedProject {
 // Defaults for the existing shell. Provider credentials and engine authority
 // are never part of the writable preference document.
 const preferencesKey = "desktop_shell_preferences";
+const composerLimit = z.number().int().min(3).max(24);
 const preferences = z.object({
+  defaultTargetTool: z.enum(["codex", "cursor", "claude", "gemini", "generic"]).optional(),
+  defaultTaskType: z.enum(["general", "ui", "backend", "fullstack", "build", "bugfix", "refactor", "docs", "tests"]).optional(),
+  taskUnderstandingInteractionMode: z.enum(["automatic", "balanced", "confirm_all"]).optional(),
+  contextQualityMode: z.enum(["advisory", "balanced", "strict"]).optional(),
+  selectorPipelineMode: z.enum(["legacy", "shadow_compare", "shadow_primary"]).optional(),
+  composerFileLimits: z.object({
+    default: composerLimit, ui: composerLimit, backend: composerLimit, fullstack: composerLimit,
+    build: composerLimit, bugfix: composerLimit, refactor: composerLimit, docs: composerLimit, tests: composerLimit,
+  }).strict().optional(),
   language: z.enum(["system", "en", "ru"]).optional(),
   sidebarShowDescriptions: z.boolean().optional(),
   focusModeBehavior: z.enum(["manual", "automatic"]).optional(),
@@ -64,18 +74,21 @@ const preferences = z.object({
   onboardingEnabled: z.boolean().optional(),
   onboardingShowEveryLaunch: z.boolean().optional(),
   onboardingCompleted: z.boolean().optional(),
+  taskbarActivity: z.boolean().optional(),
 }).strict();
-const shellSettings: AppSettings = Object.freeze({
+type OwnedSettings = AppSettings & { taskbarActivity: boolean };
+const shellSettings: OwnedSettings = Object.freeze({
   ollamaUrl: "", generationMode: "template", aiProvider: "ollama",
   defaultTargetTool: "codex", defaultTaskType: "general", defaultOllamaModel: null,
   openAiCompatibleBaseUrl: "", openAiCompatibleModel: null, openAiCompatibleApiKeyConfigured: false,
   anthropicBaseUrl: "", anthropicModel: null, anthropicApiKeyConfigured: false,
   geminiBaseUrl: "", geminiModel: null, geminiApiKeyConfigured: false,
   language: "system", theme: "dark", contextQualityMode: "balanced", selectorPipelineMode: "legacy",
-  contextComposerEngineMode: "legacy", taskUnderstandingInteractionMode: "balanced",
+  contextComposerEngineMode: "v2_primary", contextEnginePlannerMode: "deterministic",
+  taskUnderstandingInteractionMode: "balanced",
   composerFileLimits: { default: 8, ui: 7, backend: 8, fullstack: 10, build: 7, bugfix: 7, refactor: 8, docs: 6, tests: 7 },
   sidebarShowDescriptions: false, focusModeBehavior: "manual", workspaceDensity: "adaptive",
-  onboardingEnabled: true, onboardingShowEveryLaunch: true, onboardingCompleted: false,
+  onboardingEnabled: true, onboardingShowEveryLaunch: true, onboardingCompleted: false, taskbarActivity: true,
 });
 
 function fileReference(relative: string, sizeBytes: number) {
@@ -93,7 +106,7 @@ export async function startOwnedServer(init: { credential: string; instance: str
   const access = createProjectAccess();
   const projects = new Map<number, SessionProject>();
   const durableIds = new Map<number, number>();
-  const taskAnalysis = createDesktopTaskPackAnalysis(access, projectOf, shellSettings);
+  const taskAnalysis = createDesktopTaskPackAnalysis(access, projectOf, readSettings);
   const taskPacks = createLocalTaskPacks(db, access, key => {
     const project = projects.get(key), storageId = durableIds.get(key);
     return project && storageId !== undefined ? { name: project.name, localPath: project.localPath, storageId } : undefined;
@@ -180,8 +193,16 @@ export async function startOwnedServer(init: { credential: string; instance: str
     return preferences.parse(await db.getSettingValue<unknown>(preferencesKey, {}));
   }
 
+  async function readSettings(): Promise<OwnedSettings> {
+    return { ...shellSettings, ...await readPreferences() };
+  }
+
   app.get("/api/settings", async (_req, res) =>
-    res.json({ ok: true, settings: { ...shellSettings, ...await readPreferences() } }));
+    res.json({ ok: true, settings: await readSettings() }));
+  app.get("/api/settings/storage-status", async (_req, res) => {
+    const { currentVersion, latestVersion, status, pendingCount } = await db.getSchemaInfo();
+    res.json({ ok: true, storage: { driver: db.driver, currentVersion, latestVersion, status, pendingCount } });
+  });
   app.patch("/api/settings/preferences", async (req, res) => {
     const input = preferences.safeParse(req.body);
     if (!input.success || Object.keys(input.data).length === 0) {

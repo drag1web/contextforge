@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import type { Dirent } from "node:fs";
 import {
@@ -81,6 +82,8 @@ export interface ProjectInventoryFile {
     textHints: string[];
     semanticFacts?: ProjectInventorySemanticFacts;
     contentPreview?: string;
+    /** Raw digest from the current trusted Desktop acquisition, when present. */
+    sourceContentSha256?: string;
     sizeBytes: number;
     depth: number;
     canReadText: boolean;
@@ -767,7 +770,7 @@ function redactSensitiveText(content: string) {
         .replace(/\b(postgres(?:ql)?:\/\/)[^\s@]+@[^\s"')`]+/gi, "$1<redacted>@<host>");
 }
 
-async function analyzeTextFile(absolutePath: string, relativePath: string, sizeBytes: number, canReadText: boolean, source?: QualifiedInMemoryRepositorySource, reader?: InventoryReadPort) {
+async function analyzeTextFile(absolutePath: string, relativePath: string, sizeBytes: number, canReadText: boolean, source?: QualifiedInMemoryRepositorySource, reader?: InventoryReadPort, suppliedText?: string) {
     if (!canReadText || sizeBytes <= 0) {
         return {
             imports: [],
@@ -779,9 +782,9 @@ async function analyzeTextFile(absolutePath: string, relativePath: string, sizeB
     }
 
     try {
-        const fullContent = redactSensitiveText(source
+        const fullContent = redactSensitiveText(suppliedText ?? (source
             ? qualifiedSourceBytes(source, relativePath).toString("utf8")
-            : await (reader ?? fs).readFile(absolutePath, "utf8"));
+            : await (reader ?? fs).readFile(absolutePath, "utf8")));
         const content = sizeBytes > MAX_ANALYZED_TEXT_BYTES
             ? buildBoundedAnalysisContent(fullContent)
             : fullContent;
@@ -837,8 +840,17 @@ async function analyzeTextFile(absolutePath: string, relativePath: string, sizeB
     }
 }
 
+/** Publish scanner hints only after the owning local source boundary acquired
+ * these exact bytes. This adds no new file acquisition or parser authority. */
+export async function enrichAdmittedInventoryFile(file: ProjectInventoryFile, text: string) {
+    if (file.sizeBytes !== Buffer.byteLength(text, "utf8") || !file.canReadText) return;
+    Object.assign(file, await analyzeTextFile(file.path, file.path, file.sizeBytes, true, undefined, undefined, text));
+    file.sourceContentSha256 = createHash("sha256").update(text,"utf8").digest("hex");
+}
+
 export async function scanProjectInventory(
     rootPath: string, source?: QualifiedInMemoryRepositorySource, reader?: InventoryReadPort,
+    enrichment?: { prioritize(file: ProjectInventoryFile): number; maxFiles: number; maxBytes: number; maxFileBytes?: number; checkActive(): void },
 ): Promise<ProjectInventory> {
     if (source !== undefined) assertQualifiedInMemoryRepositorySource(source, rootPath);
     const files: ProjectInventoryFile[] = [];
@@ -890,7 +902,7 @@ export async function scanProjectInventory(
             const extension = getExtension(name);
             const kind = getFileKind(relativePath);
             const canReadText = canReadTextFile(name);
-            const textAnalysis = await analyzeTextFile(absolutePath, relativePath, sizeBytes, canReadText, source, reader);
+            const textAnalysis = await analyzeTextFile(absolutePath, relativePath, sizeBytes, canReadText && !enrichment, source, reader);
 
             files.push({
                 path: relativePath,
@@ -915,6 +927,40 @@ export async function scanProjectInventory(
 
     await walk(rootPath);
     if (source !== undefined) assertQualifiedInMemoryRepositorySource(source, rootPath);
+    if (enrichment) {
+        const readable = files.filter(file => file.canReadText && file.sizeBytes > 0);
+        const candidates = readable.filter(file => file.sizeBytes <= (enrichment.maxFileBytes ?? enrichment.maxBytes))
+            .map(file => ({ file, priority: enrichment.prioritize(file) }))
+            .sort((left, right) => right.priority - left.priority || left.file.path.localeCompare(right.file.path));
+        let bytes = 0, enriched = 0;
+        const visited = new Set<string>();
+        const sourceByPath = new Map(candidates.map(({ file }) => [file.path, file]));
+        const enrich = async (file: ProjectInventoryFile) => {
+            enrichment.checkActive();
+            if (visited.has(file.path) || enriched >= enrichment.maxFiles || bytes + file.sizeBytes > enrichment.maxBytes) return;
+            visited.add(file.path);
+            bytes += file.sizeBytes;
+            enriched++;
+            Object.assign(file, await analyzeTextFile(path.join(rootPath, file.path), file.path, file.sizeBytes, true, source, reader));
+        };
+        const seeds = candidates.slice(0, Math.ceil(enrichment.maxFiles * 0.75));
+        for (const { file } of seeds) await enrich(file);
+        const sourceSuffixes = [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"];
+        for (const { file } of seeds) for (const specifier of file.imports) {
+            if (enriched >= enrichment.maxFiles) break;
+            if (!/^\.\.?\//u.test(specifier) || /[\\%?#:\x00-\x1f]/u.test(specifier)) continue;
+            const relative = path.posix.join(path.posix.dirname(file.path), specifier);
+            const names = path.posix.extname(relative) ? [relative]
+                : sourceSuffixes.flatMap(suffix => [relative + suffix, relative + "/index" + suffix]);
+            const local = names.flatMap(name => sourceByPath.get(name) ?? []);
+            if (local.length === 1) await enrich(local[0]!);
+        }
+        for (const { file } of candidates) {
+            if (enriched >= enrichment.maxFiles) break;
+            await enrich(file);
+        }
+        notes.push("Bounded source enrichment: " + enriched + "/" + readable.length + " catalogued text files examined.");
+    }
 
     if (truncated) notes.push(`Inventory was truncated at ${MAX_FILES} files.`);
     if (files.some((file) => file.kind === "asset")) notes.push("Asset files were detected and kept in inventory for asset-related tasks.");

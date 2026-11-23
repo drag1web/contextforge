@@ -165,7 +165,11 @@ npm install
 npm run dev
 ```
 
-Development mode starts the local Express API, Vite renderer, and Electron desktop shell.
+Development mode starts the owned local Express API, Vite renderer, and Electron desktop shell. Run `npm run dev` from an interactive Windows terminal to reuse the managed profile at `%APPDATA%\ContextForge-Unified-Local-v1`. The explicit `npm run dev -- --local-profile` command is also supported.
+
+Use `npm run dev:test` for automation or a fresh disposable profile. Use `npm run dev -- --synthetic-profile=<id>` with 32 lowercase hexadecimal characters to reopen a separate synthetic test profile. Project READ access still needs approval in each new backend session.
+
+If first initialization is interrupted after the profile marker is created, the application refuses to create a replacement for the missing database. Keep the profile directory intact and check for an active owner or a matching backup before recovery. A matching backup includes both the marker and the published database. An unfamiliar or mismatched database requires separate inspection before any recovery. Use a disposable profile while recovery is pending.
 
 ### Build
 

@@ -2,12 +2,13 @@ import { isSecretLikePath } from "../selection/safetyPolicy.js";
 import native from "node:fs/promises";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Stats, Dirent } from "node:fs";
 
 export class ProjectAccessError extends Error {
-  constructor() { super("project_access_denied"); this.name = "ProjectAccessError"; }
+  constructor(readonly code = "project_access_denied") { super(code); this.name = "ProjectAccessError"; }
 }
 function denied(): never { throw new ProjectAccessError(); }
 const samePath = (a: string, b: string) => process.platform === "win32" ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);
@@ -15,6 +16,7 @@ const rootKey = (p: string) => process.platform === "win32" ? p.toLowerCase() : 
 const identity = (s: Stats) => `${s.dev}:${s.ino}:${s.birthtimeMs}`;
 const hash = (b: Uint8Array | string) => createHash("sha256").update(b).digest("hex");
 const skip = new Set([".git", "node_modules", "dist", "build", "coverage", ".next", ".cache", ".env", ".ssh", ".aws", ".azure"]);
+const protectedName = /benchmark|blind[-_ ]?evaluation|real\w*pilot|^\.contextforge-validation$|^\.contextforge$|^\.codex$/iu;
 const readable = /\.(?:[cm]?[jt]sx?|json|md|txt|html|css|scss|yaml|yml|toml)$/iu;
 function relativePath(root: string, file: string): string {
   if (file.includes("\0") || file.split(/[\\/]/u).some(part => part === "..")) denied();
@@ -34,33 +36,80 @@ async function checkedDirectory(directory: string): Promise<Stats> {
 async function noReparse(paths: string[]): Promise<void> {
   if (process.platform !== "win32") return;
   // Fixed metadata command; file paths are JSON data on stdin, never command text.
-  const command = "$ErrorActionPreference='Stop'; [Console]::InputEncoding=[Text.UTF8Encoding]::new($false); $p=[Console]::In.ReadToEnd()|ConvertFrom-Json; foreach($f in $p){$i=Get-Item -Force -LiteralPath $f;if($i.Attributes -band [IO.FileAttributes]::ReparsePoint){exit 2}}";
+  const command = "$ErrorActionPreference='Stop'; [Console]::InputEncoding=[Text.UTF8Encoding]::new($false); $p=[Console]::In.ReadToEnd()|ConvertFrom-Json; foreach($f in $p){if([IO.File]::GetAttributes($f) -band [IO.FileAttributes]::ReparsePoint){exit 2}}";
   const executable = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   await new Promise<void>((resolve, reject) => {
     const child = execFile(executable, ["-NoProfile", "-NonInteractive", "-Command", command], { windowsHide: true, timeout: 5000, maxBuffer: 4096 }, error => error ? reject(new ProjectAccessError()) : resolve());
     child.stdin?.end(Buffer.from(JSON.stringify(paths), "utf8"));
   });
 }
+
+async function withReparseVerifier<T>(verify: (check: (paths: string[]) => Promise<void>) => Promise<T>): Promise<T> {
+  if (process.platform !== "win32") return verify(async () => {});
+  const script = "$ErrorActionPreference='Stop'; [Console]::InputEncoding=[Text.UTF8Encoding]::new($false); while($null -ne ($line=[Console]::ReadLine())) { foreach($f in ($line|ConvertFrom-Json)) { if([IO.File]::GetAttributes($f) -band [IO.FileAttributes]::ReparsePoint){exit 2} }; [Console]::WriteLine('OK') }";
+  const executable = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const child = spawn(executable, ["-NoProfile", "-NonInteractive", "-Command", script], {
+    windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
+  });
+  let pending: ((ok: boolean) => void) | undefined;
+  let failed = false;
+  function settle(ok: boolean) {
+    const resolve = pending;
+    pending = undefined;
+    resolve?.(ok);
+  }
+  function fail() { failed = true; settle(false); }
+  const replies = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  replies.on("line", line => line === "OK" && pending ? settle(true) : fail());
+  child.once("error", fail);
+  child.once("close", fail);
+  child.stdin.on("error", fail);
+  const timer = setTimeout(() => { fail(); child.kill(); }, 4400);
+  async function check(paths: string[]) {
+    if (!paths.length) return;
+    if (failed || pending) denied();
+    const ok = await new Promise<boolean>(resolve => {
+      pending = resolve;
+      child.stdin.write(JSON.stringify(paths) + "\n", "utf8");
+    });
+    if (!ok) denied();
+  }
+  try { return await verify(check); }
+  finally {
+    clearTimeout(timer);
+    replies.close();
+    child.stdin.end();
+    if (child.exitCode === null) child.kill();
+  }
+}
 interface Approval { root: string; identity: string; generation: string; expires: number; active: boolean; now: () => number }
 interface Snapshot {
   root: string; approval: Approval; invalid: boolean; id: string;
-  files: Map<string, Buffer>; stats: Map<string, Stats>; directories: Map<string, Dirent<string>[]>;
+  files: Map<string, Buffer>; bytes: number; deadline: number; signal?: AbortSignal; selected?: ReadonlySet<string>;
+  omitted: { protected: number; oversized: number; unsupported: number; traversalBound: boolean };
+  stats: Map<string, Stats>; directories: Map<string, Dirent<string>[]>;
 }
 const current = new AsyncLocalStorage<Snapshot>();
 const counts = { inventories: 0, reads: 0, opens: 0 };
 export function acquisitionCounts() { return { ...counts }; }
 function validGrant(grant: Approval) { if (!grant.active || grant.now() >= grant.expires) denied(); }
+function activeSnapshot(snapshot: Snapshot) {
+  validGrant(snapshot.approval);
+  if (snapshot.invalid) denied();
+  if (snapshot.signal?.aborted || performance.now() >= snapshot.deadline) throw new ProjectAccessError("project_access_timeout");
+}
 async function fresh(snapshot: Snapshot): Promise<void> {
   try {
-    validGrant(snapshot.approval);
-    if (snapshot.invalid || identity(await checkedDirectory(snapshot.root)) !== snapshot.approval.identity) denied();
-  } catch { snapshot.invalid = true; denied(); }
+    activeSnapshot(snapshot);
+    if (identity(await checkedDirectory(snapshot.root)) !== snapshot.approval.identity) denied();
+    activeSnapshot(snapshot);
+  } catch (error) { snapshot.invalid = true; throw error; }
 }
 async function context(file: string): Promise<{ snapshot: Snapshot; relative: string }> {
   const snapshot = current.getStore();
   if (!snapshot) denied();
-  try { await fresh(snapshot); return { snapshot, relative: relativePath(snapshot.root, file) }; }
-  catch { snapshot.invalid = true; denied(); }
+  activeSnapshot(snapshot);
+  return { snapshot, relative: relativePath(snapshot.root, file) };
 }
 async function fileFresh(snapshot: Snapshot, relative: string): Promise<void> {
   const captured = snapshot.stats.get(relative);
@@ -82,16 +131,49 @@ export function snapshotFiles() {
   const snapshot = current.getStore();
   if (!snapshot || snapshot.invalid) denied();
   validGrant(snapshot.approval);
-  return [...snapshot.files].map(([name, bytes]) => ({ relative: name.split(path.sep).join("/"), sizeBytes: bytes.length }));
+  return [...snapshot.stats].filter(([, stat]) => stat.isFile()).map(([name, stat]) => ({ relative: name.split(path.sep).join("/"), sizeBytes: stat.size }));
 }
 
 export function desktopAnalysisSnapshotSeal() {
   const snapshot = current.getStore();
   if (!snapshot || snapshot.invalid) denied();
   validGrant(snapshot.approval);
-  const contents = [...snapshot.files].sort(([left], [right]) => left.localeCompare(right))
-    .map(([file, bytes]) => [file, identity(snapshot.stats.get(file)!), hash(bytes)]);
-  return hash(JSON.stringify([snapshot.approval.generation, contents]));
+  const files = [...snapshot.stats].sort(([left], [right]) => left.localeCompare(right))
+    .map(([file, stat]) => [file, identity(stat), stat.size, stat.mtimeMs, stat.ctimeMs]);
+  return hash(JSON.stringify([snapshot.approval.generation, files, snapshot.omitted]));
+}
+
+export function sourceCoverage() {
+  const snapshot = current.getStore();
+  if (!snapshot) denied();
+  activeSnapshot(snapshot);
+  return { ...snapshot.omitted, acquiredFiles: snapshot.files.size, acquiredBytes: snapshot.bytes };
+}
+
+export function acquiredSourceDigests() {
+  const snapshot = current.getStore();
+  if (!snapshot) denied();
+  activeSnapshot(snapshot);
+  return [...snapshot.files].map(([file, bytes]) => [file, hash(bytes)] as const);
+}
+
+export function sourceAcquisitionReceipts() {
+  const snapshot = current.getStore();
+  if (!snapshot) denied();
+  activeSnapshot(snapshot);
+  return [...snapshot.files].map(([relative, bytes]) => ({
+    pathSha256: hash(relative.split(path.sep).join("/")), sha256: hash(bytes), bytes: bytes.length,
+  }));
+}
+
+export async function verifyAcquiredSourceDigests(digests: readonly (readonly [string, string])[]) {
+  for (const [relative, expected] of digests) {
+    const snapshot = current.getStore();
+    if (!snapshot) denied();
+    await sourceFs.readFile(path.join(snapshot.root, relative), "utf8").catch(() => denied());
+    const bytes = snapshot.files.get(relative);
+    if (!bytes || hash(bytes) !== expected) denied();
+  }
 }
 
 export function taskPackSnapshot() {
@@ -116,7 +198,7 @@ export function createProjectAccess(options: { ttlMs?: number; now?: () => numbe
   if (!Number.isFinite(ttl) || ttl <= 0 || ttl > 15 * 60_000) denied();
   async function approve(input: string): Promise<string> {
     if (typeof input !== "string" || !path.isAbsolute(input) || input.startsWith("\\\\") || input.includes("\0") ||
-        input.split(/[\\/]/u).some(part => part === "..") || path.parse(input).root === path.resolve(input)) denied();
+        input.split(/[\\/]/u).some(part => part === ".." || protectedName.test(part)) || path.parse(input).root === path.resolve(input)) denied();
     const requestedGeneration = generation;
     const root = path.resolve(input), stat = await checkedDirectory(root), ancestors = [root];
     for (let p = path.dirname(root); !ancestors.includes(p); p = path.dirname(p)) ancestors.push(p);
@@ -128,73 +210,77 @@ export function createProjectAccess(options: { ttlMs?: number; now?: () => numbe
     return root;
   }
   function revoke() { generation++; for (const grant of approved.values()) grant.active = false; approved.clear(); }
-  async function run<T>(input: string, action: () => Promise<T>, selection?: SourceSelection, analysis = false): Promise<T> {
+  async function run<T>(input: string, action: () => Promise<T>, selection?: SourceSelection, analysis = false, signal?: AbortSignal): Promise<T> {
     if (typeof input !== "string" || !path.isAbsolute(input) || input.split(/[\\/]/u).some(part => part === "..")) denied();
     const root = path.resolve(input), record = approved.get(rootKey(root));
     if (!record) denied();
     const grant: Approval = record;
     validGrant(grant);
     if (identity(await checkedDirectory(root)) !== grant.identity) denied();
-    const snapshot: Snapshot = { root, approval: grant, invalid: false, id: "", files: new Map(), stats: new Map(), directories: new Map() };
-    const selected = selection && new Set(selection.paths);
-    const deadline = selection || analysis ? performance.now() + 5500 : Infinity;
-    function checkBudget() { if (performance.now() >= deadline) denied(); }
-    let entries = 0, totalBytes = 0;
-    const allPaths: string[] = [], files: { file: string; relative: string; stat: Stats }[] = [];
+    const snapshot: Snapshot = {
+      root, approval: grant, invalid: false, id: "", files: new Map(), stats: new Map(), directories: new Map(),
+      bytes: 0, deadline: performance.now() + (selection || analysis ? 5500 : 6500), signal,
+      selected: selection && new Set(selection.paths), omitted: { protected: 0, oversized: 0, unsupported: 0, traversalBound: false },
+    };
+    let entries = 0;
+    const allPaths: string[] = [];
+    const queue = [{ directory: root, depth: 0 }];
     counts.inventories += 1;
-    async function walk(directory: string, depth: number) {
-      if (depth > 7) denied();
-      validGrant(grant);
-      const stat = await checkedDirectory(directory);
-      allPaths.push(directory); snapshot.stats.set(relativePath(root, directory), stat);
-      const admitted: Dirent<string>[] = [];
-      validGrant(grant);
-      for (const entry of await native.readdir(directory, { withFileTypes: true })) {
-        checkBudget();
-        if (++entries > 1200) denied();
-        if (skip.has(entry.name.toLowerCase()) || entry.name.startsWith(".env") || /(?:secret|credential|private[-_]?key)/iu.test(entry.name)) continue;
-        const file = path.join(directory, entry.name), relative = relativePath(root, file);
-        if (analysis && isSecretLikePath(relative.split(path.sep).join("/"))) continue;
-        const meta = await native.lstat(file);
-        if (meta.isSymbolicLink() || !samePath(await native.realpath(file), file)) denied();
-        allPaths.push(file);
-        if (meta.isDirectory()) { admitted.push(entry); await walk(file, depth + 1); continue; }
-        if (!meta.isFile() || meta.nlink !== 1 || !readable.test(entry.name)) continue;
-        if (meta.size > 1_048_576 || (totalBytes += meta.size) > 8_388_608) denied();
-        files.push({ file, relative, stat: meta }); admitted.push(entry); snapshot.stats.set(relative, meta);
+    await withReparseVerifier(async checkReparse => {
+      let verifiedDepth = -1;
+      for (const { directory, depth } of queue) {
+        activeSnapshot(snapshot);
+        if (verifiedDepth < depth) {
+          await checkReparse(queue.filter(item => item.depth === depth).map(item => item.directory));
+          verifiedDepth = depth;
+        }
+        const stat = await checkedDirectory(directory);
+        snapshot.stats.set(relativePath(root, directory), stat);
+        const admitted: Dirent<string>[] = [];
+        snapshot.directories.set(relativePath(root, directory), admitted);
+        if (snapshot.omitted.traversalBound && entries >= 2400) continue;
+        // Stream directory entries so a single huge directory cannot allocate an unbounded listing.
+        for await (const entry of await native.opendir(directory)) {
+          activeSnapshot(snapshot);
+          if (++entries > 2400) { snapshot.omitted.traversalBound = true; break; }
+          const file = path.join(directory, entry.name), relative = relativePath(root, file);
+          if (skip.has(entry.name.toLowerCase()) || protectedName.test(entry.name) || (depth === 0 && entry.name.toLowerCase() === "data") ||
+              entry.name.toLowerCase().startsWith(".env") || /(?:secret|credential|private[-_]?key)/iu.test(entry.name) ||
+              isSecretLikePath(relative.split(path.sep).join("/"))) { snapshot.omitted.protected++; continue; }
+          if (entry.isSymbolicLink()) denied();
+          if (entry.isDirectory()) {
+            if (depth >= 7) { snapshot.omitted.traversalBound = true; continue; }
+            queue.push({ directory: file, depth: depth + 1 });
+            admitted.push(entry);
+            continue;
+          }
+          if (!entry.isFile() || !readable.test(entry.name)) { snapshot.omitted.unsupported++; continue; }
+          const meta = await native.lstat(file);
+          if (meta.isSymbolicLink() || !meta.isFile()) denied();
+          if (meta.nlink !== 1) { snapshot.omitted.unsupported++; continue; }
+          if (meta.size > 1_048_576) { snapshot.omitted.oversized++; continue; }
+          allPaths.push(file);
+          admitted.push(entry);
+          snapshot.stats.set(relative, meta);
+        }
       }
-      snapshot.directories.set(relativePath(root, directory), admitted);
+      await checkReparse(allPaths);
+    });
+    if (selection) {
+      const sizes = selection.paths.map(name => {
+        const stat = snapshot.stats.get(name.split("/").join(path.sep));
+        if (!stat?.isFile() || stat.size < 1 || stat.size > selection.maxFileBytes) denied();
+        return stat.size;
+      });
+      if (sizes.reduce((sum, size) => sum + size, 0) > selection.maxTotalBytes) denied();
     }
-    await walk(root, 0);
-    await noReparse(allPaths);
-    const captured = selected ? files.filter(file => selected.has(file.relative.split(path.sep).join("/"))) : files;
-    if (selection && (captured.length !== selection.paths.length ||
-        captured.some(file => file.stat.size < 1 || file.stat.size > selection.maxFileBytes) ||
-        captured.reduce((sum, file) => sum + file.stat.size, 0) > selection.maxTotalBytes)) denied();
-    for (const { file, relative, stat } of captured) {
-      checkBudget();
-      await fresh(snapshot);
-      await fileFresh(snapshot, relative);
-      validGrant(grant);
-      const handle = await native.open(file, "r"); counts.opens += 1;
-      try {
-        validGrant(grant);
-        const before = await handle.stat();
-        if (identity(before) !== identity(stat) || before.size !== stat.size || before.nlink !== 1 || !before.isFile()) denied();
-        validGrant(grant);
-        const bytes = Buffer.alloc(stat.size), read = await handle.read(bytes, 0, bytes.length, 0); counts.reads += 1;
-        const after = await handle.stat();
-        if (read.bytesRead !== stat.size || identity(after) !== identity(stat) || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs) denied();
-        await fileFresh(snapshot, relative); await fresh(snapshot);
-        snapshot.files.set(relative, bytes);
-      } finally { await handle.close(); }
-    }
-    snapshot.id = hash(JSON.stringify([grant.identity, randomBytes(16).toString("hex"), [...snapshot.files].map(([p,b])=>[p,hash(b)])]));
+    snapshot.id = hash(JSON.stringify([grant.identity, randomBytes(16).toString("hex")]));
     return current.run(snapshot, async () => {
+      await fresh(snapshot);
       const result = await action();
       await fresh(snapshot);
       for (const relative of snapshot.files.keys()) await fileFresh(snapshot, relative);
-      checkBudget();
+      activeSnapshot(snapshot);
       return result;
     });
   }
@@ -280,22 +366,49 @@ export function createProjectAccess(options: { ttlMs?: number; now?: () => numbe
 // The source port never falls back to native path reads and has no writer.
 const sourceFs = {
   async readFile(file: string, _encoding: "utf-8" | "utf8"): Promise<string> {
-    const { snapshot, relative } = await context(file); await fileFresh(snapshot, relative);
-    const bytes = snapshot.files.get(relative);
-    if (!bytes) { snapshot.invalid = true; denied(); }
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    const { snapshot, relative } = await context(file);
+    const stat = snapshot.stats.get(relative);
+    if (!stat?.isFile() || (snapshot.selected && !snapshot.selected.has(relative.split(path.sep).join("/")))) denied();
+    const name = path.join(snapshot.root, relative);
+    await fileFresh(snapshot, relative);
+    const cached = snapshot.files.get(relative);
+    if (cached) return new TextDecoder("utf-8", { fatal: true }).decode(cached);
+    const ancestors = [];
+    for (let p = path.dirname(name); p !== snapshot.root; p = path.dirname(p)) ancestors.push(p);
+    for (const ancestor of ancestors) await fileFresh(snapshot, path.relative(snapshot.root, ancestor));
+    await fresh(snapshot);
+    activeSnapshot(snapshot);
+    if (snapshot.bytes + stat.size > 8_388_608) throw new ProjectAccessError("project_access_content_budget");
+    snapshot.bytes += stat.size;
+    const handle = await native.open(name, "r");
+    counts.opens += 1;
+    try {
+      activeSnapshot(snapshot);
+      const matches = (value: Stats) => value.isFile() && value.nlink === 1 && identity(value) === identity(stat) &&
+        value.size === stat.size && value.mtimeMs === stat.mtimeMs && value.ctimeMs === stat.ctimeMs;
+      if (!matches(await handle.stat())) { snapshot.invalid = true; denied(); }
+      activeSnapshot(snapshot);
+      const bytes = Buffer.alloc(stat.size);
+      const read = await handle.read(bytes, 0, bytes.length, 0);
+      counts.reads += 1;
+      if (read.bytesRead !== stat.size || !matches(await handle.stat())) { snapshot.invalid = true; denied(); }
+      await fileFresh(snapshot, relative);
+      for (const ancestor of ancestors) await fileFresh(snapshot, path.relative(snapshot.root, ancestor));
+      await fresh(snapshot);
+      const decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      snapshot.files.set(relative, bytes);
+      return decoded;
+    } finally { await handle.close(); }
   },
   async stat(file: string): Promise<Stats> {
     const { snapshot, relative } = await context(file), stat = snapshot.stats.get(relative);
     if (!stat) denied(); // Absent AGENTS.md/package files are legitimate scanner probes.
-    if (stat.isFile()) await fileFresh(snapshot, relative);
     return stat;
   },
   async access(file: string): Promise<void> { await sourceFs.stat(file); },
   async readdir(file: string, _options: { withFileTypes: true; encoding?: "utf8" }): Promise<Dirent<string>[]> {
     const { snapshot, relative } = await context(file), entries = snapshot.directories.get(relative), stat = snapshot.stats.get(relative);
     if (!entries || !stat) denied();
-    if (identity(await checkedDirectory(file)) !== identity(stat)) { snapshot.invalid = true; denied(); }
     return [...entries];
   },
   async writeFile(..._args: unknown[]): Promise<never> { const snapshot=current.getStore();if(snapshot)snapshot.invalid=true;return denied(); },

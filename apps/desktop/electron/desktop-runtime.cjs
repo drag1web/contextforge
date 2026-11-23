@@ -56,7 +56,8 @@ function developmentRuntime(app, onState) {
   const profiles = process.argv.filter(value => value.startsWith("--synthetic-profile") || value === "--local-profile");
   if (profiles.length > 1) throw new Error("desktop_profile_options_conflict");
   const localProfile = profiles[0] === "--local-profile";
-  if (localProfile && process.env.CONTEXTFORGE_DESKTOP_LOCAL_PROFILE !== nonce) {
+  if (localProfile && (process.env.CI || process.env.NODE_ENV === "test" ||
+      process.env.CONTEXTFORGE_DESKTOP_LOCAL_PROFILE !== nonce)) {
     throw new Error("desktop_local_profile_launcher_required");
   }
   const sourceDirectory = path.resolve(__dirname, "../../..");

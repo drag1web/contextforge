@@ -25,6 +25,7 @@ import {
   type ModelPlannerPolicy,
   type ModelPlannerRequestTracker,
 } from "../planner/index.js";
+import { isSecretLikePath } from "../../selection/safetyPolicy.js";
 
 export interface LiveContextEngineExecutionInput {
   projectRoot: string;
@@ -52,9 +53,20 @@ export function createLiveContextEngineExecution(
   const cancellation = {
     isCancellationRequested: () => input.abortSignal.aborted,
   };
+  // With an admitted Desktop snapshot, metadata may describe a larger catalog
+  // than the budgeted, readable source set. A search lead becomes a candidate
+  // for a request-owned read, so do not pass catalog-only paths to that search.
+  const admittedPaths = input.readSnapshotFile
+    ? new Set(input.negativeConstraints.some(item => item.kind === "semantic") ? [] :
+        input.snapshot.files.filter(file => file.readable && !file.generated && file.secretRisk === "none" &&
+          !isSecretLikePath(file.normalizedPath)).map(file => file.normalizedPath))
+    : undefined;
+  const inventory = admittedPaths
+    ? { ...input.inventory, files: input.inventory.files.filter(file => admittedPaths.has(file.path)) }
+    : input.inventory;
   const repository = createLiveRepositoryAdapter({
     projectRoot: input.projectRoot,
-    inventory: input.inventory,
+    inventory,
     snapshot: input.snapshot,
     negativeConstraints: input.negativeConstraints,
     cancellation,

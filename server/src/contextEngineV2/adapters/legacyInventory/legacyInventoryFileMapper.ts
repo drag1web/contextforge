@@ -221,6 +221,14 @@ function mapLegacyFile(
       message: "Legacy content preview must be a string when present.",
     });
   }
+  if (file.sourceContentSha256 !== undefined &&
+      (typeof file.sourceContentSha256 !== "string" || !/^[a-f0-9]{64}$/u.test(file.sourceContentSha256))) {
+    issues.push({
+      path: `${issuePath}.sourceContentSha256`,
+      code: "invalid_value",
+      message: "A trusted acquisition fingerprint must be a SHA-256 value.",
+    });
+  }
 
   const imports = sortedStrings(file.imports, `${issuePath}.imports`, issues);
   const exports = sortedStrings(file.exports, `${issuePath}.exports`, issues);
@@ -247,6 +255,7 @@ function mapLegacyFile(
     symbols,
     textHints,
     contentPreview: file.contentPreview ?? null,
+    ...(file.sourceContentSha256 !== undefined && { sourceContentSha256: file.sourceContentSha256 }),
     sizeBytes: file.sizeBytes,
     depth: file.depth,
     canReadText: file.canReadText,

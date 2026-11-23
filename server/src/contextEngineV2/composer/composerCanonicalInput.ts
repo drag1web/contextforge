@@ -5,6 +5,7 @@ import { adaptLegacyInventoryToRepositorySnapshot } from "../adapters/legacyInve
 import type {
   ExplicitTargetConstraint,
   InvestigationBudget,
+  InvestigationPurpose,
   NegativeConstraint,
   RepositorySnapshot,
 } from "../contracts/index.js";
@@ -161,6 +162,8 @@ export interface ContextComposerV2ExecutionInput {
   effectiveTaskArea: string;
   budget?: InvestigationBudget;
   timeoutMs?: number;
+  purpose?: InvestigationPurpose;
+  signal?: AbortSignal;
   tracker?: import("./composerExecutionTracker.js").ContextComposerExecutionTracker;
   plannerMode?: ContextEnginePlannerMode;
   modelPlanner?: ModelPlannerPort;
@@ -215,6 +218,7 @@ function normalizeExecutionBasis(input: ContextComposerV2ExecutionInput): Contex
   return deepFreeze({
     schemaVersion: 1,
     policy: { budget: normalizeBudget(input.budget), timeoutMs },
+    purpose: input.purpose ?? "implementation_context",
     requestedTaskType: safeText(input.requestedTaskType, 120),
     effectiveTaskArea: safeText(input.effectiveTaskArea, 120),
     plannerIdentifier: input.plannerMode === "model_assisted"
@@ -226,8 +230,9 @@ function normalizeExecutionBasis(input: ContextComposerV2ExecutionInput): Contex
 }
 
 function assertExecutionBasis(value: unknown): asserts value is ContextComposerExecutionBasis {
-  const basis = record(value, ["schemaVersion", "policy", "requestedTaskType", "effectiveTaskArea", "plannerIdentifier", "plannerPolicy", "extractorRegistryIdentifier"]);
-  if (basis.schemaVersion !== 1 ||
+  const basis = record(value, ["schemaVersion", "policy", "purpose", "requestedTaskType", "effectiveTaskArea", "plannerIdentifier", "plannerPolicy", "extractorRegistryIdentifier"]);
+  if (!["implementation_context", "review_context", "clarification", "shadow_comparison"].includes(String(basis.purpose)) ||
+      basis.schemaVersion !== 1 ||
       (basis.plannerIdentifier !== CONTEXT_COMPOSER_PLANNER_IDENTIFIER &&
        basis.plannerIdentifier !== CONTEXT_COMPOSER_MODEL_PLANNER_IDENTIFIER) ||
       basis.extractorRegistryIdentifier !== CONTEXT_COMPOSER_EXTRACTOR_REGISTRY_IDENTIFIER) fail();
@@ -261,7 +266,7 @@ function snapshotsEquivalent(left: RepositorySnapshot, right: RepositorySnapshot
 }
 
 export function prepareContextComposerCanonicalInput(input: ContextComposerV2ExecutionInput): ContextComposerCanonicalExecutionInput {
-  record(input, ["projectId", "projectRoot", "inventory", "normalizedTask", "structuredTargets", "protectedScopes", "requestedTaskType", "effectiveTaskArea", ...Object.keys(record(input)).filter((key) => ["budget", "timeoutMs", "tracker", "plannerMode", "modelPlanner", "modelPlannerTracker", "observeModelPlanner"].includes(key))]);
+  record(input, ["projectId", "projectRoot", "inventory", "normalizedTask", "structuredTargets", "protectedScopes", "requestedTaskType", "effectiveTaskArea", ...Object.keys(record(input)).filter((key) => ["budget", "timeoutMs", "purpose", "signal", "tracker", "plannerMode", "modelPlanner", "modelPlannerTracker", "observeModelPlanner"].includes(key))]);
   const projectId = safeText(input.projectId, 160);
   const projectRoot = safeText(input.projectRoot, 1_000);
   const inventory = deepFreeze(clonePlainData(input.inventory));
@@ -269,15 +274,28 @@ export function prepareContextComposerCanonicalInput(input: ContextComposerV2Exe
   const normalizedTask = input.normalizedTask.replace(/\r\n/gu, "\n").trim();
   if (!normalizedTask || /## User Clarifications|User answer:|Question:/iu.test(normalizedTask)) throw new Error("invalid_composer_semantic_task");
   const explicitTargets = deepFreeze(clonePlainData(deriveContextComposerExplicitTargets(input.structuredTargets)));
-  const negativeConstraints = deepFreeze(clonePlainData(deriveContextComposerNegativeConstraints(input.protectedScopes)));
+  const protectedConstraints = deriveContextComposerNegativeConstraints(input.protectedScopes);
   const executionBasis = normalizeExecutionBasis(input);
-  const snapshot = deepFreeze(adaptLegacyInventoryToRepositorySnapshot({
+  const snapshotFrom = (constraints: readonly NegativeConstraint[], createdAt: string) => adaptLegacyInventoryToRepositorySnapshot({
     inventory,
     projectId,
     rootUri: projectRootUri(projectId),
-    createdAt: new Date().toISOString(),
-    excludedPatterns: negativeConstraints.flatMap((constraint) => constraint.kind === "path" ? [constraint.pattern] : []),
-  }));
+    createdAt,
+    excludedPatterns: constraints.flatMap((constraint) => constraint.kind === "path" ? [constraint.pattern] : []),
+  });
+  const initialSnapshot = snapshotFrom(protectedConstraints, new Date().toISOString());
+  const requestedPaths = new Set(explicitTargets.flatMap(target => target.kind === "path" ? [target.path] : []));
+  // Use the validated descriptor's safety flags before creating a Runner read grant.
+  const unavailableTargets: NegativeConstraint[] = initialSnapshot.files.flatMap(file => {
+    if (!requestedPaths.has(file.normalizedPath) || (file.readable && !file.generated)) return [];
+    if (file.normalizedPath.includes("*")) fail(); // A literal path must not become a glob.
+    return [{ kind: "path", pattern: file.normalizedPath }];
+  });
+  const negativeConstraints = deepFreeze(uniqueSorted([...protectedConstraints, ...unavailableTargets],
+    constraint => constraint.kind === "path" ? `path:${constraint.pattern}` : `semantic:${constraint.description}`));
+  const snapshot = deepFreeze(unavailableTargets.length
+    ? snapshotFrom(negativeConstraints, initialSnapshot.createdAt)
+    : initialSnapshot);
   const prepared = deepFreeze({
     schemaVersion: 1 as const,
     projectId,

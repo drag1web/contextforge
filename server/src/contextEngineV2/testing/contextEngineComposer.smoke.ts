@@ -1104,7 +1104,11 @@ scenario("generated target never becomes Composer editable", async () => {
   const inventory = await scanProjectInventory(root);
   const executionInput = { projectId: "composer-generated", projectRoot: root, inventory, normalizedTask: "Change src/generated/auto.ts", structuredTargets: [{ kind: "path", value: "src/generated/auto.ts", path: "src/generated/auto.ts", provenance: "user_confirmed" }], protectedScopes: [], requestedTaskType: "general", effectiveTaskArea: "general", timeoutMs: 3_000 } as const;
   const execution = await executeContextComposerV2(executionInput);
+  assert.equal(execution.result.operationRecords.some(({ operation }) =>
+    "path" in operation && operation.path === "src/generated/auto.ts"), false);
   const resolution = await resolveContextComposerEngine({ mode: "v2_primary", legacySelection: legacySelection(["src/generated/auto.ts"]), executionInput, executor: async () => execution });
+  assert.equal(resolution.view.status, "safety_blocked");
+  assert.equal(resolution.view.fallbackReason, null);
   assert.equal(resolution.selection, null);
   assert.equal(resolution.view.files.some((file) => file.usage === "inspect-and-edit"), false);
   fs.rmSync(root, { recursive: true, force: true });
@@ -1116,7 +1120,11 @@ scenario("unreadable target never becomes Composer editable", async () => {
   const inventory = await scanProjectInventory(root);
   const executionInput = { projectId: "composer-unreadable", projectRoot: root, inventory, normalizedTask: "Change assets/image.png", structuredTargets: [{ kind: "path", value: "assets/image.png", path: "assets/image.png", provenance: "user_confirmed" }], protectedScopes: [], requestedTaskType: "general", effectiveTaskArea: "general", timeoutMs: 3_000 } as const;
   const execution = await executeContextComposerV2(executionInput);
+  assert.equal(execution.result.operationRecords.some(({ operation }) =>
+    "path" in operation && operation.path === "assets/image.png"), false);
   const resolution = await resolveContextComposerEngine({ mode: "v2_primary", legacySelection: legacySelection(["assets/image.png"]), executionInput, executor: async () => execution });
+  assert.equal(resolution.view.status, "safety_blocked");
+  assert.equal(resolution.view.fallbackReason, null);
   assert.equal(resolution.view.files.some((file) => file.usage === "inspect-and-edit"), false);
   fs.rmSync(root, { recursive: true, force: true });
 });

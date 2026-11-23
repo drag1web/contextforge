@@ -155,18 +155,26 @@ class RequestPurposeScope {
     return { snapshotId: this.#snapshotId, fileId: file.id, path, descriptorFingerprint: file.contentFingerprint };
   }
   private matches(operation: InvestigationOperation): Grant[] {
-    let grants = (this.#grants.get(operation.id) ?? []).filter(g => g.operation.type === operation.type && operationTargetKey(g.operation) === operationTargetKey(operation));
+    const candidates = this.#grants.get(operation.id);
+    if (!candidates?.length) return [];
+    const targetKey = operationTargetKey(operation);
+    let grants = candidates.filter(g => g.operation.type === operation.type && operationTargetKey(g.operation) === targetKey);
     const questions = new Set(grants.flatMap(g => g.operation.questionIds));
     const hypotheses = new Set(grants.flatMap(g => g.operation.hypothesisIds));
     if (!operation.questionIds.length || !operation.hypothesisIds.length || operation.questionIds.some(id => !questions.has(id)) ||
       operation.hypothesisIds.some(id => !hypotheses.has(id))) return [];
     if (grants.some(g => g.continuation)) {
       // Do not union one contributor's purpose into another target's grant.
-      if (grants.some(g => g.continuation && (g.continuation.producer.phase !== "completed" ||
-        digest(stableSerialize(g.continuation.fact)) !== g.continuation.factDigest))) return [];
-      grants = grants.filter(g => g.continuation && same(purpose(g.operation), purpose(operation)) &&
-        g.continuation.producer.phase === "completed" &&
-        digest(stableSerialize(g.continuation.fact)) === g.continuation.factDigest);
+      const requestedPurpose = purpose(operation);
+      const matchingContinuations: Grant[] = [];
+      for (const grant of grants) {
+        const continuation = grant.continuation;
+        if (!continuation) continue;
+        if (continuation.producer.phase !== "completed" ||
+          digest(stableSerialize(continuation.fact)) !== continuation.factDigest) return [];
+        if (same(purpose(grant.operation), requestedPurpose)) matchingContinuations.push(grant);
+      }
+      grants = matchingContinuations;
       if (search(operation)) {
         if (new Set(grants.map(g => g.continuation!.target.fileId)).size !== 1) return [];
       } else if (operation.type === "follow_relationship") {

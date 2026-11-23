@@ -32,6 +32,8 @@ import {
   exportWorkspaceBackup,
   clearSelectorDiagnosticsHistory,
   getAppSettings,
+  getDesktopStorageStatus,
+  type DesktopStorageStatus,
   getSelectorDiagnosticsHistory,
   getStorageAudit,
   getOllamaModels,
@@ -1182,10 +1184,12 @@ function storageStatusClasses(status: string) {
 
 function StorageSettingsPanel({
   audit,
+  managed,
   loading,
   onRefresh
 }: {
   audit: StorageAuditResult | null;
+  managed?: { status: DesktopStorageStatus | null; failed: boolean };
   loading: boolean;
   onRefresh: () => void | Promise<void>;
 }) {
@@ -1336,7 +1340,38 @@ function StorageSettingsPanel({
         }}
       />
 
-      {!audit ? (
+      {managed ? (
+        <SettingCard
+          icon={<Server size={18} />}
+          label={t(`storageSettings.views.${activeView}.label`)}
+          title={t(`storageSettings.views.${activeView}.label`)}
+          description={t(activeView === "overview" ? "settings.managedStorageDesc"
+            : activeView === "backups" ? "settings.backupRestricted" : "settings.storageDiagnosticsRestricted")}
+          storageId="storage-managed-v1"
+        >
+          {activeView === "overview" && (
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div role="status" className="text-sm text-neutral-300">
+                {loading ? t("storageSettings.audit.loading")
+                  : managed.status ? t("settings.managedSchemaStatus", {
+                    current: managed.status.currentVersion,
+                    latest: managed.status.latestVersion,
+                    pending: managed.status.pendingCount,
+                  }) : t(managed.failed ? "settings.profileStorageUnavailable" : "storageSettings.audit.notLoaded")}
+              </div>
+              <SettingsActionButton
+                icon={RefreshCw}
+                label={t("storageSettings.audit.refresh")}
+                loadingLabel={t("storageSettings.audit.refreshing")}
+                loading={loading}
+                disabled={loading}
+                variant="secondary"
+                onClick={onRefresh}
+              />
+            </div>
+          )}
+        </SettingCard>
+      ) : !audit ? (
         <SettingCard
           icon={<Server size={18} />}
           label={t("storageSettings.audit.label")}
@@ -1632,6 +1667,9 @@ export function SettingsPage() {
   const [settingsDraft, setSettingsDraft] = useState<AppSettings | null>(null);
   const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus | null>(null);
   const [storageAudit, setStorageAudit] = useState<StorageAuditResult | null>(null);
+  const [managedStorage, setManagedStorage] = useState<DesktopStorageStatus | null>(null);
+  const [storageFailed, setStorageFailed] = useState(false);
+  const [settingsFailed, setSettingsFailed] = useState(false);
   const [isStorageAuditLoading, setIsStorageAuditLoading] = useState(false);
   const [models, setModels] = useState<OllamaModel[]>([]);
   const [selectorDiagnosticsHistory, setSelectorDiagnosticsHistory] = useState<SelectorPipelineDiagnostics[]>([]);
@@ -2004,6 +2042,7 @@ export function SettingsPage() {
       ]);
 
       const normalizedSettings = withSettingsDefaults(appSettings);
+      setSettingsFailed(false);
 
       setSettings(normalizedSettings);
       setSettingsDraft(normalizedSettings);
@@ -2013,6 +2052,7 @@ export function SettingsPage() {
       setSelectorDiagnosticsHistory(diagnosticsHistory);
 
     } catch (error) {
+      setSettingsFailed(true);
       console.error("Failed to refresh settings", error);
     } finally {
       setIsLoading(false);
@@ -2023,9 +2063,12 @@ export function SettingsPage() {
   async function loadStorageAudit() {
     try {
       setIsStorageAuditLoading(true);
-      const audit = await getStorageAudit();
-      setStorageAudit(audit);
+      if (localDesktop) setManagedStorage(await getDesktopStorageStatus());
+      else setStorageAudit(await getStorageAudit());
+      setStorageFailed(false);
     } catch (error) {
+      setManagedStorage(null);
+      setStorageFailed(true);
       console.error("Failed to load storage audit", error);
     } finally {
       setIsStorageAuditLoading(false);
@@ -2043,6 +2086,12 @@ export function SettingsPage() {
 
       const updatedSettings = withSettingsDefaults(
         await (localDesktop ? updateDesktopPreferences({
+          defaultTargetTool: settingsDraft.defaultTargetTool,
+          defaultTaskType: settingsDraft.defaultTaskType,
+          taskUnderstandingInteractionMode: settingsDraft.taskUnderstandingInteractionMode,
+          contextQualityMode: settingsDraft.contextQualityMode,
+          selectorPipelineMode: settingsDraft.selectorPipelineMode,
+          composerFileLimits: settingsDraft.composerFileLimits,
           sidebarShowDescriptions: settingsDraft.sidebarShowDescriptions,
           focusModeBehavior: settingsDraft.focusModeBehavior,
           workspaceDensity: settingsDraft.workspaceDensity,
@@ -2053,6 +2102,7 @@ export function SettingsPage() {
 
       setSettings(updatedSettings);
       setSettingsDraft(updatedSettings);
+      setSettingsFailed(false);
       void applyAppLanguage(updatedSettings.language ?? "system");
       window.dispatchEvent(
         new CustomEvent("contextforge:settings-updated", {
@@ -2071,6 +2121,7 @@ export function SettingsPage() {
 
 
     } catch (error) {
+      setSettingsFailed(true);
       console.error("Failed to save settings", error);
     } finally {
       setIsLoading(false);
@@ -2088,14 +2139,13 @@ export function SettingsPage() {
   }
 
   useEffect(() => {
-    loadOllamaInfo();
-  }, []);
+    if (!localDesktop || backendStatus?.state === "ready") void loadOllamaInfo();
+  }, [localDesktop, backendStatus?.state, backendStatus?.generation]);
 
   useEffect(() => {
-    if (!localDesktop && activeSection === "storage" && !storageAudit && !isStorageAuditLoading) {
-      void loadStorageAudit();
-    }
-  }, [activeSection, localDesktop, storageAudit, isStorageAuditLoading]);
+    if (activeSection === "storage" && (!localDesktop || backendStatus?.state === "ready")) void loadStorageAudit();
+    else if (localDesktop) setManagedStorage(null);
+  }, [activeSection, localDesktop, backendStatus?.state, backendStatus?.generation]);
 
 
   return (
@@ -2186,11 +2236,8 @@ export function SettingsPage() {
               className="space-y-5"
               style={{ willChange: "opacity" }}
             >
-              {localDesktop && ["ai", "generation", "composer", "storage", "system"].includes(activeSection) && (
-                <p role="status" className="mb-3 text-sm text-neutral-400">{t("localTaskPack.preferencesScope")}</p>
-              )}
-              <fieldset disabled={localDesktop && ["ai", "generation", "composer", "storage", "system"].includes(activeSection)}
-                className="min-w-0 space-y-5 border-0 p-0">
+              {settingsFailed && <p role="alert" className="text-sm text-rose-300">{t("settings.operationFailed")}</p>}
+              <div className="min-w-0 space-y-5">
               {activeSection === "ai" && (
                 <>
                   <SectionHeader
@@ -2207,7 +2254,7 @@ export function SettingsPage() {
                     description={t("settings.ollamaIntegrationDesc")}
                   >
                     <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-                      <StatusBadge status={ollamaStatus} />
+                      {localDesktop ? <span className="cf-badge">{t("settings.providerDisabled")}</span> : <StatusBadge status={ollamaStatus} />}
 
                       <span className="text-xs text-neutral-600">
                         {ollamaStatus?.url ?? settingsDraft?.ollamaUrl ?? t("settings.noUrl")}
@@ -2221,6 +2268,7 @@ export function SettingsPage() {
                         </label>
 
                         <input
+                          disabled={localDesktop}
                           value={settingsDraft?.ollamaUrl ?? ""}
                           onChange={(event) =>
                             updateSettingsDraft({
@@ -2238,7 +2286,8 @@ export function SettingsPage() {
                         </p>
 
                         <p className="mt-3 text-sm leading-6 text-neutral-300">
-                          {ollamaStatus?.online ? t("settings.ollamaAvailable") : (ollamaStatus?.message ?? t("settings.checkingOllama"))}
+                          {localDesktop ? t("settings.providerRestricted")
+                            : ollamaStatus?.online ? t("settings.ollamaAvailable") : (ollamaStatus?.message ?? t("settings.checkingOllama"))}
                         </p>
                       </div>
                     </div>
@@ -2250,7 +2299,9 @@ export function SettingsPage() {
                     title={t("settings.detectedModels")}
                     description={t("settings.detectedModelsDesc")}
                   >
-                    {models.length === 0 ? (
+                    {localDesktop ? (
+                      <p className="text-sm text-neutral-400">{t("settings.modelDiscoveryRestricted")}</p>
+                    ) : models.length === 0 ? (
                       <div className="rounded-2xl border border-neutral-900 bg-black/40 p-5">
                         <p className="text-sm font-medium text-white">
                           {t("settings.noModels")}
@@ -2354,6 +2405,7 @@ export function SettingsPage() {
                           </label>
 
                           <CustomSelect
+                            disabled={localDesktop}
                             value={settingsDraft?.generationMode ?? "template"}
                             onChange={(value) =>
                               updateSettingsDraft({
@@ -2426,6 +2478,7 @@ export function SettingsPage() {
                           </label>
 
                           <CustomSelect
+                            disabled={localDesktop}
                             value={settingsDraft?.defaultOllamaModel ?? ""}
                             onChange={(value) =>
                               updateSettingsDraft({
@@ -2434,6 +2487,7 @@ export function SettingsPage() {
                             }
                             options={defaultModelOptions}
                           />
+                          {localDesktop && <p className="mt-2 text-xs text-neutral-400">{t("settings.templateOnlyLocal")}</p>}
                         </div>
                       </div>
                     </SettingCard>
@@ -2486,7 +2540,7 @@ export function SettingsPage() {
                               </p>
 
                               <p className="mt-1 text-sm leading-5 text-neutral-500">
-                                {t("settings.ollamaModeDesc")}
+                                {t(localDesktop ? "settings.providerRestricted" : "settings.ollamaModeDesc")}
                               </p>
                             </div>
                           </div>
@@ -2540,7 +2594,7 @@ export function SettingsPage() {
                     icon={<WandSparkles size={13} />}
                     label={t("settings.composer")}
                     title={t("settings.composerTitle")}
-                    description={t("settings.composerDescription")}
+                    description={t(localDesktop ? "settings.desktopComposerDescription" : "settings.composerDescription")}
                   />
 
 
@@ -2553,9 +2607,10 @@ export function SettingsPage() {
                     <HorizontalSlidingSelector
                       items={composerEngineModeOptions}
                       activeIndex={composerEngineModeOptions.findIndex(
-                        (option) => option.value === (settingsDraft?.contextComposerEngineMode ?? "legacy")
+                        (option) => option.value === (settingsDraft?.contextComposerEngineMode ?? (localDesktop ? "v2_primary" : "legacy"))
                       )}
                       getItemKey={(option) => option.value}
+                      isItemDisabled={(option) => localDesktop && option.value !== "v2_primary"}
                       onSelect={(option) => updateSettingsDraft({ contextComposerEngineMode: option.value })}
                       ariaLabel={t("settings.composerEngineTitle")}
                       itemClassName="rounded-[0.95rem] text-left"
@@ -2569,7 +2624,7 @@ export function SettingsPage() {
                       )}
                     />
                     <p className="mt-4 text-xs leading-5 text-neutral-600">
-                      {t("settings.composerEngineRollback")}
+                      {t(localDesktop ? "settings.desktopComposerEngine" : "settings.composerEngineRollback")}
                     </p>
                   </SettingCard>
 
@@ -2608,12 +2663,13 @@ export function SettingsPage() {
                       <div>
                         <p className="text-sm font-medium text-white">{t("settings.selectorHistoryTitle")}</p>
                         <p className="mt-1 text-xs text-neutral-600">
-                          {t("settings.selectorHistoryDescription", { count: selectorDiagnosticsHistory.length })}
+                          {localDesktop ? t("settings.selectorHistoryRestricted")
+                            : t("settings.selectorHistoryDescription", { count: selectorDiagnosticsHistory.length })}
                         </p>
                       </div>
                       <Button
                         variant="secondary"
-                        disabled={selectorDiagnosticsHistory.length === 0}
+                        disabled={localDesktop || selectorDiagnosticsHistory.length === 0}
                         onClick={handleClearSelectorDiagnostics}
                       >
                         <Trash2 size={15} />
@@ -2716,7 +2772,7 @@ export function SettingsPage() {
                           </p>
 
                           <p className="mt-1 text-sm leading-6 text-neutral-500">
-                            {t("settings.fileLimitsExplanation")}
+                            {t(localDesktop ? "settings.desktopFileLimitsExplanation" : "settings.fileLimitsExplanation")}
                           </p>
                         </div>
                       </div>
@@ -3086,7 +3142,7 @@ export function SettingsPage() {
                     icon={<Keyboard size={13} />}
                     label={t("settings.shortcuts")}
                     title={t("settings.shortcutsTitle")}
-                    description={t("settings.shortcutsDescription")}
+                    description={t(localDesktop ? "settings.desktopShortcutsScope" : "settings.shortcutsDescription")}
                   />
 
                   <SettingCard
@@ -3113,6 +3169,7 @@ export function SettingsPage() {
               {activeSection === "storage" && (
                 <StorageSettingsPanel
                   audit={storageAudit}
+                  managed={localDesktop ? { status: managedStorage, failed: storageFailed } : undefined}
                   loading={isStorageAuditLoading}
                   onRefresh={loadStorageAudit}
                 />
@@ -3208,7 +3265,7 @@ export function SettingsPage() {
                     icon={<Server size={18} />}
                     label={t("settings.planned")}
                     title={t("settings.systemTools")}
-                    description={t("settings.systemToolsDescription")}
+                    description={t(localDesktop ? "settings.systemToolsRestricted" : "settings.systemToolsDescription")}
                     defaultOpen={false}
                   >
                     <div className="grid gap-3 md:grid-cols-3">
@@ -3218,7 +3275,7 @@ export function SettingsPage() {
                     </div>
                   </SettingCard>                </>
               )}
-              </fieldset>
+              </div>
             </motion.div>
           </AnimatePresence>
         </div>

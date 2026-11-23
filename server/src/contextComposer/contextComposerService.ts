@@ -25,6 +25,7 @@ import {
 import { isSecretLikePath } from "../selection/safetyPolicy.js";
 import {
   finalizeSelectorDiagnostics,
+  getSelectionLimit,
   runSelectorPipeline,
   type SelectorPipelineDiagnostics,
 } from "../selection/selectorPipelineOrchestrator.js";
@@ -41,6 +42,10 @@ import {
 } from "../taskPacks/taskUnderstandingSnapshot.js";
 import { applyExplicitTargetGuard } from "../selection/explicitTargetGuard.js";
 import { enforceExecutionAuthorizationAuthority } from "../selection/executionAuthorizationAuthority.js";
+import type { ComposerFailure, ComposerPhase } from "../contextEngineV2/composer/contextComposerEngine.js";
+import { admittedTaskIntent, requireAdmittedClarification } from "./admittedTaskIntent.js";
+import { projectDependencyContext } from "./dependencyContext.js";
+import type { ProgressiveDiscovery } from "../contextEngineV2/application/progressiveDependencies.js";
 import { applyTaskUnderstandingReviewAcceptance } from "../ollama/taskUnderstanding.js";
 import { groundTaskCurrentState } from "../taskPacks/taskCurrentStateGrounding.js";
 import {
@@ -88,6 +93,9 @@ export interface ComposerSnippet {
 }
 
 export interface ContextComposerPreview {
+  dependencyContext?: ReturnType<typeof projectDependencyContext>["context"] & {
+    phases?: Partial<Record<ComposerPhase | "finalSelection", number>>;
+  };
   project: {
     id: number;
     name: string;
@@ -524,6 +532,9 @@ interface AdmittedComposerSource {
   project: ProjectRow;
   inventory: ProjectInventory;
   settings: AppSettings;
+  signal?: AbortSignal;
+  observeFailure?: (failure: ComposerFailure) => void;
+  dependencyDiscovery?: ProgressiveDiscovery;
   readSnapshotFile(relativePath: string): Promise<Buffer>;
 }
 
@@ -593,7 +604,8 @@ export async function buildContextComposerPreview(input: {
     ),
   };
 
-  const pipeline = await runSelectorPipeline({
+  const desktopV2 = Boolean(admitted && settings.contextComposerEngineMode === "v2_primary");
+  const pipeline = desktopV2 ? undefined : await runSelectorPipeline({
     rawTask: selectionTask,
     taskType: input.taskType,
     targetTool: input.targetTool,
@@ -602,14 +614,18 @@ export async function buildContextComposerPreview(input: {
     settings,
     projectRef: String(project.id),
   });
-  const explicitTargetGuard = applyExplicitTargetGuard({
+  const noLegacyCandidates: TaskFileSelection = {
+    selectedFiles: [], rejectedModelPaths: [], source: "deterministic", usedFallback: false, durationMs: 0,
+    notes: [], effectiveTaskArea: taskIntent.taskArea, assetMode: "none",
+  };
+  const explicitTargetGuard = pipeline && applyExplicitTargetGuard({
     rawTask: selectionTask,
     inventory,
     taskIntent,
     selection: pipeline.selection,
   });
-  taskIntent = explicitTargetGuard.taskIntent;
-  const initialFileSelection = explicitTargetGuard.selection;
+  if (explicitTargetGuard) taskIntent = explicitTargetGuard.taskIntent;
+  const initialFileSelection = explicitTargetGuard?.selection ?? noLegacyCandidates;
 
   const effectiveTaskArea = getEffectiveTaskArea({
     taskType: input.taskType,
@@ -626,7 +642,7 @@ export async function buildContextComposerPreview(input: {
     manualSelectionConfirmed: false,
     contextQualityMode: settings.contextQualityMode
   });
-  const authoritativeFileSelection = enforceExecutionAuthorizationAuthority({
+  const authoritativeFileSelection = desktopV2 ? noLegacyCandidates : enforceExecutionAuthorizationAuthority({
     rawTask: selectionTask,
     inventory,
     taskIntent,
@@ -639,7 +655,7 @@ export async function buildContextComposerPreview(input: {
     ...taskIntent,
     confidence: selectionConfidence
   };
-  const legacyFileSelectionForPreview: TaskFileSelection = {
+  const legacyFileSelectionForPreview: TaskFileSelection = desktopV2 ? noLegacyCandidates : {
     ...authoritativeFileSelection,
     diagnostics: {
       ...authoritativeFileSelection.diagnostics,
@@ -647,23 +663,38 @@ export async function buildContextComposerPreview(input: {
       finalConfidence: selectionConfidence
     } as TaskFileSelection["diagnostics"]
   };
-  const selectorDiagnostics = finalizeSelectorDiagnostics(
+  const selectorDiagnostics = pipeline && finalizeSelectorDiagnostics(
     pipeline.diagnostics,
     selectionQuality,
     legacyFileSelectionForPreview,
   );
 
+  const admittedIntent = admitted && admittedTaskIntent(selectionTask, taskIntent.taskUnderstanding!, inventory, taskIntent.structuredIntent?.primaryTargets);
+  if (admittedIntent && taskIntent.taskUnderstanding) {
+    taskIntent.taskUnderstanding = requireAdmittedClarification(taskIntent.taskUnderstanding, admittedIntent.ambiguous);
+  }
+  const runnerStart=performance.now();
+  const phases:Partial<Record<ComposerPhase,number>> = {};
   const contextEngineResolution = await resolveContextComposerEngine({
     mode: settings.contextComposerEngineMode ?? "legacy",
-    legacySelection: legacyFileSelectionForPreview,
-    ...(admitted && { readSnapshotFile: admitted.readSnapshotFile }),
+    legacySelection: admittedIntent
+      ? { ...legacyFileSelectionForPreview, selectedFiles: legacyFileSelectionForPreview.selectedFiles
+          .filter(file => file.usage !== "create-and-edit")
+          .map(file => file.usage === "inspect-and-edit" &&
+            (admittedIntent.purpose !== "implementation_context" || !admittedIntent.paths.includes(file.path))
+            ? { ...file, usage: "inspect-only" as const } : file) }
+      : legacyFileSelectionForPreview,
+    ...(admitted && { readSnapshotFile: admitted.readSnapshotFile, noAutomaticFallback: true, observeFailure: admitted.observeFailure,
+      observePhase(phase:ComposerPhase,ms:number) { phases[phase]=ms; } }),
     executionInput: {
       projectId: String(project.id),
       projectRoot: project.localPath,
       inventory,
-      normalizedTask: selectionTask,
-      structuredTargets: admitted
-        ? (taskIntent.structuredIntent?.primaryTargets ?? []).map(({ kind, value, path, name, provenance }) => ({ kind, value, path, name, provenance }))
+      normalizedTask: admittedIntent?.normalizedTask ?? selectionTask,
+      ...(admittedIntent && { purpose: admittedIntent.purpose, signal: admitted?.signal }),
+      structuredTargets: admittedIntent
+        ? (admitted?.dependencyDiscovery && admittedIntent.purpose!=="implementation_context"
+          ? [] : [...admittedIntent.paths, ...admittedIntent.readLeads]).map(path => ({ kind: "file", path, value: path, provenance: "inventory_exact" }))
         : taskIntent.structuredIntent?.primaryTargets ?? [],
       protectedScopes: taskIntent.structuredIntent?.protectedScopes ?? [],
       requestedTaskType: input.taskType,
@@ -671,8 +702,23 @@ export async function buildContextComposerPreview(input: {
       plannerMode: settings.contextEnginePlannerMode ?? "deterministic",
     },
   });
-  const fileSelectionForPreview = contextEngineResolution.selection ??
-    emptyComposerSelection(legacyFileSelectionForPreview);
+  const resolvedSelection = contextEngineResolution.selection ?? emptyComposerSelection(legacyFileSelectionForPreview);
+  const selectionStarted=performance.now();
+  const selectionLimit = getSelectionLimit(settings, effectiveTaskArea);
+  const dependencyResult = admitted?.dependencyDiscovery && projectDependencyContext({
+    discovery:admitted.dependencyDiscovery, inventory,
+    protectedScopes:taskIntent.structuredIntent?.protectedScopes??[],
+    selection:resolvedSelection, view:contextEngineResolution.view,
+    needsClarification:admittedIntent?.purpose==="clarification"||
+      (input.taskType==="bugfix"&&admittedIntent?.missingReproduction===true),
+    selectionLimit,
+    runnerMs:performance.now()-runnerStart,
+  });
+  const engineView = dependencyResult?.view ?? contextEngineResolution.view;
+  const selection = dependencyResult?.selection ?? resolvedSelection;
+  const fileSelectionForPreview = admitted && !dependencyResult
+    ? { ...selection, selectedFiles: selection.selectedFiles.slice(0, selectionLimit) }
+    : selection;
   const effectiveSelectionQuality = contextEngineResolution.useLegacySelection
     ? selectionQuality
     : evaluateContextSelectionQuality({
@@ -685,15 +731,15 @@ export async function buildContextComposerPreview(input: {
         contextQualityMode: settings.contextQualityMode,
       });
   const qualitySource: NonNullable<ContextComposerPreview["qualitySource"]> =
-    contextEngineResolution.view.status === "safety_blocked"
+    engineView.status === "safety_blocked"
       ? "blocked"
-      : contextEngineResolution.view.status === "v2_review_required" && !contextEngineResolution.useLegacySelection
+      : engineView.status === "v2_review_required" && !contextEngineResolution.useLegacySelection
         ? "review_required"
-        : contextEngineResolution.view.status === "v2_ready" && !contextEngineResolution.useLegacySelection
+        : engineView.status === "v2_ready" && !contextEngineResolution.useLegacySelection
           ? "v2_grounded"
           : "legacy_quality";
   const selectionQualityForPreview: ContextSelectionQuality =
-    contextEngineResolution.view.status === "safety_blocked"
+    engineView.status === "safety_blocked"
       ? {
           ...effectiveSelectionQuality,
           status: "blocked",
@@ -703,8 +749,8 @@ export async function buildContextComposerPreview(input: {
             "Context Engine v2 blocked automatic candidates at the repository safety boundary.",
           ])),
         }
-      : contextEngineResolution.view.status === "v2_review_required" &&
-          contextEngineResolution.view.requestedMode === "v2_primary"
+      : engineView.status === "v2_review_required" &&
+          engineView.requestedMode === "v2_primary"
         ? {
             ...effectiveSelectionQuality,
             status: "warning",
@@ -714,7 +760,8 @@ export async function buildContextComposerPreview(input: {
               "Context Engine v2 requires manual review of the grounded repository context.",
             ])),
           }
-        : contextEngineResolution.view.status === "v2_ready" && !contextEngineResolution.useLegacySelection
+        : engineView.status === "v2_ready" && !contextEngineResolution.useLegacySelection &&
+            (!admitted || settings.contextQualityMode !== "strict" || !effectiveSelectionQuality.requiredManualReview)
           ? {
               ...effectiveSelectionQuality,
               status: "ready",
@@ -729,7 +776,7 @@ export async function buildContextComposerPreview(input: {
     inventory,
     fileSelection: fileSelectionForPreview,
     source: contextEngineResolution.useLegacySelection ? "legacy" : "v2",
-    engineView: contextEngineResolution.view,
+    engineView,
   });
 
   const suggestedFileGroups = contextEngineResolution.useLegacySelection
@@ -743,7 +790,7 @@ export async function buildContextComposerPreview(input: {
       })
     : buildContextEngineSuggestedFileGroups({
         inventory,
-        view: contextEngineResolution.view,
+        view: engineView,
       });
 
   const clarifyingQuestions = buildClarifyingQuestions({
@@ -754,6 +801,7 @@ export async function buildContextComposerPreview(input: {
     suggestedFileGroups
   });
 
+  const selectionMs=Math.round((performance.now()-selectionStarted)*10)/10;
   const snippets = await buildSnippets({
     projectRoot: project.localPath,
     inventory,
@@ -802,7 +850,8 @@ export async function buildContextComposerPreview(input: {
       snippets
     }),
     selectorDiagnostics,
-    contextEngine: contextEngineResolution.view,
+    contextEngine: engineView,
+    ...(dependencyResult && {dependencyContext:{...dependencyResult.context,phases:{...phases,finalSelection:selectionMs}}}),
     qualitySource,
   };
 }

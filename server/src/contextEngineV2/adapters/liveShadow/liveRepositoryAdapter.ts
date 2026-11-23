@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { createHash } from "node:crypto";
 
 import { createLiveRepositorySearch } from "./liveRepositorySearch.js";
 import { pathMatchesNegativeConstraints } from "../../domain/negativeConstraintMatcher.js";
@@ -137,9 +138,12 @@ export function createLiveShadowRepositoryAdapter(
       const decoder = new TextDecoder("utf-8", { fatal: true });
       const content = decoder.decode(bytes.subarray(0, readResult.bytesRead));
       const inventoryFile = inventoryByPath.get(normalized);
+      const expectedDigest = input.readSnapshotFile && inventoryFile?.sourceContentSha256;
       if (
-        (rangeRead && inventoryFile?.contentPreview === undefined) ||
+        (expectedDigest && createHash("sha256").update(bytes).digest("hex") !== expectedDigest) ||
+        (rangeRead && !expectedDigest && inventoryFile?.contentPreview === undefined) ||
         (
+        !expectedDigest &&
         inventoryFile?.contentPreview !== undefined &&
         inventoryContentPreview(content) !== inventoryFile.contentPreview
         )

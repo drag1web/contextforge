@@ -55,7 +55,7 @@ const storedAuthoring = z.object({
 });
 
 type Failure = "task_pack_invalid" | "task_pack_source_unavailable" | "task_pack_source_sensitive" |
-  "task_pack_stale" | "task_pack_busy" | "task_pack_saved_unavailable" | "task_pack_save_failed";
+  "task_pack_stale" | "task_pack_busy" | "task_pack_timeout" | "task_pack_saved_unavailable" | "task_pack_save_failed";
 export class LocalTaskPackError extends Error {
   constructor(readonly code: Failure) { super(code); }
 }

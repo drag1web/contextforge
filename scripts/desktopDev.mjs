@@ -42,30 +42,44 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   let renderer;
   try {
     const args = process.argv.slice(2);
-    const localProfile = args[0] === "--local-profile";
-    if (args.length > 1 || (args.length === 1 && !localProfile && !/^--synthetic-profile=[a-f0-9]{32}$/u.test(args[0]))) {
-      throw new Error("Use --local-profile or --synthetic-profile with exactly 32 lowercase hexadecimal characters");
+    const defaultLocal = args[0] === "--default-local";
+    if (defaultLocal) args.shift();
+    const selected = args[0] ?? (defaultLocal ? "--local-profile" : "--disposable-profile");
+    const localProfile = selected === "--local-profile";
+    const disposable = selected === "--disposable-profile";
+    if (args.length > 1 || (!localProfile && !disposable && !/^--synthetic-profile=[a-f0-9]{32}$/u.test(selected))) {
+      console.error("Choose one profile: --local-profile, --disposable-profile, or --synthetic-profile=<32 lowercase hex digits>.");
+      process.exitCode = 1;
+    } else if (localProfile && (process.env.CI || process.env.NODE_ENV === "test" ||
+        process.stdin.isTTY !== true || process.stdout.isTTY !== true)) {
+      console.error("The persistent local profile requires an interactive development terminal. For automation use npm run dev:test or an explicit synthetic profile.");
+      process.exitCode = 1;
+    } else {
+      renderer = await startDevelopmentRenderer();
+      await launchDevelopmentApp(renderer, selected, localProfile, disposable);
     }
-    renderer = await startDevelopmentRenderer();
-    const entry = path.join(repository, "apps", "desktop", "electron", "main.cjs");
-    const storage = localProfile ? "persistent local profile" : args.length ? "synthetic storage" : "disposable profile";
-    console.log("ContextForge development (READ, " + storage + "): " + renderer.url);
-    const env = { ...process.env, CONTEXTFORGE_DESKTOP_VITE_URL: renderer.url, CONTEXTFORGE_DESKTOP_CSP_NONCE: renderer.nonce };
-    delete env.CONTEXTFORGE_DESKTOP_LOCAL_PROFILE;
-    if (localProfile) env.CONTEXTFORGE_DESKTOP_LOCAL_PROFILE = renderer.nonce;
-    delete env.ELECTRON_RUN_AS_NODE;
-    delete env.NODE_OPTIONS;
-    const child = spawn(require("electron"), [entry, ...args], { cwd: repository, env, stdio: "inherit" });
-    const stop = () => { if (child.exitCode === null && child.signalCode === null) child.kill(); };
-    process.once("SIGINT", stop);
-    process.once("SIGTERM", stop);
-    process.exitCode = await new Promise((resolve, reject) => {
-      child.once("error", reject);
-      child.once("close", (code, signal) => resolve(code ?? (signal ? 130 : 1)));
-    });
   } catch {
     console.error("ContextForge development launch failed.");
     process.exitCode = 1;
   } finally { await renderer?.close(); }
+}
+
+async function launchDevelopmentApp(renderer, selected, localProfile, disposable) {
+  const entry = path.join(repository, "apps", "desktop", "electron", "main.cjs");
+  const storage = localProfile ? "persistent local profile" : disposable ? "disposable profile" : "synthetic storage";
+  console.log("ContextForge development (READ, " + storage + "): " + renderer.url);
+  const env = { ...process.env, CONTEXTFORGE_DESKTOP_VITE_URL: renderer.url, CONTEXTFORGE_DESKTOP_CSP_NONCE: renderer.nonce };
+  delete env.CONTEXTFORGE_DESKTOP_LOCAL_PROFILE;
+  if (localProfile) env.CONTEXTFORGE_DESKTOP_LOCAL_PROFILE = renderer.nonce;
+  delete env.ELECTRON_RUN_AS_NODE;
+  delete env.NODE_OPTIONS;
+  const child = spawn(require("electron"), disposable ? [entry] : [entry, selected], { cwd: repository, env, stdio: "inherit" });
+  const stop = () => { if (child.exitCode === null && child.signalCode === null) child.kill(); };
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  process.exitCode = await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code, signal) => resolve(code ?? (signal ? 130 : 1)));
+  });
 }
 

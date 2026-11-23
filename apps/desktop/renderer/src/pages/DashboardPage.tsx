@@ -1913,6 +1913,7 @@ export function DashboardPage() {
     if (dashboard.taskPackDraft) {
       return (
         <TaskPackBuilderPage
+          generationDefaults={appSettings}
           key={dashboard.taskPackDraftSession?.sessionId}
           localTaskPackSaved={window.contextforge?.localTaskPacks ? dashboard.refreshLocalPacks : undefined}
           draft={dashboard.taskPackDraft}
@@ -1963,6 +1964,7 @@ export function DashboardPage() {
     if (dashboard.taskPackDraft) {
       return (
         <TaskPackBuilderPage
+          generationDefaults={appSettings}
           key={dashboard.taskPackDraftSession?.sessionId}
           localTaskPackSaved={window.contextforge?.localTaskPacks ? dashboard.refreshLocalPacks : undefined}
           draft={dashboard.taskPackDraft}

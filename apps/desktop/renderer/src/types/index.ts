@@ -1027,6 +1027,7 @@ export interface AppSettings {
   onboardingEnabled: boolean;
   onboardingShowEveryLaunch: boolean;
   onboardingCompleted: boolean;
+  taskbarActivity?: boolean;
 }
 
 export interface UpdateAppSettingsInput extends Partial<AppSettings> {

@@ -9,6 +9,7 @@ import type {
 import type {
   ExplicitTargetConstraint,
   InvestigationBudget,
+  InvestigationPurpose,
   NegativeConstraint,
   RepositorySnapshot,
 } from "../contracts/index.js";
@@ -54,6 +55,7 @@ export interface ContextComposerExecutionBasis {
     timeoutMs: number;
   }>;
   requestedTaskType: string;
+  purpose: InvestigationPurpose;
   effectiveTaskArea: string;
   plannerIdentifier: string;
   plannerPolicy: Readonly<{

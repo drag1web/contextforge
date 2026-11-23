@@ -14,6 +14,8 @@ import {
   type DesktopPreferences,
 } from "../../lib/desktopPreferences";
 import { Switch } from "../ui/Switch";
+import { getAppSettings, updateDesktopPreferences as saveLocalPreferences } from "../../api/client";
+import { setDesktopTaskbarProgress } from "../../lib/desktopTaskbarProgress";
 
 type PreferenceKey = keyof DesktopPreferences;
 
@@ -42,14 +44,22 @@ function DiscordMark({
 
 export function DesktopExperiencePanel() {
   const { t } = useTranslation();
+  const localDesktop = Boolean(window.contextforge?.readonlyBackend);
+  const [failed, setFailed] = useState(false);
   const [preferences, setPreferences] = useState<DesktopPreferences | null>(null);
   const [savingKey, setSavingKey] = useState<PreferenceKey | null>(null);
 
   useEffect(() => {
     let disposed = false;
 
-    void getDesktopPreferences().then((next) => {
+    const settings = localDesktop ? getAppSettings().then(value => ({
+      discordRichPresence: false, windowsNotifications: false, windowsJumpList: false,
+      taskbarActivity: value.taskbarActivity === true,
+    })) : getDesktopPreferences();
+    void settings.then(next => {
       if (!disposed) setPreferences(next);
+    }).catch(() => {
+      if (!disposed) setFailed(true);
     });
 
     const unsubscribe = subscribeDesktopPreferences((next) => {
@@ -60,22 +70,28 @@ export function DesktopExperiencePanel() {
       disposed = true;
       unsubscribe();
     };
-  }, []);
+  }, [localDesktop]);
 
   const updatePreference = async (
     key: PreferenceKey,
     value: boolean,
   ) => {
-    if (!preferences || savingKey) return;
+    if (!preferences || savingKey || (localDesktop && key !== "taskbarActivity")) return;
 
     const previous = preferences;
     setSavingKey(key);
-    setPreferences({ ...preferences, [key]: value });
+    setFailed(false);
 
     try {
-      const next = await updateDesktopPreferences({ [key]: value });
-      setPreferences(next);
+      if (localDesktop) {
+        const next = await saveLocalPreferences({ taskbarActivity: value });
+        setPreferences({ ...previous, taskbarActivity: next.taskbarActivity === true });
+        if (next.taskbarActivity !== true) await setDesktopTaskbarProgress(false);
+      } else {
+        setPreferences(await updateDesktopPreferences({ [key]: value }));
+      }
     } catch {
+      setFailed(true);
       setPreferences(previous);
     } finally {
       setSavingKey(null);
@@ -131,7 +147,8 @@ export function DesktopExperiencePanel() {
         </span>
       </div>
 
-      {rows.length === 0 ? (
+      {failed && <p role="alert" className="px-5 pt-4 text-sm text-rose-300">{t("settings.operationFailed")}</p>}
+      {rows.length === 0 ? !failed && (
         <div className="px-5 py-6 text-sm text-neutral-600">
           {t("desktopExperience.loading")}
         </div>
@@ -139,6 +156,7 @@ export function DesktopExperiencePanel() {
         rows.map((row, index) => {
           const Icon = row.icon;
           const checked = preferences![row.key];
+          const restricted = localDesktop && row.key !== "taskbarActivity";
 
           return (
             <motion.div
@@ -173,7 +191,7 @@ export function DesktopExperiencePanel() {
                     {row.title}
                   </p>
                   <p className="mt-1 max-w-4xl text-xs leading-5 text-neutral-600">
-                    {row.description}
+                    {restricted ? t(`settings.desktopOperationRestricted.${row.key}`) : row.description}
                   </p>
                 </div>
               </div>
@@ -186,7 +204,7 @@ export function DesktopExperiencePanel() {
                 </span>
                 <Switch
                   checked={checked}
-                  disabled={savingKey !== null}
+                  disabled={savingKey !== null || restricted}
                   label={t("desktopExperience.preferenceToggle", {
                     name: row.title,
                     state: checked

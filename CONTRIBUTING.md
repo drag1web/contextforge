@@ -31,6 +31,8 @@ npm run dev
 npm run build
 ```
 
+Use an interactive Windows terminal for `npm run dev`, which opens the persistent profile. Automated launches must use `npm run dev:test` or an explicit `--synthetic-profile=<id>` with a test-only identifier.
+
 Normal desktop development is SQLite-first and does not require Docker. Ollama, GitHub, and other external providers are optional integrations, not development prerequisites.
 
 ## Validation

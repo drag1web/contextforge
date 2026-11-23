@@ -50,6 +50,7 @@ import {
 } from "../api/client";
 import type {
   AcceptanceCriteriaPreset,
+  AppSettings,
   ContextComposerFileReference,
   ContextComposerPreview,
   GitStatusResult,
@@ -168,6 +169,7 @@ function createPerformanceSessionId() {
 }
 
 interface TaskPackBuilderPageProps {
+  generationDefaults?: Pick<AppSettings, "defaultTaskType" | "defaultTargetTool"> | null;
   localTaskPackSaved?: () => Promise<void>;
   draft: TaskPackDraft;
   session: TaskPackDraftSession;
@@ -2929,6 +2931,7 @@ function RulesManagerModal({
 }
 
 export function TaskPackBuilderPage({
+  generationDefaults,
   localTaskPackSaved,
   draft,
   session,
@@ -3767,8 +3770,8 @@ export function TaskPackBuilderPage({
 
   function resetRecipeDefaults() {
     clearUnderstandingState();
-    const defaultTaskType = "general";
-    const defaultTargetTool = "codex";
+    const defaultTaskType = generationDefaults?.defaultTaskType ?? "general";
+    const defaultTargetTool = generationDefaults?.defaultTargetTool ?? "codex";
     const template = findDefaultTemplate(
       templates,
       defaultTargetTool,

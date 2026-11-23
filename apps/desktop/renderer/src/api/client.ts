@@ -815,7 +815,22 @@ export async function getAppSettings(): Promise<AppSettings> {
   return data.settings;
 }
 
+export interface DesktopStorageStatus {
+  driver: "sqlite";
+  currentVersion: number;
+  latestVersion: number;
+  status: "ready" | "needs_migration";
+  pendingCount: number;
+}
+
+export async function getDesktopStorageStatus(): Promise<DesktopStorageStatus> {
+  const data = await request<{ ok: true; storage: DesktopStorageStatus }>("/settings/storage-status");
+  return data.storage;
+}
+
 type DesktopPreferences = Partial<Pick<AppSettings,
+  "defaultTaskType" | "defaultTargetTool" | "taskUnderstandingInteractionMode" |
+  "contextQualityMode" | "selectorPipelineMode" | "composerFileLimits" | "taskbarActivity" |
   "language" | "sidebarShowDescriptions" | "focusModeBehavior" | "workspaceDensity" |
   "onboardingEnabled" | "onboardingShowEveryLaunch" | "onboardingCompleted"
 >>;

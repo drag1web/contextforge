@@ -623,25 +623,12 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
   }
 
   async function handleCreateTaskPackDraft(project: Project) {
-    if (window.contextforge?.localTaskPacks) {
-      if (!projects.some(active => active.id === project.id)) {
-        setStatusMessage(i18n.t("localTaskPack.readUnavailable"));
-        return;
-      }
-      const session = startTransientDraft({
-        projectId: project.id,
-        projectName: project.name,
-        rawTask: "",
-        taskType: "general",
-        targetTool: "codex",
-        enabledRuleIds: [],
-        customRulesText: "",
-        acceptanceCriteriaText: "",
-      });
-      setStatusMessage(i18n.t("common.statusTaskDraftOpened", { name: project.name }));
-      return session;
+    const localAuthoring = Boolean(window.contextforge?.localTaskPacks);
+    if (localAuthoring && !projects.some(active => active.id === project.id)) {
+      setStatusMessage(i18n.t("localTaskPack.readUnavailable"));
+      return;
     }
-    if (window.contextforge?.readonlyBackend) {
+    if (!localAuthoring && window.contextforge?.readonlyBackend) {
       setStatusMessage(desktopNotice("Создание пакетов задач недоступно в сеансе чтения.", "Task Pack creation is unavailable in the READ session."));
       return;
     }

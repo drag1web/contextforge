@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { LegacyInventorySnapshotError } from "../adapters/legacyInventory/legacyInventorySupport.js";
+import { InvestigationRunnerError } from "../application/investigationRunnerTypes.js";
+import { RequestPurposeError } from "../application/requestPurpose.js";
 import type { TaskFileSelection } from "../../ollama/taskFileSelector.js";
 
 import {
@@ -13,6 +16,7 @@ import {
 import type {
   InvestigationId,
   InvestigationOperationRecord,
+  InvestigationPurpose,
   InvestigationRequestId,
 } from "../contracts/index.js";
 import { createLiveContextEngineExecution } from "../facade/liveContextEngineRuntime.js";
@@ -41,6 +45,10 @@ import type {
   ContextComposerV2ExecutionResult,
 } from "./composerTypes.js";
 import { CONTEXT_COMPOSER_MODEL_PLANNER_IDENTIFIER } from "./composerCanonicalInput.js";
+
+function projectionPurpose(purpose: InvestigationPurpose) {
+  return purpose === "implementation_context" ? "legacy_selection" : purpose === "clarification" ? "clarification" : "review";
+}
 
 const clock = {
   nowIso: () => new Date().toISOString(),
@@ -74,11 +82,17 @@ function stableId(prefix: string, values: readonly string[]): string {
   return `${prefix}-${hash(values.join("\0")).slice(0, 32)}`;
 }
 
-export function deriveContextComposerTraceIdentity(input: ContextComposerCanonicalExecutionInput): Readonly<{
+export type ComposerPhase = "canonical" | "runner" | "engineProjection";
+
+export function deriveContextComposerTraceIdentity(input: ContextComposerCanonicalExecutionInput) {
+  assertContextComposerCanonicalInput(input);
+  return traceIdentityOfVerifiedInput(input);
+}
+
+function traceIdentityOfVerifiedInput(input: ContextComposerCanonicalExecutionInput): Readonly<{
   investigationId: InvestigationId;
   requestId: InvestigationRequestId;
 }> {
-  assertContextComposerCanonicalInput(input);
   const basis = [input.snapshot.id, input.projectId, input.taskFingerprint, input.constraintFingerprint, input.configurationFingerprint];
   return Object.freeze({
     investigationId: stableId("composer-investigation", basis) as InvestigationId,
@@ -94,14 +108,15 @@ function uniqueSorted<T>(values: readonly T[], key: (value: T) => string): T[] {
 async function executePreparedContextComposerV2(
   input: ContextComposerCanonicalExecutionInput,
   runtime?: Pick<ContextComposerV2ExecutionInput,
-    "tracker" | "modelPlanner" | "modelPlannerTracker" | "observeModelPlanner">,
+    "tracker" | "modelPlanner" | "modelPlannerTracker" | "observeModelPlanner" | "signal">,
   readSnapshotFile?: (relativePath: string) => Promise<Buffer>,
+  observePhase?: (phase: ComposerPhase, ms: number) => void,
 ): Promise<ContextComposerV2ExecutionResult> {
-  assertContextComposerCanonicalInput(input);
   const { executionBasis, explicitTargets, negativeConstraints, snapshot } = input;
   const { budget, timeoutMs } = executionBasis.policy;
-  const traceIdentity = deriveContextComposerTraceIdentity(input);
+  const traceIdentity = traceIdentityOfVerifiedInput(input);
   const abortController = new AbortController();
+  const signal = runtime?.signal ? AbortSignal.any([runtime.signal, abortController.signal]) : abortController.signal;
   const started = clock.monotonicMs();
   const execution = (runtime?.tracker ?? defaultContextComposerExecutionTracker).tryTrack({
     abortController,
@@ -111,7 +126,7 @@ async function executePreparedContextComposerV2(
       snapshot,
       negativeConstraints,
       clock,
-      abortSignal: abortController.signal,
+      abortSignal: signal,
       ...(readSnapshotFile ? { readSnapshotFile } : {}),
       plannerMode: executionBasis.plannerIdentifier === CONTEXT_COMPOSER_MODEL_PLANNER_IDENTIFIER
         ? "model_assisted"
@@ -122,7 +137,7 @@ async function executePreparedContextComposerV2(
       runnerInput: {
         investigationId: traceIdentity.investigationId,
         snapshot,
-        purpose: "implementation_context",
+        purpose: executionBasis.purpose,
         request: {
           requestId: traceIdentity.requestId,
           projectId: input.projectId,
@@ -131,7 +146,7 @@ async function executePreparedContextComposerV2(
           explicitTargets: [...explicitTargets],
           negativeConstraints: [...negativeConstraints],
           budget,
-          purpose: "implementation_context",
+          purpose: executionBasis.purpose,
         },
         questions: [], claims: [], hypotheses: [], entities: [], facts: [], evidence: [], findings: [],
         contradictions: [], knowledgeGaps: [], operationCandidates: [], budget,
@@ -144,7 +159,7 @@ async function executePreparedContextComposerV2(
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   const settled = await Promise.race([
-    execution.then((value) => ({ status: "completed" as const, value }), () => ({ status: "error" as const })),
+    execution.then((value) => ({ status: "completed" as const, value }), (error: unknown) => ({ status: "error" as const, error })),
     new Promise<{ status: "timeout" }>((resolve) => {
       timer = setTimeout(() => {
         abortController.abort();
@@ -155,13 +170,20 @@ async function executePreparedContextComposerV2(
   if (timer) clearTimeout(timer);
   if (settled.status !== "completed") {
     abortController.abort();
-    throw new Error(settled.status === "timeout" ? "v2_execution_timeout" : "v2_execution_error");
+    // The Desktop admission operation still owns the source snapshot until the
+    // cancelled Runner has released it. Its backend deadline can invalidate it.
+    if (settled.status==="timeout"&&runtime?.signal) await execution.catch(() => undefined);
+    observePhase?.("runner",clock.monotonicMs()-started);
+    if (settled.status === "error") throw settled.error;
+    throw new Error("v2_execution_timeout");
   }
+  observePhase?.("runner",clock.monotonicMs()-started);
+  const projectionStarted=clock.monotonicMs();
   const result = settled.value;
   const projection = createContextProjectionService().project({
     result,
     snapshot,
-    purpose: "legacy_selection",
+    purpose: projectionPurpose(executionBasis.purpose),
     explicitTargets,
     negativeConstraints,
   });
@@ -170,11 +192,13 @@ async function executePreparedContextComposerV2(
     requestedTaskType: executionBasis.requestedTaskType,
     negativeConstraints,
   });
+  observePhase?.("engineProjection",clock.monotonicMs()-projectionStarted);
   return Object.freeze({ result, projection, legacyProjection, snapshot });
 }
 
 export async function executeContextComposerV2(input: ContextComposerV2ExecutionInput): Promise<ContextComposerV2ExecutionResult> {
   const prepared = prepareContextComposerCanonicalInput(input);
+  assertContextComposerCanonicalInput(prepared);
   return executePreparedContextComposerV2(prepared, input);
 }
 
@@ -567,7 +591,7 @@ function assertExecutionBoundToCanonicalInput(
   const projection = createContextProjectionService().project({
     result,
     snapshot: canonical.snapshot,
-    purpose: "legacy_selection",
+    purpose: projectionPurpose(canonical.executionBasis.purpose),
     explicitTargets: canonical.explicitTargets,
     negativeConstraints: canonical.negativeConstraints,
   });
@@ -586,6 +610,12 @@ function assertExecutionBoundToCanonicalInput(
 }
 
 function executionFailureReason(error: unknown): "v2_execution_timeout" | "v2_capacity_exhausted" | "v2_execution_error" {
+  if (error instanceof RequestPurposeError && ["request_expired", "request_cancelled"].includes(error.reason)) {
+    return "v2_execution_timeout";
+  }
+  if (error instanceof InvestigationRunnerError && (error.code === "deadline_exceeded" || error.code === "cancelled")) {
+    return "v2_execution_timeout";
+  }
   if (error instanceof Error && error.message === "v2_execution_timeout") return "v2_execution_timeout";
   if (error instanceof Error && error.message === "v2_capacity_exhausted") return "v2_capacity_exhausted";
   return "v2_execution_error";
@@ -614,39 +644,109 @@ function selectionForComparison(selection: TaskFileSelection): TaskFileSelection
   };
 }
 
+export interface ComposerFailure {
+  phase: "snapshot" | "execution" | "projection";
+  classification: string;
+  checkpoints?: string[];
+}
+
+function describeFailure(phase: ComposerFailure["phase"], error: unknown): ComposerFailure {
+  const checkpoints = error instanceof Error
+    ? [...(error.stack ?? "").matchAll(/\b(composerCanonicalInput|contextComposerEngine|liveRepositoryAdapter|investigationRunner|requestPurpose)\.[cm]?[jt]s:(\d{1,4}):/gu)]
+        .slice(0, 4).map(match => match[1] + ":" + match[2])
+    : [];
+  if (error instanceof LegacyInventorySnapshotError) {
+    const issue = error.issues[0];
+    const field = issue?.path.replace(/\[\d+\]/gu, "[]");
+    if (field && /^(?:inventory\.)?[A-Za-z][A-Za-z.\[\]]{0,80}$/u.test(field) && /^[a-z_]{1,40}$/u.test(issue!.code)) {
+      return { phase, classification: "invalid_legacy_inventory:" + field + ":" + issue!.code };
+    }
+    return { phase, classification: "invalid_legacy_inventory" };
+  }
+  if (error instanceof RequestPurposeError && /^[a-z_]{1,64}$/u.test(error.reason)) {
+    return { phase, classification: "request_purpose_" + error.reason, checkpoints };
+  }
+  if (error instanceof InvestigationRunnerError) return { phase, classification: "runner_" + error.code, checkpoints };
+  if (error instanceof Error && /^(?:v2_execution_timeout|v2_capacity_exhausted|canonical_input_mismatch|v2_integrity_violation)$/u.test(error.message)) {
+    return { phase, classification: error.message, ...(checkpoints.length && { checkpoints }) };
+  }
+  if (error instanceof TypeError) return { phase, classification: "unexpected_type_error" };
+  if (error instanceof RangeError) return { phase, classification: "unexpected_range_error" };
+  return { phase, classification: phase === "projection" ? "projection_contract_failed" : "unexpected_engine_error" };
+}
+
+function executionReview(mode: ContextComposerEngineMode, error: unknown): ContextComposerEngineResolution {
+  const reason = executionFailureReason(error);
+  return Object.freeze({ view: makeView({
+    requestedMode: mode, effectiveSource: "v2", status: "v2_review_required",
+    stopReason: reason === "v2_execution_timeout" ? "time_budget_exhausted" : "internal_error",
+    fallbackReason: null, files: [], unresolvedQuestions: [], limitations: [reason], comparison: null,
+  }), selection: null, useLegacySelection: false });
+}
+
+function confirmedReadReferences(execution: ContextComposerV2ExecutionResult, exactPaths: ReadonlySet<string>) {
+  const references = new Map<string, ContextComposerEngineFileView>();
+  const reason = "v2_not_grounded";
+  const files = new Map(execution.snapshot.files.map(file => [file.normalizedPath, file]));
+  for (const record of execution.result.operationRecords) {
+    if (record.status !== "completed" || record.operation.type !== "read_file" || !exactPaths.has(record.operation.path)) continue;
+    const file = files.get(record.operation.path);
+    if (!file?.readable || file.generated || file.secretRisk !== "none" ||
+        record.actualCost?.fileReads !== 1 || record.actualCost?.fileBytes !== file.sizeBytes) continue;
+    const evidence = evidenceViews(execution, record.producedEvidenceIds, reason)
+      .filter(item => item.path === file.normalizedPath);
+    references.set(file.normalizedPath, {
+      path: file.normalizedPath, role: "reference", usage: "inspect-only", source: "v2",
+      reasonCode: reason, reasonCodes: [reason], reviewRequired: true,
+      findingIds: [], findings: [], evidenceIds: evidence.map(item => item.evidenceId), evidence,
+    });
+  }
+  return [...references.values()];
+}
+
 export async function resolveContextComposerEngine(input: {
   mode: ContextComposerEngineMode;
   executionInput: ContextComposerV2ExecutionInput;
   legacySelection: NonNullable<ContextComposerEngineResolution["selection"]>;
   executor?: ContextComposerV2Executor;
   readSnapshotFile?: (relativePath: string) => Promise<Buffer>;
+  noAutomaticFallback?: boolean;
+  observeFailure?: (failure: ComposerFailure) => void;
+  observePhase?: (phase: ComposerPhase, ms: number) => void;
 }): Promise<ContextComposerEngineResolution> {
   if (input.mode === "legacy") return createLegacyContextComposerEngineResolution({ mode: input.mode, legacySelection: input.legacySelection });
   let canonical: ContextComposerCanonicalExecutionInput;
+  const canonicalStarted=clock.monotonicMs();
   try {
     canonical = prepareContextComposerCanonicalInput(input.executionInput);
     assertContextComposerCanonicalInput(canonical);
-  } catch {
+  } catch (error) {
+    input.observeFailure?.(describeFailure("snapshot", error));
     return integrityBlock({ mode: input.mode, reason: "canonical_input_mismatch" });
+  } finally {
+    input.observePhase?.("canonical",clock.monotonicMs()-canonicalStarted);
   }
   let rawExecution: ContextComposerV2ExecutionResult;
   try {
     rawExecution = await (input.executor
       ? input.executor(canonical)
-      : executePreparedContextComposerV2(canonical, input.executionInput, input.readSnapshotFile));
+      : executePreparedContextComposerV2(canonical, input.executionInput, input.readSnapshotFile, input.observePhase));
   } catch (error) {
+    input.observeFailure?.(describeFailure("execution", error));
     if (isIntegrityFailure(error)) {
       const reason = error instanceof Error && error.message === "canonical_input_mismatch"
         ? "canonical_input_mismatch" as const
         : "v2_integrity_violation" as const;
       return integrityBlock({ mode: input.mode, reason });
     }
+    if (input.noAutomaticFallback) return executionReview(input.mode, error);
     return transientFallback({ mode: input.mode, legacySelection: input.legacySelection, reason: executionFailureReason(error) });
   }
   let execution: ContextComposerV2ExecutionResult;
   try {
     execution = assertExecutionBoundToCanonicalInput(rawExecution, canonical);
-  } catch {
+  } catch (error) {
+    input.observeFailure?.(describeFailure("projection", error));
     return integrityBlock({ mode: input.mode, reason: "v2_integrity_violation" });
   }
   try {
@@ -657,7 +757,13 @@ export async function resolveContextComposerEngine(input: {
     negativeConstraints: canonical.negativeConstraints,
     explicitTargets: canonical.explicitTargets,
   });
-    const files = v2Files(execution);
+    const acceptedPaths = new Set(canonical.explicitTargets.flatMap(target => target.kind === "path" ? [target.path] : []));
+    const permitted = (path: string) => !input.noAutomaticFallback || acceptedPaths.has(path);
+    const files = v2Files(execution).filter(file => file.usage !== "inspect-and-edit" || permitted(file.path));
+    const selection = { ...execution.legacyProjection.selection,
+      selectedFiles: execution.legacyProjection.selection.selectedFiles.filter(file =>
+        file.usage !== "inspect-and-edit" && file.usage !== "create-and-edit" || permitted(file.path)),
+    };
     const unresolvedQuestions = execution.result.questions
     .filter((question) => question.status !== "answered")
     .map((question) => ({ category: question.category, status: question.status }));
@@ -674,9 +780,14 @@ export async function resolveContextComposerEngine(input: {
     const comparison = comparisonView(summary);
     const legacyUnsafe = summary.safety.legacyNegativeConstraintViolations.length > 0 ||
       summary.safety.legacyRepositorySafetyViolations.length > 0;
-    const safetyBlocked = intrinsicSafetyBlocked || (!ready && legacyUnsafe);
+    const safetyBlocked = intrinsicSafetyBlocked || (!input.noAutomaticFallback && !ready && legacyUnsafe);
+    const references = input.noAutomaticFallback &&
+        !["repository_changed", "safety_blocked"].includes(execution.result.stop.reason) &&
+        summary.safety.v2NegativeConstraintViolations.length === 0 && summary.safety.v2RepositorySafetyViolations.length === 0 &&
+        !execution.result.knowledgeGaps.some(gap => gap.status === "open" && gap.category === "safety_restricted")
+      ? confirmedReadReferences(execution, acceptedPaths) : [];
 
-    if (input.mode === "shadow_compare") {
+    if (input.mode === "shadow_compare" && !input.noAutomaticFallback) {
     const status = safetyBlocked || legacyUnsafe ? "safety_blocked" : ready ? "v2_ready" : "v2_review_required";
     return Object.freeze({
       view: makeView({ requestedMode: input.mode, effectiveSource: "legacy", status, stopReason: execution.result.stop.reason,
@@ -692,8 +803,8 @@ export async function resolveContextComposerEngine(input: {
       : execution.result.stop.reason === "contradictory_evidence" ? "blocking_contradiction" : "blocking_gap";
     return Object.freeze({
       view: makeView({ requestedMode: input.mode, effectiveSource: "v2", status: "safety_blocked", stopReason: execution.result.stop.reason,
-        fallbackReason: null, files: [], unresolvedQuestions, limitations: [limitation], comparison,
-        timeline: investigationTimelineView(execution, []) }),
+        fallbackReason: null, files: references, unresolvedQuestions, limitations: [limitation], comparison,
+        timeline: investigationTimelineView(execution, references) }),
       selection: null,
       useLegacySelection: false,
     });
@@ -703,7 +814,7 @@ export async function resolveContextComposerEngine(input: {
       view: makeView({ requestedMode: input.mode, effectiveSource: "v2", status: "v2_ready", stopReason: execution.result.stop.reason,
         fallbackReason: null, files, unresolvedQuestions, limitations: [], comparison,
         timeline: investigationTimelineView(execution, files) }),
-      selection: execution.legacyProjection.selection,
+      selection,
       useLegacySelection: false,
     });
   }
@@ -712,19 +823,20 @@ export async function resolveContextComposerEngine(input: {
       view: makeView({ requestedMode: input.mode, effectiveSource: "v2", status: "v2_review_required", stopReason: execution.result.stop.reason,
         fallbackReason: null, files, unresolvedQuestions, limitations: ["v2_not_grounded"], comparison,
         timeline: investigationTimelineView(execution, files) }),
-      selection: execution.legacyProjection.selection,
+      selection,
       useLegacySelection: false,
     });
   }
     return Object.freeze({
       view: makeView({ requestedMode: input.mode, effectiveSource: "v2", status: "v2_review_required", stopReason: execution.result.stop.reason,
-        fallbackReason: null, files: [], unresolvedQuestions,
+      fallbackReason: null, files: references, unresolvedQuestions,
         limitations: ["v2_not_grounded"], comparison,
-        timeline: investigationTimelineView(execution, []) }),
+      timeline: investigationTimelineView(execution, references) }),
       selection: null,
       useLegacySelection: false,
     });
-  } catch {
+  } catch (error) {
+    input.observeFailure?.(describeFailure("projection", error));
     return integrityBlock({ mode: input.mode, reason: "v2_integrity_violation" });
   }
 }

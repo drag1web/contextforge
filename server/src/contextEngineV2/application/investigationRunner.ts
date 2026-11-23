@@ -453,6 +453,7 @@ function routeFactEvidence(input: {
 }): EvidenceRecord[] {
   const factsById = new Map(input.allFacts.map((fact) => [fact.id, fact]));
   const evidenceByKey = new Map<string, EvidenceRecord>();
+  const producedFactIds = new Set(input.producedFacts.map(fact => fact.id));
   const supportedProducedFactIds = new Set<FactRecord["id"]>();
   for (const hypothesis of input.hypotheses.filter((candidate) =>
     input.operation.hypothesisIds.includes(candidate.id),
@@ -480,11 +481,9 @@ function routeFactEvidence(input: {
         input.checkpoint();
         const supportingFact = factsById.get(factId);
         if (!supportingFact || supportingFact.status !== "active") continue;
-        const evidence = evidenceForFact(supportingFact, input.operation, claim.id);
-        evidenceByKey.set(`${evidence.claimId}\0${supportingFact.id}`, evidence);
-        if (input.producedFacts.some((candidate) => candidate.id === supportingFact.id)) {
-          supportedProducedFactIds.add(supportingFact.id);
-        }
+        const key=`${claim.id}\0${supportingFact.id}`;
+        if(!evidenceByKey.has(key))evidenceByKey.set(key,evidenceForFact(supportingFact,input.operation,claim.id));
+        if(producedFactIds.has(supportingFact.id))supportedProducedFactIds.add(supportingFact.id);
       }
     }
   }

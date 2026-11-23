@@ -818,30 +818,29 @@ handleLegacy("desktop-preferences:update", async (_event, input) => {
   return { ...desktopPreferences };
 });
 
-handleLegacy("window:set-taskbar-progress", (event, active) => {
+let taskbarRequest = 0;
+handleLegacy("window:set-taskbar-progress", async (event, active) => {
   if (process.platform !== "win32") {
     return false;
   }
 
   const win = getWindowFromEvent(event);
+  if (!win || win.isDestroyed()) return false;
 
-  if (!desktopPreferences.taskbarActivity) {
-    if (win && !win.isDestroyed()) {
-      win.setProgressBar(-1);
-    }
-    return false;
-  }
-  if (!win || win.isDestroyed()) {
-    return false;
-  }
-
-  if (active === true) {
-    win.setProgressBar(2, { mode: "indeterminate" });
-  } else {
+  const request = ++taskbarRequest;
+  if (active !== true) {
     win.setProgressBar(-1);
+    return true;
   }
-
-  return true;
+  const generation = runtime.backend.status().generation;
+  const reply = await runtime.backend.request({ method: "GET", path: "/settings" });
+  try { trustedFrame(event, desktopWindow, runtime.url.href); }
+  catch { return false; }
+  if (request !== taskbarRequest || generation !== runtime.backend.status().generation || win.isDestroyed()) return false;
+  const show = reply.status === 200 && reply.data?.settings?.taskbarActivity === true;
+  if (show) win.setProgressBar(2, { mode: "indeterminate" });
+  else win.setProgressBar(-1);
+  return show;
 });
 
 handleLegacy("desktop-notification:show", (event, kind) => {

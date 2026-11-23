@@ -24,6 +24,7 @@ interface SharedSlidingSelectorProps<TItem> {
   itemClassName?: string;
   indicatorClassName?: string;
   ariaLabel?: string;
+  isItemDisabled?: (item: TItem) => boolean;
 }
 
 interface VerticalSlidingSelectorProps<TItem>
@@ -133,7 +134,8 @@ export function HorizontalSlidingSelector<TItem>({
   className = "",
   itemClassName = "",
   indicatorClassName = "",
-  ariaLabel
+  ariaLabel,
+  isItemDisabled
 }: SharedSlidingSelectorProps<TItem>) {
   if (items.length === 0) {
     return null;
@@ -183,10 +185,11 @@ export function HorizontalSlidingSelector<TItem>({
           <button
             key={getItemKey(item, index)}
             type="button"
+            disabled={isItemDisabled?.(item)}
             onClick={() => onSelect(item, index)}
             aria-pressed={isActive}
             className={[
-              "group relative z-10 min-w-0 transition-colors duration-150",
+              "group relative z-10 min-w-0 transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50",
               isActive ? "text-black" : "text-neutral-500 hover:text-white",
               itemClassName
             ].join(" ")}

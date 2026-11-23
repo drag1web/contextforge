@@ -180,10 +180,10 @@ function isEditableUsage(usage: SelectedTaskFileUsage) {
   return usage === "inspect-and-edit" || usage === "create-and-edit";
 }
 
-function getSelectionLimit(settings: AppSettings, implementationArea: string) {
+export function getSelectionLimit(settings: AppSettings, implementationArea: string) {
   const limits = settings.composerFileLimits;
   const key = implementationArea as keyof typeof limits;
-  const configured = key in limits ? limits[key] : limits.default;
+  const configured = Object.hasOwn(limits, key) ? limits[key] : limits.default;
   return Math.max(1, Math.min(MAX_SELECTED_FILES, configured));
 }
 
