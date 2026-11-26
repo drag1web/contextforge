@@ -46,6 +46,7 @@ export function ContextComposerEnginePanel({
       })
     : null;
   const primaryReasonCode = view.files[0]?.reasonCode ?? view.fallbackReason ?? view.limitations[0] ?? null;
+  const noGroundedFiles = view.stopReason === "no_grounded_lead" && view.files.length === 0;
 
   return (
     <section className={`rounded-2xl border ${blocked ? "border-red-400/25 bg-red-400/[0.06]" : warning ? "border-amber-300/20 bg-amber-300/5" : "border-emerald-300/15 bg-emerald-300/5"} p-3`}>
@@ -60,7 +61,11 @@ export function ContextComposerEnginePanel({
         {stopText && <span className="text-[11px] text-neutral-500">{stopText}</span>}
       </div>
 
-      {primaryReasonCode && (
+      {noGroundedFiles ? (
+        <p role="status" className="mt-2 text-xs leading-5 text-amber-100/80">
+          {t("settings.composerEngineEmptyGuidance")}
+        </p>
+      ) : primaryReasonCode && (
         <p className="mt-2 text-[11px] leading-5 text-neutral-500">{reasonText(primaryReasonCode)}</p>
       )}
 

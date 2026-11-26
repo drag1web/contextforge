@@ -31,7 +31,7 @@ import {
 import { pathMatchesNegativeConstraints } from "./negativeConstraintMatcher.js";
 import { DOCUMENT_IDENTITY_PREDICATE } from "./documentIdentity.js";
 import { CONFIGURATION_IDENTITY_PREDICATE } from "./configurationIdentity.js";
-import { selectDeterministicTaskTerms } from "./deterministicTaskTerms.js";
+import { selectDeterministicSearchCues } from "./deterministicTaskTerms.js";
 import {
   SOURCE_IDENTITY_PREDICATE,
   isExactExplicitSourceTarget,
@@ -199,7 +199,7 @@ export function createDeterministicInvestigationInterpreter(): DeterministicInve
       const knowledgeGaps: DeterministicInvestigationSeed["knowledgeGaps"] = [];
       const operationCandidates: InvestigationOperation[] = [];
       const rationale: InvestigationSeedRationale[] = [];
-      const taskTokens = selectDeterministicTaskTerms(request.task.normalizedTask);
+      const taskTokens = selectDeterministicSearchCues(request.task.normalizedTask);
 
       const addDimension = (input: {
         category: SeedDimension;
@@ -400,17 +400,17 @@ export function createDeterministicInvestigationInterpreter(): DeterministicInve
               ]
             : [{ category: "behavior", priority: "critical" }];
         genericDimensions.forEach(({ category, priority }, index) => {
-          const query = taskTokens[index] ?? taskTokens[0];
+          const cue = taskTokens[index] ?? taskTokens[0];
           addDimension({
             category,
             priority,
             seedKey: { kind: "generic", category },
-            source: query ? "task_token" : "generic_question",
-            ...(query
+            source: cue ? "task_token" : "generic_question",
+            ...(cue
               ? {
                   operation: createDeterministicOperation(request.snapshot.id, {
-                    type: "search_text",
-                    query,
+                    type: cue.type,
+                    query: cue.query,
                     reason: "Search an exact token grounded in the structured task understanding.",
                     questionIds: [],
                     hypothesisIds: [],

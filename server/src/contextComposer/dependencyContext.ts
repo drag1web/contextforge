@@ -67,8 +67,8 @@ export function projectDependencyContext(input:{
     // Independent exact markers and protocol receivers are useful anchors.
     // A lexical match alone cannot displace an explicit repository target.
     if(!discovery.exactTargets.length) {
-      const direct=directLeads[0];
-      if(direct)add(direct.path);
+      const exactLeads=directLeads.filter(lead=>lead.exactCue);
+      for(const lead of exactLeads.length?exactLeads:directLeads.slice(0,1))add(lead.path);
     }
     const available=[...ranked].sort((a,b)=>b.strength-a.strength||
       a.edge.from.path.localeCompare(b.edge.from.path)||a.edge.to.path.localeCompare(b.edge.to.path));

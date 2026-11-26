@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { posix as path } from "node:path";
+import { selectExactTaskSearchCues } from "./deterministicTaskTerms.js";
 import type { ProjectInventoryFile } from "../../scanner/projectInventoryScanner.js";
 import { createDependencySyntaxReader, type SourceSyntax } from "./dependencySyntax.js";
 
@@ -32,7 +33,7 @@ type ProbeReason = "target" | "import" | "consumer" | "transport" | "configurati
 export interface ProgressiveDiscovery {
   edges: DependencyEdge[];
   exactTargets: string[];
-  leads: Array<{ path: string; sha256: string; strength: number; route: boolean; direct: boolean; cues: readonly string[] }>;
+  leads: Array<{ path: string; sha256: string; strength: number; route: boolean; direct: boolean; exactCue?: boolean; cues: readonly string[] }>;
   relationships: Array<{ edge: DependencyEdge; strength: number; cues: string[] }>;
   structuralWitnesses?: ReadonlyMap<string, string>;
   transportEdges?: DependencyEdge[];
@@ -137,6 +138,7 @@ export async function discoverProgressiveDependencies(options:{
     return eligible.length===1?eligible:[];
   }));
   const words=taskWords(options.task,stop);
+  const explicitCues = explicitlyNamed.size ? [] : selectExactTaskSearchCues(options.task);
   const wireWords=taskWords(options.task,new Set());
   const exactToken=new Set((options.task.match(/\b[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+){1,6}\b/gu)??[]).map(x=>x.toLowerCase()));
   const route=/\b(?:GET|POST|PATCH|PUT|DELETE|HEAD)\s+\/[\w/:-]+/u.exec(options.task)?.[0];
@@ -505,9 +507,12 @@ export async function discoverProgressiveDependencies(options:{
         tokenOverlap(item.key,wireWords)>=3&&significant(item.key).length>0);
       if(operation)for(const item of entry.syntax.protocols.filter(item=>item.protocol==="child_message"&&item.direction==="receive"))
         for(const term of significant(item.key))cues.add(term);
-      const direct=marker||operation||matched.length>=3;
-      return [name,{path:name, sha256:entry.sha256, cues:[...cues], route:askedRoute,direct,
-        strength:names.length*27+matched.length*12+(marker?95:0)+(askedRoute?130:0)+(operation?100:0)}] as const;
+      const exactCue = !structuralWitnesses.has(name) && explicitCues.some(cue =>
+        cue.type === "search_symbols" ? entry.syntax.tokens.has(cue.query) :
+          entry.file.semanticFacts?.stringLiterals?.some(value => value.trim() === cue.query) === true);
+      const direct=exactCue||marker||operation||matched.length>=3;
+      return [name,{path:name, sha256:entry.sha256, cues:[...cues], route:askedRoute,direct,exactCue,
+        strength:(exactCue?160:0)+names.length*27+matched.length*12+(marker?95:0)+(askedRoute?130:0)+(operation?100:0)}] as const;
     }));
   const relationships: ProgressiveDiscovery["relationships"]=[];
   const nameTerms=(file:string)=>significant(path.basename(file,path.extname(file)));

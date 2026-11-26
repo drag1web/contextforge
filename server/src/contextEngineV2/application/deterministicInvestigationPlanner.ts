@@ -43,7 +43,7 @@ import {
 import { pathMatchesNegativeConstraints } from "./negativeConstraintMatcher.js";
 import { isOperationRetryEligible } from "./operationRetryPolicy.js";
 import { isCallbackBinding, isCallbackRegistration, isParserRouteRegistration, namesRequestedRoute } from "./routeCallbackEvidence.js";
-import { selectDeterministicTaskTerms } from "./deterministicTaskTerms.js";
+import { selectDeterministicSearchCues } from "./deterministicTaskTerms.js";
 
 const POLICY_FIELDS = [
   "maxOperationsPerRound",
@@ -444,10 +444,10 @@ function synthesizeGroundedCandidates(
     }
   }
 
-  const taskTokens = selectDeterministicTaskTerms(state.taskUnderstanding?.normalizedTask);
+  const taskTokens = selectDeterministicSearchCues(state.taskUnderstanding?.normalizedTask);
   for (const question of openQuestions.filter((item) => item.priority === "critical")) {
-    const token = taskTokens[0];
-    if (!token) continue;
+    const cue = taskTokens[0];
+    if (!cue) continue;
     const hypothesisIds = sortedUnique(
       state.knowledgeGaps
         .filter((gap) =>
@@ -458,8 +458,8 @@ function synthesizeGroundedCandidates(
         .flatMap((gap) => gap.relatedHypothesisIds),
     );
     candidates.push(createCandidate(state, "task_token", {
-      type: "search_text",
-      query: token,
+      type: cue.type,
+      query: cue.query,
       reason: "Search an exact token grounded in the structured task understanding.",
       questionIds: [question.id],
       hypothesisIds,
@@ -520,16 +520,16 @@ function synthesizeGroundedCandidates(
         safetyClassification: "safe",
       }));
     }
-    const token = taskTokens[0];
+    const cue = taskTokens[0];
     if (
-      token &&
+      cue &&
       gap.suggestedOperations.some((proposal) =>
         new Set(["search_paths", "search_symbols", "search_text"]).has(proposal.type),
       )
     ) {
       candidates.push(createCandidate(state, "knowledge_gap", {
-        type: "search_text",
-        query: token,
+        type: cue.type,
+        query: cue.query,
         reason: "Resolve a suggested search through a grounded task token.",
         questionIds,
         hypothesisIds,

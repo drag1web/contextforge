@@ -10,7 +10,7 @@ import { moduleSpecifierFromFact, resolveExplicitRelativeImport } from "./determ
 import { cloneDomainValue, sortedUnique, stableSerialize } from "../domain/investigationDomainSupport.js";
 import { pathMatchesNegativeConstraints } from "../domain/negativeConstraintMatcher.js";
 import { isSecretLikePath } from "../../selection/safetyPolicy.js";
-import { selectDeterministicTaskTerms } from "./deterministicTaskTerms.js";
+import { selectDeterministicSearchCues } from "./deterministicTaskTerms.js";
 
 /** Internal trusted Runner seam. Neither a DTO nor an inspection receipt is authority. */
 export class RequestPurposeError extends InvestigationRunnerError {
@@ -117,7 +117,7 @@ class RequestPurposeScope {
       if (candidate.questionIds.some(id => !questions.has(id)) || candidate.hypothesisIds.some(id => !hypotheses.has(id))) this.fail("unknown_purpose");
       if (candidate.questionIds.length || candidate.hypothesisIds.length) this.fail("caller_purpose_not_issued");
     }
-    const firstTerm = selectDeterministicTaskTerms(request.task.normalizedTask)[0];
+    const firstCue = selectDeterministicSearchCues(request.task.normalizedTask)[0];
     for (const raw of seed.operationCandidates) {
       const operation = cloneDomainValue(raw);
       // These are the existing Planner's explicit-target and first-term gap
@@ -125,7 +125,7 @@ class RequestPurposeScope {
       if (operation.type === "read_file" || operation.type === "search_symbols") {
         operation.questionIds = sortedUnique(seed.questions.map(q => q.id));
         operation.hypothesisIds = sortedUnique(seed.hypotheses.map(h => h.id));
-      } else if (operation.type === "search_text" && operation.query === firstTerm) {
+      } else if (operation.type === "search_text" && firstCue?.type === operation.type && operation.query === firstCue.query) {
         operation.questionIds = sortedUnique([...operation.questionIds, ...seed.knowledgeGaps.flatMap(g =>
           g.suggestedOperations.filter(p => ["search_text", "search_paths", "search_symbols"].includes(p.type)).flatMap(p => p.questionIds))]);
         operation.hypothesisIds = sortedUnique([...operation.hypothesisIds, ...seed.knowledgeGaps.filter(g =>

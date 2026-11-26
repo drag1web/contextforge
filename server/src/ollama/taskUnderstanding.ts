@@ -389,20 +389,36 @@ function deriveInterpretationSemantics({
   return { interpretationRisk, changeDefinition };
 }
 
+const actionPatterns: ReadonlyArray<readonly [RegExp, TaskUnderstandingAction]> = [
+  [/(?:\b(?:replace|rename|rewrite)\b|замени|заменить|переименуй|переименовать|перепиши|переписать|заміни|замінити|перейменуй|перейменувати|перепиши|переписати)/iu, "replace"],
+  [/(?:\b(?:create|add|introduce|implement)\b|создай|создать|добавь|добавить|реализуй|реализовать|створи|створити|додай|додати|реалізуй|реалізувати)/iu, "create"],
+  [/(?:\b(?:remove|delete|drop)\b|удали|удалить|убери|убрать|видали|видалити|прибери|прибрати)/iu, "remove"],
+  [/(?:\b(?:fix|repair|resolve|bug)\b|исправь|исправить|почини|починить|баг\w*|ошибк\w*|виправ\w*|полагод\w*|помилк\w*)/iu, "fix"],
+  [/(?:\b(?:refactor|restructure|cleanup)\b|рефактор\w*|переструктур\w*|почисти|перебудуй|перебудувати)/iu, "refactor"],
+  [/(?:\b(?:review|audit|inspect|check)\b|проверь|проверить|аудит\w*|изучи|посмотри|перевір\w*|вивчи|подивись)/iu, "review"],
+  [/(?:\b(?:test|cover|verify)\b|тест\w*|покры\w*|покрий\w*)/iu, "test"],
+  [/(?:\b(?:document|docs|readme|guide)\b|документ\w*|ридми|інструкц\w*|инструкц\w*)/iu, "document"],
+  [/(?:\b(?:configure|config|setup|set)\b|настрой|настроить|налаштуй|налаштувати|конфиг\w*|конфіг\w*|установи|установить|встанови|встановити|задай|задать)/iu, "configure"],
+  [/(?:\b(?:investigate|diagnose|find out|trace)\b|разберись|розберися|діагност\w*|диагност\w*|выясни|з'ясуй|з’ясуй|найди\s+причин|знайди\s+причин)/iu, "investigate"],
+  [/(?:\b(?:change|update|edit|modify|adjust|improve|make)\b|измени|изменить|обнови|обновить|поменяй|поменять|доработай|улучши|сделай|зміни|змінити|онови|оновити|поміняй|поміняти|доопрацюй|покращ\w*|зроби)/iu, "update"],
+  [/^\s*(?:please\s+)?(?:find|locate|найди|найдите)\s+(?:the\s+)?(?:declaration|usages?|references?|использован\w*|объявлен\w*)\b/iu, "investigate"],
+];
+
 function inferAction(rawTask: string): TaskUnderstandingAction {
-  const task = normalizeForCompare(rawTask);
-  if (/(?:\b(?:replace|rename|rewrite)\b|замени|заменить|переименуй|переименовать|перепиши|переписать|заміни|замінити|перейменуй|перейменувати|перепиши|переписати)/iu.test(task)) return "replace";
-  if (/(?:\b(?:create|add|introduce|implement)\b|создай|создать|добавь|добавить|реализуй|реализовать|створи|створити|додай|додати|реалізуй|реалізувати)/iu.test(task)) return "create";
-  if (/(?:\b(?:remove|delete|drop)\b|удали|удалить|убери|убрать|видали|видалити|прибери|прибрати)/iu.test(task)) return "remove";
-  if (/(?:\b(?:fix|repair|resolve|bug)\b|исправь|исправить|почини|починить|баг\w*|ошибк\w*|виправ\w*|полагод\w*|помилк\w*)/iu.test(task)) return "fix";
-  if (/(?:\b(?:refactor|restructure|cleanup)\b|рефактор\w*|переструктур\w*|почисти|перебудуй|перебудувати)/iu.test(task)) return "refactor";
-  if (/(?:\b(?:review|audit|inspect|check)\b|проверь|проверить|аудит\w*|изучи|посмотри|перевір\w*|вивчи|подивись)/iu.test(task)) return "review";
-  if (/(?:\b(?:test|cover|verify)\b|тест\w*|покры\w*|покрий\w*)/iu.test(task)) return "test";
-  if (/(?:\b(?:document|docs|readme|guide)\b|документ\w*|ридми|інструкц\w*|инструкц\w*)/iu.test(task)) return "document";
-  if (/(?:\b(?:configure|config|setup|set)\b|настрой|настроить|налаштуй|налаштувати|конфиг\w*|конфіг\w*|установи|установить|встанови|встановити|задай|задать)/iu.test(task)) return "configure";
-  if (/(?:\b(?:investigate|diagnose|find out|trace)\b|разберись|розберися|діагност\w*|диагност\w*|выясни|з'ясуй|з’ясуй|найди\s+причин|знайди\s+причин)/iu.test(task)) return "investigate";
-  if (/(?:\b(?:change|update|edit|modify|adjust|improve|make)\b|измени|изменить|обнови|обновить|поменяй|поменять|доработай|улучши|сделай|зміни|змінити|онови|оновити|поміняй|поміняти|доопрацюй|покращ\w*|зроби)/iu.test(task)) return "update";
-  return "unknown";
+  const task = normalizeForCompare(rawTask.replace(/"[^"\r\n]*"|\x60[^\x60\r\n]*\x60|«[^»\r\n]*»|“[^”\r\n]*”|(?:^|\s)\x27[^\x27\r\n]+\x27/gu, " "));
+  let action: TaskUnderstandingAction = "unknown";
+  let position = Infinity;
+  for (const [pattern, candidate] of actionPatterns) {
+    const match = pattern.exec(task);
+    if (match && match.index < position) {
+      action = candidate;
+      position = match.index;
+    }
+  }
+  if (action === "update" && /(?:\band\s+(?:then\s+)?(?:add|create)\b|(?:^|\s)и\s+(?:добавь|создай)(?=\s|$))/iu.test(task)) {
+    return "create";
+  }
+  return action;
 }
 
 function normalizeAction(value: unknown, fallback: TaskUnderstandingAction) {
@@ -515,6 +531,9 @@ function hasGroundedTargetHint(
   });
 }
 
+const bareBugReport = /^\s*(?:(?:please\s+)?(?:fix|repair|resolve)\s+(?:(?:a|the|this)\s+)?(?:bug|error|issue|problem)(?:\s+in\s+(?:(?:the|this)\s+)?(?:app(?:lication)?|system|project))?|(?:исправь|исправить|устрани|почини)\s+(?:этот\s+)?(?:баг|ошибку|сбой|проблему)(?:\s+в\s+(?:приложении|системе|программе|проекте))?)[\s.!?]*$/iu;
+const bareInterfaceRequest = /^\s*(?:(?:please\s+)?(?:make|polish|improve|redesign)\s+(?:(?:the|this|our)\s+)?(?:user interface|interface|ui|design|look)|(?:сделай|улучши|обнови)\s+(?:(?:весь|всю|наш|нашу)\s+)?(?:дизайн|интерфейс|оформление))(?:\s+(?:more\s+)?[\p{L}-]+)?[\s.!?]*$/iu;
+
 function deriveMissingInformation({
   rawTask,
   action,
@@ -547,6 +566,16 @@ function deriveMissingInformation({
     targetHints,
     projectTree,
   ) || (architectureShapingAction && hasExplicitFileTarget);
+  const missingBugDetails = bareBugReport.test(rawTask);
+  if (!groundedTargetAvailable && (missingBugDetails || bareInterfaceRequest.test(rawTask))) {
+    missing.push({
+      code: "target_confirmation",
+      description: missingBugDetails
+        ? "The affected behavior, reproduction steps, or expected result is missing."
+        : "The affected part of the interface and a concrete success criterion are missing.",
+      required: true,
+    });
+  }
   const architectureDecisionMissing =
     changeDefinition === "open_ended" &&
     ((architectureShapingAction &&
@@ -715,7 +744,15 @@ function buildDerivedUnderstanding({
         ? buildReplacementQuestion(rawTask)
         : missingInformation.some((item) => item.code === "architecture_decision")
           ? buildArchitectureDecisionQuestion(rawTask, ambiguities)
-          : buildTargetQuestion(rawTask);
+          : bareBugReport.test(rawTask)
+            ? isMostlyRussian(rawTask)
+              ? "Какую страницу или функцию затрагивает сбой? Опишите шаги воспроизведения, фактическое и ожидаемое поведение."
+              : "Which screen or feature is affected? Describe the steps to reproduce, what happens, and what you expected."
+            : hasOpenEndedQualitativeLanguage(rawTask)
+              ? isMostlyRussian(rawTask)
+                ? "Какую страницу или область интерфейса нужно изменить и по какому конкретному признаку оценить результат?"
+                : "Which screen or component should change, and what observable result would make the change successful?"
+              : buildTargetQuestion(rawTask);
   const baseConfidence = normalizeConfidence(confidence, 0.5);
   const finalConfidence =
     readiness === "review"
