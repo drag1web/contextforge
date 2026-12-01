@@ -24,7 +24,7 @@ function allowedRequest(method, resource) {
     method === "GET" && (["/projects", "/projects/registered", "/task-packs", "/task-packs/workflows/current", "/settings", "/settings/storage-status", "/templates", "/rule-profiles"].includes(resource) ||
       /^\/task-packs\/[1-9]\d*\/workflow$/u.test(resource) ||
       /^\/task-packs\/[1-9]\d*\/revisions(?:\/[1-9]\d*)?$/u.test(resource) ||
-      /^\/projects\/[1-9]\d*\/(?:memories|git-head)$/u.test(resource) ||
+      /^\/projects\/[1-9]\d*\/(?:memories|git-head|agents-document\/preview)$/u.test(resource) ||
       /^\/projects\/[1-9]\d*\/context-files(?:\/(?:AGENTS\.md|AGENTS\.generated\.md))?$/u.test(resource)) ||
     method === "PATCH" && resource === "/settings/preferences" ||
     (method === "PUT" || method === "DELETE") && /^\/catalog\/(?:templates\/custom\.template|rules\/custom\.rule|profiles\/custom\.profile|criteria\/custom\.criteria)\.[0-9a-f-]{36}$/u.test(resource) ||

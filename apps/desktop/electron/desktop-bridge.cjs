@@ -1,12 +1,18 @@
 const { trustedFrame } = require("./ipc-authority.cjs");
-const { captureDestination, exportTaskPack } = require("./task-pack-export.cjs");
+const { captureDestination, exportTaskPack, exportAgentsMarkdown, maxAgentsMarkdownBytes } = require("./task-pack-export.cjs");
 const validId = value => Number.isSafeInteger(value) && value > 0;
 const validToken = value => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
 const invalid = () => { throw new Error("task_pack_invalid"); };
+function checkAgentsMarkdown(markdown) {
+  if (typeof markdown !== "string" || Buffer.byteLength(markdown, "utf8") > maxAgentsMarkdownBytes || !markdown.trim()) {
+    throw new Error("agents_document_invalid_text");
+  }
+}
 // Trusted host assembly. chooseRoot is main's native dialog, never a renderer callback.
 function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRoot, chooseProjectTrust, confirmProjectTrustRevocation,
-  confirmTaskPack, chooseExport, copyTaskPackText, protectedDirectories }) {
+  confirmTaskPack, chooseExport, chooseAgentsExport, confirmAgentsWrite, copyTaskPackText, protectedDirectories }) {
   let selecting = false, restarting = null, taskDialog = false;
+  let agentsPublication = null;
   let selectionGeneration = 0;
   const channels = [];
   const handle = (name, action) => {
@@ -16,7 +22,7 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRo
       catch { return { desktopIpcError: "desktop_ipc_denied" }; }
       try { return await action(event, ...args); }
       catch (error) {
-        const code = /^task_pack_[a-z_]+$/u.test(error?.message) ? error.message : "desktop_ipc_failed";
+        const code = /^(?:task_pack|agents_document)_[a-z_]+$/u.test(error?.message) ? error.message : "desktop_ipc_failed";
         return { desktopIpcError: code };
       }
     });
@@ -24,6 +30,7 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRo
   handle("desktop:request", (_event, input) => backend.request(input));
   handle("desktop:status", () => backend.status());
   handle("desktop:restart", async () => {
+    if (agentsPublication) await agentsPublication.catch(() => undefined);
     if (!restarting) {
       selectionGeneration++;
       restarting = (async () => { await backend.stop(); return backend.start(); })().finally(() => { restarting = null; });
@@ -182,6 +189,59 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRo
     verifySession(event, generation);
     copyTaskPackText(pack.markdown);
     return true;
+  });
+  handle("desktop:agents-copy", (_event, markdown) => {
+    checkAgentsMarkdown(markdown);
+    copyTaskPackText(markdown);
+    return true;
+  });
+  handle("desktop:agents-save", async (event, projectId, markdown, language) => {
+    if (!validId(projectId)) throw new Error("agents_document_access");
+    checkAgentsMarkdown(markdown);
+    if (selecting || taskDialog) throw new Error("agents_document_busy");
+    taskDialog = true;
+    let prepared;
+    try {
+      const session = backend.sessionGeneration(), epoch = selectionGeneration;
+      function current() {
+        trustedFrame(event, window, approvedUrl);
+        if (backend.sessionGeneration() !== session || epoch !== selectionGeneration) {
+          throw new Error("agents_document_stale");
+        }
+      }
+      prepared = await backend.prepareAgentsWrite(projectId, markdown);
+      current();
+      if (!await confirmAgentsWrite(prepared, language === "ru")) return false;
+      current();
+      agentsPublication = backend.publishAgentsWrite(prepared.id, prepared.sha256);
+      try { return await agentsPublication; }
+      finally { agentsPublication = null; }
+    } finally {
+      if (prepared) await backend.cancelAgentsWrite(prepared.id).catch(() => undefined);
+      taskDialog = false;
+    }
+  });
+  handle("desktop:agents-export", async (event, markdown, language) => {
+    checkAgentsMarkdown(markdown);
+    if (selecting || taskDialog) throw new Error("agents_document_busy");
+    taskDialog = true;
+    try {
+      const generation = backend.sessionGeneration();
+      const destination = await chooseAgentsExport(language === "ru");
+      if (!destination) return false;
+      verifySession(event, generation);
+      const selection = captureDestination(destination, "md");
+      const roots = await backend.agentsExportRootsFromHost();
+      verifySession(event, generation);
+      if (!Array.isArray(roots) || roots.some(root => typeof root !== "string")) {
+        throw new Error("agents_document_export_failed");
+      }
+      exportAgentsMarkdown(selection, markdown, [...protectedDirectories, ...roots]);
+      return true;
+    } catch (error) {
+      throw new Error(error?.message === "task_pack_export_destination"
+        ? "agents_document_export_destination" : "agents_document_export_failed");
+    } finally { taskDialog = false; }
   });
   handle("desktop:task-pack-export", async (event, packId, language, format = "md", revisionId) => {
     if (!validId(packId) || (revisionId !== undefined && !validId(revisionId)) || !["md", "txt"].includes(format)) invalid();

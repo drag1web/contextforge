@@ -661,6 +661,35 @@ function createWindow() {
       return result.response === 1;
     },
     copyTaskPackText: text => clipboard.writeText(text),
+    confirmAgentsWrite: async ({ projectName, target, overwrite }, ru) => {
+      const action = overwrite
+        ? (ru ? "Перезаписать AGENTS.md" : "Replace AGENTS.md")
+        : (ru ? "Создать AGENTS.md" : "Create AGENTS.md");
+      const warning = overwrite
+        ? (ru ? "Текущее содержимое файла будет заменено." : "The current file contents will be replaced.")
+        : (ru ? "В корне проекта будет создан новый файл." : "A new file will be created in the project root.");
+      // Wrap long paths so the native dialog cannot elide the approved directory.
+      const pathLines = target.match(/.{1,55}(?:\\|$)|.{1,55}/gu) ?? [target];
+      const { response } = await dialog.showMessageBox(win, {
+        type: overwrite ? "warning" : "question",
+        title: action,
+        message: action,
+        detail: [projectName.replace(/[\p{Cc}\p{Cf}]/gu, "\uFFFD"), pathLines.join("\n"), warning].join("\n\n"),
+        buttons: [ru ? "Отмена" : "Cancel", action],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      return response === 1;
+    },
+    chooseAgentsExport: async ru => {
+      const result = await dialog.showSaveDialog(win, {
+        title: ru ? "Экспорт AGENTS.md" : "Export AGENTS.md",
+        defaultPath: "AGENTS.md",
+        filters: [{ name: "Markdown", extensions: ["md"] }],
+      });
+      return result.canceled ? null : result.filePath;
+    },
     chooseExport: async (id, ru, format) => {
       const result = await dialog.showSaveDialog(win, {
         title: ru ? "Экспорт пакета задач" : "Export Task Pack",

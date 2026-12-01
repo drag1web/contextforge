@@ -1784,8 +1784,9 @@ export function DashboardPage() {
             preview={dashboard.agentsPreview}
             isLoading={dashboard.isLoading}
             onClose={() => dashboard.setAgentsPreview(null)}
-            onSave={dashboard.handleSaveAgentsFile}
             onRegenerate={dashboard.handleRegenerateAgentsPreview}
+            onReload={dashboard.handleReloadAgentsFile}
+            onSaved={dashboard.handleAgentsSaved}
           />
         )}
 
@@ -1876,6 +1877,7 @@ export function DashboardPage() {
         <LoadingOverlay
           isVisible={
             dashboard.isLoading &&
+            !dashboard.isAgentsDocumentLoading &&
             !isWelcomeVisible &&
             !shouldShowFirstRunOnboarding
           }

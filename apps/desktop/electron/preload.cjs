@@ -19,6 +19,11 @@ contextBridge.exposeInMainWorld("contextforge", {
   selectProjectFolder: (language) => invokeDesktop("desktop:select-root", language),
   restoreProjectFolder: (reference, language) => invokeDesktop("desktop:restore-root", reference, language),
   revokeProjectTrust: (reference, language) => invokeDesktop("desktop:revoke-project-trust", reference, language),
+  agentsDocument: {
+    copy: markdown => invokeDesktop("desktop:agents-copy", markdown),
+    export: (markdown, language) => invokeDesktop("desktop:agents-export", markdown, language),
+    save: (projectId, markdown, language) => invokeDesktop("desktop:agents-save", projectId, markdown, language),
+  },
   localTaskPacks: {
     understand: (input) => invokeDesktop("desktop:task-pack-understand", input),
     preview: (input) => invokeDesktop("desktop:task-pack-preview", input),

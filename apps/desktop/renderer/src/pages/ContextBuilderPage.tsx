@@ -209,13 +209,11 @@ function ReadinessBar({ score }: { score: number }) {
 
 function ContextHistoryWorkspace({
   files,
-  readOnly,
   isLoading,
   onGenerateAgents,
   onOpenFile,
 }: {
   files: ProjectContextFile[];
-  readOnly: boolean;
   isLoading: boolean;
   onGenerateAgents: () => void;
   onOpenFile: (fileName: ProjectContextFile["fileName"]) => void;
@@ -244,7 +242,7 @@ function ContextHistoryWorkspace({
             </div>
           </div>
 
-          <Button type="button" variant="primary" disabled={isLoading || readOnly} onClick={onGenerateAgents}>
+          <Button type="button" variant="primary" disabled={isLoading} onClick={onGenerateAgents}>
             <FileText size={15} />
             {t("contextBuilder.contextHistoryGenerate")}
           </Button>
@@ -584,7 +582,7 @@ export function ContextBuilderPage({
                     <Button
                       type="button"
                       variant="secondary"
-                      disabled={isLoading || readOnly}
+                      disabled={isLoading}
                       onClick={() => onGenerateAgents(selectedProject)}
                     >
                       <FileText size={15} />
@@ -800,7 +798,6 @@ export function ContextBuilderPage({
                   {mode === "history" ? (
                     <ContextHistoryWorkspace
                       files={contextFiles}
-                      readOnly={readOnly}
                       isLoading={isLoading || isContextHistoryLoading}
                       onGenerateAgents={() => onGenerateAgents(selectedProject)}
                       onOpenFile={(fileName) => onOpenContextFile(selectedProject, fileName)}

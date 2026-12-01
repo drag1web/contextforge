@@ -5,6 +5,8 @@ import { createHash, createHmac, randomInt, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { allowedRequest } from "../../../packages/shared/src/desktopTransport.cjs";
 import { scanAdmittedProject, type ProjectScanResult, type ScannedProject } from "../scanner/projectScanner.js";
+import { buildAgentsMarkdown } from "../context/agentsBuilder.js";
+import { createLocalAgentsDocument } from "./localAgentsDocument.js";
 import { registerLocalDrafts } from "./localDrafts.js";
 import { TaskPackDraftApplicationError } from "../taskPacks/taskPackDraftApplicationService.js";
 import { registerLocalCatalog } from "./localCatalog.js";
@@ -152,6 +154,10 @@ export async function startOwnedServer(init: { credential: string; instance: str
     const project = projects.get(key), storageId = durableIds.get(key);
     return project && storageId !== undefined ? { name: project.name, localPath: project.localPath, storageId } : undefined;
   }, Date.now, taskAnalysis.selection);
+  const agentsDocument = createLocalAgentsDocument(access, key => {
+    const project = projects.get(key), storageId = durableIds.get(key);
+    return project && storageId !== undefined ? { name: project.name, localPath: project.localPath, storageId } : undefined;
+  });
   let generation = 0;
   let profileIdentity: string;
   let trusted = new Map<number, ProjectRootIdentity>();
@@ -557,12 +563,41 @@ export async function startOwnedServer(init: { credential: string; instance: str
   });
   app.get("/api/projects/:id/context-files/:fileName", async (req, res) => {
     const fileName = contextFileName.parse(req.params.fileName), { localPath: root } = projectOf(Number(req.params.id));
-    res.json(await access.run(root, async () => {
+    const result = await access.run(root, async () => {
       const details = await contextFile(root, fileName);
-      if (!details.exists) throw new Error("desktop_context_file_unavailable");
-      const markdown = (await sourceFs.readFile(details.path, "utf8")).slice(0, 180_000);
-      return { ok: true, fileName, contextFile: details, markdown, sourceScope: sourceSnapshotIdentity() };
-    }));
+      if (!details.exists) return null;
+      const markdown = await sourceFs.readFile(details.path, "utf8");
+      const { exists } = fileName === "AGENTS.md" ? details : await contextFile(root, "AGENTS.md");
+      return {
+        ok: true, fileName, contextFile: details, markdown, sourceScope: sourceSnapshotIdentity(),
+        agentsFile: { path: "AGENTS.md", exists },
+      };
+    });
+    if (!result) {
+      res.status(404).json({ ok: false, code: "desktop_context_file_unavailable" });
+      return;
+    }
+    res.json(result);
+  });
+  app.get("/api/projects/:id/agents-document/preview", async (req, res) => {
+    const project = projectOf(Number(req.params.id));
+    const storageId = durableIds.get(project.id);
+    if (storageId === undefined) throw new Error("desktop_project_denied");
+    const result = await access.run(project.localPath, async () => {
+      const { project: scanned } = await scanAdmittedProject(project.localPath, sourceFs);
+      const projectMemories = (await db.listProjectMemories(storageId))
+        .filter(memory => memory.isEnabled)
+        .map(memory => ({ ...memory, projectId: project.id }));
+      const { exists } = await contextFile(project.localPath, "AGENTS.md");
+      return {
+        ok: true,
+        markdown: buildAgentsMarkdown({ ...scanned, localPath: ".", projectMemories }),
+        projectMemories,
+        agentsFile: { path: "AGENTS.md", exists },
+      };
+    });
+    if (projects.get(project.id) !== project) throw new Error("desktop_project_denied");
+    res.json(result);
   });
   app.post("/api/context-composer/files", async (req, res) => {
     const query = searchBody.parse(req.body), project = projectOf(query.projectId);
@@ -627,6 +662,7 @@ export async function startOwnedServer(init: { credential: string; instance: str
   }
   return Object.freeze({ port: address.port, prepareProject, completeProject, revokeProjectTrust,
     projectName: async (reference: string) => registrationOf(reference, await db.listRegisteredProjects()).name.slice(0, 128),
-    revoke, close, taskPacks, taskAnalysis });
+    projectExportRoots: async () => [...new Set([...(await db.listRegisteredProjects()).map(row => row.localPath), ...access.roots()])],
+    revoke, close, taskPacks, taskAnalysis, agentsDocument });
 }
 

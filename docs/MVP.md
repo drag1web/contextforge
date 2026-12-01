@@ -36,6 +36,10 @@ It is a preparation and review layer, not an autonomous coding agent.
 - Local stdio MCP server with read-only defaults and guarded Task Pack creation.
 - English and Russian desktop localization across the main user workflow.
 
+### Desktop AGENTS.md write limitation
+
+Saving `AGENTS.md` in a project uses Transactional NTFS (TxF) on supported local NTFS volumes. If transactions are unavailable, Desktop rejects the save without creating or changing the project file. Removing the TxF dependency is a separate future task.
+
 ## MVP acceptance criteria
 
 - [x] Normal local development works without Docker.

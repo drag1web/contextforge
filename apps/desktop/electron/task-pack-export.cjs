@@ -5,6 +5,7 @@ const { spawnSync } = require("node:child_process");
 
 const denied = () => new Error("task_pack_export_destination");
 const failed = () => new Error("task_pack_export_failed");
+const maxAgentsMarkdownBytes = 1_048_576;
 const normalize = file => path.normalize(file).toLowerCase();
 const inside = (root, file) => normalize(file) === normalize(root) ||
   normalize(file).startsWith(normalize(root).replace(/\\$/u, "") + "\\");
@@ -104,11 +105,11 @@ $result=[ContextForgeMarkdownExport]::Write($request.destination,$directories,$i
 if ($result -eq 0) { [Console]::WriteLine($request.sha256) }
 exit $result`;
 
-function exportTaskPack(selection, markdown, sha256, protectedRoots) {
+function exportMarkdown(selection, markdown, sha256, protectedRoots, maxBytes) {
   const { destination, directories } = selection;
   const content = Buffer.from(markdown, "utf8");
   const checksum = createHash("sha256").update(content).digest("hex");
-  if (!content.length || content.length > 24_576 || checksum !== sha256) throw failed();
+  if (!content.length || content.length > maxBytes || checksum !== sha256) throw failed();
   for (const root of protectedRoots) {
     if (!path.isAbsolute(root) || inside(root, destination)) throw denied();
     try {
@@ -126,4 +127,13 @@ function exportTaskPack(selection, markdown, sha256, protectedRoots) {
   if (result.status !== 0 || result.error || result.stdout?.toString("utf8").trim() !== checksum) throw failed();
 }
 
-module.exports = { captureDestination, exportTaskPack };
+function exportTaskPack(selection, markdown, sha256, protectedRoots) {
+  exportMarkdown(selection, markdown, sha256, protectedRoots, 24_576);
+}
+
+function exportAgentsMarkdown(selection, markdown, protectedRoots) {
+  const checksum = createHash("sha256").update(markdown, "utf8").digest("hex");
+  exportMarkdown(selection, markdown, checksum, protectedRoots, maxAgentsMarkdownBytes);
+}
+
+module.exports = { captureDestination, exportTaskPack, exportAgentsMarkdown, maxAgentsMarkdownBytes };

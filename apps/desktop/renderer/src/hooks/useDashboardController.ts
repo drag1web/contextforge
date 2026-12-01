@@ -15,7 +15,6 @@ import {
   getWorkspaceProjects,
   getTaskPacks,
   rescanProject,
-  saveAgentsFile,
 } from "../api/client";
 import { getAverageReadinessScore } from "../lib/score";
 import type {
@@ -57,6 +56,13 @@ import {
 const draftPersistenceApi = {
   createTaskPackDraft, updateTaskPackDraft, discardTaskPackDraft, getTaskPackDraft,
 };
+
+function agentsReadMessage(error: unknown, fallback: "readFailed" | "generationFailed") {
+  const code = error instanceof ApiRequestError ? error.code : undefined;
+  if (code === "desktop_access_denied") return i18n.t("agentsPreview.accessRequired");
+  if (code === "desktop_context_file_unavailable") return i18n.t("agentsPreview.fileUnavailable");
+  return i18n.t(`agentsPreview.${fallback}`);
+}
 
 interface DraftSessionCallbacks {
   isDraftBuilderActive?: (sessionId: string) => boolean;
@@ -137,6 +143,7 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
     null,
   );
   const [isLoading, setIsLoading] = useState(false);
+  const [isAgentsDocumentLoading, setIsAgentsDocumentLoading] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
 
   const [agentsPreview, setAgentsPreview] = useState<AgentsPreview | null>(
@@ -403,15 +410,9 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
 
   async function handleGenerateAgentsPreview(project: Project) {
     try {
-      setIsLoading(true);
-      const settings = await getAppSettings();
-
+      setIsAgentsDocumentLoading(true);
       setStatusMessage(
-        settings.generationMode === "ollama" && settings.defaultOllamaModel
-          ? i18n.t("common.statusGeneratingAgentsOllama", {
-              model: settings.defaultOllamaModel,
-            })
-          : i18n.t("common.statusGeneratingAgents", { name: project.name }),
+        i18n.t("common.statusGeneratingAgents", { name: project.name }),
       );
 
       const preview = await getAgentsPreview(project.id);
@@ -420,7 +421,8 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
         projectId: project.id,
         projectName: project.name,
         markdown: preview.markdown,
-        generation: preview.generation,
+        source: { kind: "generated" },
+        projectMemories: preview.projectMemories,
         agentsFile: preview.agentsFile,
       });
 
@@ -428,25 +430,23 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
         i18n.t("common.statusAgentsGenerated", { name: project.name }),
       );
     } catch (error) {
-      setStatusMessage(
-        error instanceof Error ? error.message : i18n.t("common.unknownError"),
-      );
+      setStatusMessage(agentsReadMessage(error, "generationFailed"));
     } finally {
-      setIsLoading(false);
+      setIsAgentsDocumentLoading(false);
     }
   }
 
   async function handleOpenProjectContextFile(
-    project: Project,
+    project: Pick<Project, "id" | "name">,
     fileName: ProjectContextFile["fileName"],
   ) {
     try {
-      setIsLoading(true);
+      setIsAgentsDocumentLoading(true);
       setStatusMessage(
         i18n.t("common.statusLoadingContextFile", { name: fileName }),
       );
 
-      const { markdown, contextFile } = await getProjectContextFile(
+      const { markdown, agentsFile } = await getProjectContextFile(
         project.id,
         fileName,
       );
@@ -455,30 +455,19 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
         projectId: project.id,
         projectName: project.name,
         markdown,
-        generation: {
-          content: markdown,
-          mode: "template",
-          model: null,
-          usedFallback: false,
-          message: i18n.t("common.statusContextFileLoaded", {
-            name: fileName,
-          }),
-        },
-        agentsFile: {
-          path: contextFile.path,
-          exists: contextFile.exists,
-        },
+        source: { kind: "disk", fileName },
+        agentsFile,
       });
 
       setStatusMessage(
         i18n.t("common.statusContextFileLoaded", { name: fileName }),
       );
     } catch (error) {
-      setStatusMessage(
-        error instanceof Error ? error.message : i18n.t("common.unknownError"),
-      );
+      const message = agentsReadMessage(error, "readFailed");
+      setStatusMessage(message);
+      return message;
     } finally {
-      setIsLoading(false);
+      setIsAgentsDocumentLoading(false);
     }
   }
 
@@ -488,29 +477,19 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
     }
 
     try {
-      setIsLoading(true);
-
-      const settings = await getAppSettings();
-
+      setIsAgentsDocumentLoading(true);
       setStatusMessage(
-        settings.generationMode === "ollama" && settings.defaultOllamaModel
-          ? i18n.t("common.statusRegeneratingAgentsOllama", {
-              model: settings.defaultOllamaModel,
-            })
-          : i18n.t("common.statusRegeneratingAgents", {
-              name: agentsPreview.projectName,
-            }),
+        i18n.t("common.statusRegeneratingAgents", { name: agentsPreview.projectName }),
       );
 
-      const preview = await getAgentsPreview(agentsPreview.projectId, {
-        bypassCache: true,
-      });
+      const preview = await getAgentsPreview(agentsPreview.projectId);
 
       setAgentsPreview({
         projectId: agentsPreview.projectId,
         projectName: agentsPreview.projectName,
         markdown: preview.markdown,
-        generation: preview.generation,
+        source: { kind: "generated" },
+        projectMemories: preview.projectMemories,
         agentsFile: preview.agentsFile,
       });
 
@@ -520,50 +499,33 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
         }),
       );
     } catch (error) {
-      setStatusMessage(
-        error instanceof Error ? error.message : i18n.t("common.unknownError"),
-      );
+      const message = agentsReadMessage(error, "generationFailed");
+      setStatusMessage(message);
+      return message;
     } finally {
-      setIsLoading(false);
+      setIsAgentsDocumentLoading(false);
     }
   }
 
-  async function handleSaveAgentsFile(
-    markdown?: string,
-    fileName: "AGENTS.md" | "AGENTS.generated.md" = "AGENTS.md",
-  ) {
-    if (!agentsPreview) {
-      return;
-    }
+  function handleReloadAgentsFile() {
+    if (!agentsPreview) return Promise.resolve(undefined);
+    return handleOpenProjectContextFile(
+      { id: agentsPreview.projectId, name: agentsPreview.projectName },
+      "AGENTS.md",
+    );
+  }
 
-    try {
-      setIsLoading(true);
-      setStatusMessage(
-        i18n.t("common.statusSavingAgents", {
-          name: agentsPreview.projectName,
-        }),
-      );
-
-      await saveAgentsFile(
-        agentsPreview.projectId,
-        markdown ?? agentsPreview.markdown,
-        {
-          fileName,
-        },
-      );
-
-      await refreshDashboard();
-      setStatusMessage(
-        i18n.t("common.statusAgentsSaved", { name: agentsPreview.projectName }),
-      );
-      setAgentsPreview(null);
-    } catch (error) {
-      setStatusMessage(
-        error instanceof Error ? error.message : i18n.t("common.unknownError"),
-      );
-    } finally {
-      setIsLoading(false);
-    }
+  function handleAgentsSaved(markdown: string) {
+    if (!agentsPreview) return;
+    setAgentsPreview(current => current === agentsPreview ? {
+      projectId: current.projectId,
+      projectName: current.projectName,
+      markdown,
+      source: { kind: "disk", fileName: "AGENTS.md", saved: true },
+      agentsFile: { path: "AGENTS.md", exists: true },
+    } : current);
+    setStatusMessage(i18n.t("common.statusAgentsSaved", { name: agentsPreview.projectName }));
+    void refreshDashboard();
   }
 
   async function generateTaskPackFromDraft(
@@ -1105,7 +1067,8 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
     projects,
     taskPacks,
     expandedProjectId,
-    isLoading,
+    isLoading: isLoading || isAgentsDocumentLoading,
+    isAgentsDocumentLoading,
     statusMessage,
     startup,
     readinessScore,
@@ -1140,7 +1103,8 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
     handleGenerateAgentsPreview,
     handleOpenProjectContextFile,
     handleRegenerateAgentsPreview,
-    handleSaveAgentsFile,
+    handleReloadAgentsFile,
+    handleAgentsSaved,
     handleCreateTaskPackDraft,
     handleCreateTaskPackDraftFromChanges,
     handleAnalyzeTaskContext,

@@ -740,6 +740,7 @@ export interface AgentsPreview {
   projectId: number;
   projectName: string;
   markdown: string;
+  source: { kind: "generated" } | { kind: "disk"; fileName: ProjectContextFile["fileName"]; saved?: boolean };
   generation?: GenerationMetadata;
   projectMemories?: ProjectMemory[];
   agentsFile?: {

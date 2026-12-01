@@ -1,5 +1,6 @@
 import { LocalTaskPackError } from "./localTaskPacks.js";
 import { SqliteStorageError } from "../storage/sqliteWriter.js";
+import { AgentsDocumentError } from "./windowsAgentsDocument.js";
 
 // Only the held Electron child IPC channel initializes this process.
 if (!process.send || !process.connected) throw new Error("desktop_parent_required");
@@ -66,11 +67,19 @@ process.on("message", async (message: unknown) => {
         else if (input.type === "task-pack-save") value = await server.taskPacks.save(input.payload);
         else if (input.type === "task-pack-saved") value = await server.taskPacks.saved(input.payload);
         else if (input.type === "task-pack-export") value = await server.taskPacks.exportInfo(input.payload);
+        else if (input.type === "agents-export-roots") value = await server.projectExportRoots();
+        else if (input.type === "agents-prepare-write" && typeof input.projectId === "number" && typeof input.markdown === "string") {
+          value = await server.agentsDocument.prepare(input.projectId, input.markdown);
+        }
+        else if (input.type === "agents-cancel-write" && validTicket(input.ticket)) server.agentsDocument.cancel(input.ticket);
+        else if (input.type === "agents-publish-write" && validTicket(input.ticket) && validTicket(input.sha256)) {
+          value = await server.agentsDocument.publish(input.ticket, input.sha256);
+        }
         else throw new Error("invalid_operation");
         if (signal?.aborted) throw new LocalTaskPackError("task_pack_timeout");
         if (process.connected) process.send?.({ type: "control-result", requestId: input.requestId, ok: true, value });
       } catch (error) {
-        const code = error instanceof LocalTaskPackError ? error.code :
+        const code = error instanceof LocalTaskPackError || error instanceof AgentsDocumentError ? error.code :
           input.type === "prepare-project" && error instanceof Error && error.message === "desktop_project_wrong_root"
             ? error.message : undefined;
         if (process.connected) process.send?.({ type: "control-result", requestId: input.requestId, ok: false, code });

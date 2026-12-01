@@ -5,7 +5,7 @@ const { random, requestHeaders, replyProof, equal, allowedRequest } = require(".
 const STORAGE_STARTUP_CODES = new Set(["SQLITE_OWNER_CONFLICT", "SQLITE_OWNER_UNAVAILABLE",
   "SQLITE_UNSAFE_PATH", "SQLITE_PRIMARY_CHANGED", "SQLITE_PRIMARY_INVALID", "SQLITE_PUBLICATION_FAILED", "SQLITE_RESTART_REQUIRED", "SQLITE_PROFILE_MISMATCH"]);
 
-const isTaskPackFailure = code => typeof code === "string" && /^task_pack_[a-z_]+$/u.test(code);
+const isDocumentFailure = code => typeof code === "string" && /^(?:task_pack|agents_document)_[a-z_]+$/u.test(code);
 
 const errorReply = (code, status = 503) => ({ status, data: { ok: false, code, message: status === 403 ? "Operation unavailable in restricted Desktop preview" : "Desktop backend disconnected" } });
 class OwnedBackend {
@@ -83,7 +83,7 @@ class OwnedBackend {
         const callback = this.#pending.get(message.requestId);
         if (callback) {
           this.#pending.delete(message.requestId);
-          const code = isTaskPackFailure(message.code) || message.code === "desktop_project_wrong_root"
+          const code = isDocumentFailure(message.code) || message.code === "desktop_project_wrong_root"
             ? message.code : "project_access_denied";
           callback(message.ok ? null : new Error(code), message.value);
         }
@@ -166,6 +166,10 @@ class OwnedBackend {
   }
   readSavedTaskPack(packId, revisionId) { return this.#control("task-pack-saved", { payload: { packId, ...(revisionId !== undefined && { revisionId }) } }); }
   taskPackExportInfo(packId, revisionId) { return this.#control("task-pack-export", { payload: { packId, ...(revisionId !== undefined && { revisionId }) } }); }
+  agentsExportRootsFromHost() { return this.#control("agents-export-roots"); }
+  prepareAgentsWrite(projectId, markdown) { return this.#control("agents-prepare-write", { projectId, markdown }); }
+  publishAgentsWrite(ticket, sha256) { return this.#control("agents-publish-write", { ticket, sha256 }); }
+  cancelAgentsWrite(ticket) { return this.#control("agents-cancel-write", { ticket }); }
   #terminate(child) {
     const previous = this.#terminations.get(child); if (previous) return previous;
     const work = new Promise((resolve, reject) => {

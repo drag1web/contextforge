@@ -1,7 +1,6 @@
 import type {
   AcceptanceCriteriaPreset,
   AppSettings,
-  GenerationMetadata,
   GitDiffSummaryResult,
   GitHubAuthPollResult,
   GitHubCreatedIssueLink,
@@ -380,17 +379,13 @@ export async function getProjectContextFiles(
 export async function getProjectContextFile(
   projectId: number,
   fileName: ProjectContextFile["fileName"],
-): Promise<{ markdown: string; contextFile: ProjectContextFile }> {
-  const data = await request<{
+) {
+  return request<{
     ok: true;
     markdown: string;
     contextFile: ProjectContextFile;
+    agentsFile: { path: string; exists: boolean };
   }>(`/projects/${projectId}/context-files/${encodeURIComponent(fileName)}`);
-
-  return {
-    markdown: data.markdown,
-    contextFile: data.contextFile,
-  };
 }
 
 export async function getProjectMemories(
@@ -450,56 +445,13 @@ export async function deleteProjectMemory(
 
 export async function getAgentsPreview(
   projectId: number,
-  options: { bypassCache?: boolean } = {},
-): Promise<{
-  markdown: string;
-  generation?: GenerationMetadata;
-  projectMemories?: ProjectMemory[];
-  agentsFile?: { path: string; exists: boolean };
-}> {
-  const searchParams = new URLSearchParams();
-
-  if (options.bypassCache) {
-    searchParams.set("bypassCache", "true");
-  }
-
-  const query = searchParams.toString();
-  const url = `/projects/${projectId}/agents-preview${query ? `?${query}` : ""}`;
-
-  const data = await request<{
+) {
+  return request<{
     ok: true;
     markdown: string;
-    generation?: GenerationMetadata;
-    projectMemories?: ProjectMemory[];
-    agentsFile?: { path: string; exists: boolean };
-  }>(url);
-
-  return {
-    markdown: data.markdown,
-    generation: data.generation,
-    projectMemories: data.projectMemories ?? [],
-    agentsFile: data.agentsFile,
-  };
-}
-
-export async function saveAgentsFile(
-  projectId: number,
-  markdown?: string,
-  options: { fileName?: "AGENTS.md" | "AGENTS.generated.md" } = {},
-) {
-  const data = await request<{
-    ok: true;
-    message: string;
-    path: string;
-  }>(`/projects/${projectId}/agents-save`, {
-    method: "POST",
-    body: JSON.stringify({
-      markdown,
-      fileName: options.fileName,
-    }),
-  });
-
-  return data;
+    projectMemories: ProjectMemory[];
+    agentsFile: { path: string; exists: boolean };
+  }>(`/projects/${projectId}/agents-document/preview`);
 }
 
 export async function getStorageAudit(): Promise<StorageAuditResult> {

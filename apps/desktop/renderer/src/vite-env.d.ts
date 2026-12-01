@@ -27,6 +27,11 @@ declare global {
       selectProjectFolder: (language: "ru" | "en") => Promise<Project | null>;
       restoreProjectFolder: (reference: string, language: "ru" | "en") => Promise<ProjectRestoreResult>;
       revokeProjectTrust: (reference: string, language: "ru" | "en") => Promise<boolean>;
+      agentsDocument?: {
+        save: (projectId: number, markdown: string, language: "en" | "ru") => Promise<boolean>;
+        copy: (markdown: string) => Promise<boolean>;
+        export: (markdown: string, language: "ru" | "en") => Promise<boolean>;
+      };
       localTaskPacks?: LocalTaskPackBridge;
       readonlyBackend?: {
         request: (input: { method: string; path: string; body?: unknown }) => Promise<{ status: number; data: unknown }>;

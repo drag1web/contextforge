@@ -6,6 +6,7 @@ import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Stats, BigIntStats, Dirent } from "node:fs";
+import type { AgentsRootPin } from "./windowsAgentsDocument.js";
 
 export class ProjectAccessError extends Error {
   constructor(readonly code = "project_access_denied") { super(code); this.name = "ProjectAccessError"; }
@@ -82,7 +83,7 @@ async function withReparseVerifier<T>(verify: (check: (paths: string[]) => Promi
     if (child.exitCode === null) child.kill();
   }
 }
-interface Approval { root: string; identity: string; generation: string; expires: number; active: boolean; now: () => number }
+interface Approval { root: string; identity: string; fingerprint: string; generation: string; expires: number; active: boolean; now: () => number }
 interface Snapshot {
   root: string; approval: Approval; invalid: boolean; failure?: ProjectAccessError; id: string;
   files: Map<string, Buffer>; bytes: number; deadline: number; signal?: AbortSignal; selected?: ReadonlySet<string>;
@@ -225,9 +226,10 @@ async function validateRoot(input: string) {
   await noReparse(ancestors);
   const canonical = await native.realpath(root);
   const after = await checkedDirectory(root);
-  const fingerprint = physicalRootFingerprint(await native.lstat(root, { bigint: true }));
+  const physical = await native.lstat(root, { bigint: true });
+  const fingerprint = physicalRootFingerprint(physical);
   if (!samePath(canonical, root) || identity(after) !== identity(stat) || fingerprint !== before) denied();
-  return { root, canonical, fingerprint, stat: after };
+  return { root, canonical, fingerprint, physical, stat: after };
 }
 
 /** Host assembly only. HTTP and renderer metadata cannot call approve. */
@@ -246,7 +248,7 @@ export function createProjectAccess(options: { ttlMs?: number; now?: () => numbe
         (expected && (!samePath(canonical, expected.root) || expected.fingerprint !== fingerprint))) denied();
     const previous = approved.get(rootKey(root));
     if (previous) previous.active = false;
-    approved.set(rootKey(root), { root, identity: identity(stat), generation: randomBytes(32).toString("hex"), expires: now() + ttl, active: true, now });
+    approved.set(rootKey(root), { root, identity: identity(stat), fingerprint, generation: randomBytes(32).toString("hex"), expires: now() + ttl, active: true, now });
     return root;
   }
   function revoke() { generation++; for (const grant of approved.values()) grant.active = false; approved.clear(); }
@@ -339,6 +341,23 @@ export function createProjectAccess(options: { ttlMs?: number; now?: () => numbe
       return identity(stat) === grant.identity;
     } catch { return false; }
   }
+  // Private provenance for the fixed AGENTS.md command. It carries no write authority.
+  async function agentsRootPin(root: string): Promise<AgentsRootPin & { generation: string }> {
+    const grant = approved.get(rootKey(root));
+    if (!grant) denied();
+    validGrant(grant);
+    const { canonical, physical, fingerprint } = await validateRoot(root);
+    validGrant(grant);
+    if (fingerprint !== grant.fingerprint || !samePath(canonical, grant.root)) denied();
+    return {
+      root: canonical,
+      volume: String(physical.dev),
+      inode: String(physical.ino),
+      created: String(physical.birthtimeNs / 100n + 116444736000000000n), // Unix ns to Windows FILETIME.
+      expires: grant.expires,
+      generation: grant.generation,
+    };
+  }
   async function readGitHead(root: string) {
     const record = approved.get(rootKey(root));
     if (!record || !samePath(root, record.root)) denied();
@@ -400,7 +419,7 @@ export function createProjectAccess(options: { ttlMs?: number; now?: () => numbe
     if (/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(text)) return { state: "detached", oid: text } as const;
     return { state: "unsupported" } as const;
   }
-  return Object.freeze({ identifyRoot, approve, revoke, run, remove, isApproved, readGitHead, roots: () => [...approved.values()].map(grant => grant.root) });
+  return Object.freeze({ identifyRoot, approve, revoke, run, remove, isApproved, agentsRootPin, readGitHead, roots: () => [...approved.values()].map(grant => grant.root) });
 }
 
 // The source port never falls back to native path reads and has no writer.

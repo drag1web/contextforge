@@ -7,9 +7,9 @@ import {
   Check,
   Code2,
   Copy,
+  Download,
   Edit3,
   Eye,
-  FilePlus2,
   FileText,
   RefreshCw,
   Save,
@@ -27,11 +27,9 @@ interface AgentsPreviewModalProps {
   preview: AgentsPreview;
   isLoading: boolean;
   onClose: () => void;
-  onSave: (
-    markdown: string,
-    fileName?: "AGENTS.md" | "AGENTS.generated.md",
-  ) => void;
-  onRegenerate: () => void;
+  onRegenerate: () => Promise<string | undefined>;
+  onReload: () => Promise<string | undefined>;
+  onSaved: (markdown: string) => void;
 }
 
 type AgentsViewMode = "preview" | "edit" | "raw";
@@ -185,6 +183,7 @@ function getGenerationLabel(
   preview: AgentsPreview,
   t: (key: string) => string,
 ) {
+  if (preview.source.kind === "disk") return t("agentsPreview.fromDisk");
   if (!preview.generation) return t("agentsPreview.templateMode");
   if (preview.generation.cached) return t("agentsPreview.cached");
   if (preview.generation.mode === "ollama" && !preview.generation.usedFallback) {
@@ -197,27 +196,37 @@ export function AgentsPreviewModal({
   preview,
   isLoading,
   onClose,
-  onSave,
   onRegenerate,
+  onReload,
+  onSaved,
 }: AgentsPreviewModalProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [viewMode, setViewMode] = useState<AgentsViewMode>("preview");
   const [isCopied, setIsCopied] = useState(false);
   const [editedMarkdown, setEditedMarkdown] = useState(preview.markdown);
+  const [exporting, setExporting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [conflict, setConflict] = useState(false);
+  const [notice, setNotice] = useState<{ message: string; error?: boolean }>();
+  const actions = window.contextforge?.agentsDocument;
 
   useEffect(() => {
     setEditedMarkdown(preview.markdown);
     setViewMode("preview");
-  }, [preview.projectId, preview.markdown]);
+    setNotice(undefined);
+    setConflict(false);
+  }, [preview]);
 
   const activeMemoryCount = (preview.projectMemories ?? []).filter(
     (memory) => memory.isEnabled,
   ).length;
   const hasEdits = editedMarkdown !== preview.markdown;
-  const canSave = editedMarkdown.trim().length > 0 && !isLoading;
+  const busy = isLoading || exporting || saving;
+  const canTransfer = Boolean(actions) && editedMarkdown.trim().length > 0 && !busy;
   const targetExists = Boolean(preview.agentsFile?.exists);
   const targetPath = preview.agentsFile?.path ?? "AGENTS.md";
   const generationLabel = getGenerationLabel(preview, t);
+  const source = preview.source;
 
   const viewItems = useMemo(
     () => [
@@ -244,15 +253,70 @@ export function AgentsPreviewModal({
   );
 
   async function handleCopy() {
-    await navigator.clipboard.writeText(editedMarkdown);
-    setIsCopied(true);
-    window.setTimeout(() => setIsCopied(false), 1400);
+    if (!actions) return;
+    setNotice(undefined);
+    try {
+      await actions.copy(editedMarkdown);
+      setIsCopied(true);
+      window.setTimeout(() => setIsCopied(false), 1400);
+    } catch (error) {
+      const key = error instanceof Error && error.message === "agents_document_invalid_text"
+        ? "agentsPreview.invalidText" : "agentsPreview.copyFailed";
+      setNotice({ message: t(key), error: true });
+    }
   }
 
-  function handleSave(
-    fileName: "AGENTS.md" | "AGENTS.generated.md" = "AGENTS.md",
-  ) {
-    onSave(editedMarkdown, fileName);
+  async function handleExport() {
+    if (!actions) return;
+    setNotice(undefined);
+    setExporting(true);
+    try {
+      const language = i18n.language.startsWith("ru") ? "ru" : "en";
+      if (await actions.export(editedMarkdown, language)) {
+        setNotice({ message: t("agentsPreview.exported") });
+      }
+    } catch (error) {
+      const code = error instanceof Error ? error.message : undefined;
+      const messages: Record<string, string> = {
+        agents_document_export_destination: "agentsPreview.exportDestinationUnavailable",
+        agents_document_busy: "agentsPreview.exportBusy",
+        agents_document_invalid_text: "agentsPreview.invalidText",
+      };
+      setNotice({ message: t(messages[code ?? ""] ?? "agentsPreview.exportFailed"), error: true });
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  async function handleSave() {
+    if (!actions) return;
+    setNotice(undefined);
+    setConflict(false);
+    setSaving(true);
+    try {
+      const language = i18n.language.startsWith("ru") ? "ru" : "en";
+      if (await actions.save(preview.projectId, editedMarkdown, language)) onSaved(editedMarkdown);
+    } catch (error) {
+      const code = error instanceof Error ? error.message : undefined;
+      const messages: Record<string, string> = {
+        agents_document_access: "agentsPreview.accessRequired",
+        agents_document_conflict: "agentsPreview.saveConflict",
+        agents_document_stale: "agentsPreview.saveExpired",
+        agents_document_write_unavailable: "agentsPreview.writeUnavailable",
+        agents_document_busy: "agentsPreview.exportBusy",
+        agents_document_invalid_text: "agentsPreview.invalidText",
+      };
+      setConflict(code === "agents_document_conflict");
+      setNotice({ message: t(messages[code ?? ""] ?? "agentsPreview.saveFailed"), error: true });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function load(action: () => Promise<string | undefined>) {
+    setNotice(undefined);
+    const message = await action();
+    if (message) setNotice({ message, error: true });
   }
 
   return (
@@ -261,20 +325,27 @@ export function AgentsPreviewModal({
       eyebrow={t("agentsPreview.eyebrow")}
       maxWidth="max-w-[1180px]"
       scrollable={false}
-      onClose={onClose}
+      onClose={() => { if (!saving) onClose(); }}
       footer={
         <div className="flex w-full flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
           <div className="min-w-0">
             <p className="truncate text-xs font-medium text-neutral-300">
               {hasEdits
                 ? t("agentsPreview.unsavedChanges")
-                : targetExists
-                  ? t("agentsPreview.existingFileReady")
-                  : t("agentsPreview.newFileReady")}
+                : source.kind === "generated"
+                  ? t("agentsPreview.generatedReady")
+                  : source.saved
+                    ? t("agentsPreview.savedToProject")
+                    : t("agentsPreview.loadedFromDisk", { fileName: source.fileName })}
             </p>
             <p className="mt-0.5 truncate text-[10px] text-neutral-600">
-              {targetExists ? targetPath : t("agentsPreview.localProjectFile")}
+              {t("agentsPreview.projectWriteConfirmation")}
             </p>
+            {notice && (
+              <p role={notice.error ? "alert" : "status"} className="mt-1 text-xs text-neutral-300">
+                {notice.message}
+              </p>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-end gap-2">
@@ -282,47 +353,45 @@ export function AgentsPreviewModal({
               <Button
                 variant="secondary"
                 onClick={() => setEditedMarkdown(preview.markdown)}
-                disabled={isLoading}
+                disabled={busy}
               >
                 <Undo2 size={15} />
                 {t("agentsPreview.reset")}
               </Button>
             ) : null}
 
-            <Button variant="secondary" onClick={handleCopy} disabled={isLoading}>
+            <Button variant="secondary" onClick={handleCopy} disabled={!canTransfer}>
               {isCopied ? <Check size={15} /> : <Copy size={15} />}
               {isCopied ? t("agentsPreview.copied") : t("agentsPreview.copy")}
             </Button>
 
             <Button
               variant="secondary"
-              onClick={onRegenerate}
-              disabled={isLoading}
+              onClick={() => load(onRegenerate)}
+              disabled={busy}
             >
               <RefreshCw size={15} />
               {t("agentsPreview.regenerate")}
             </Button>
 
-            {targetExists ? (
-              <Button
-                variant="secondary"
-                onClick={() => handleSave("AGENTS.generated.md")}
-                disabled={!canSave}
-              >
-                <FilePlus2 size={15} />
-                {t("agentsPreview.saveCopy")}
+            {conflict && (
+              <Button variant="secondary" onClick={() => load(onReload)} disabled={busy}>
+                <RefreshCw size={15} />
+                {t("agentsPreview.reloadFromDisk")}
               </Button>
-            ) : null}
+            )}
 
             <Button
-              variant="primary"
-              onClick={() => handleSave("AGENTS.md")}
-              disabled={!canSave}
+              variant="secondary"
+              onClick={handleExport}
+              disabled={!canTransfer}
             >
+              <Download size={15} />
+              {t("agentsPreview.exportMarkdown")}
+            </Button>
+            <Button variant="primary" onClick={handleSave} disabled={!canTransfer}>
               <Save size={15} />
-              {targetExists
-                ? t("agentsPreview.overwrite")
-                : t("agentsPreview.saveProject")}
+              {t(saving ? "agentsPreview.savingToProject" : "agentsPreview.saveToProject")}
             </Button>
           </div>
         </div>
@@ -366,7 +435,8 @@ export function AgentsPreviewModal({
                   {t("agentsPreview.mode")}
                 </p>
                 <p className="mt-1 truncate text-xs font-semibold text-white">
-                  {preview.generation?.mode ?? "template"}
+                  {source.kind === "disk" ? t("agentsPreview.fromDisk")
+                    : preview.generation?.mode === "ollama" ? "Ollama" : t("agentsPreview.templateMode")}
                 </p>
               </div>
               <div className="rounded-xl border border-neutral-900 bg-black/35 px-3 py-2.5">
@@ -472,7 +542,7 @@ export function AgentsPreviewModal({
                 transition={PANEL_TRANSITION}
               >
                 <div className="cf-agents-markdown-preview mx-auto max-w-4xl">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                  <ReactMarkdown remarkPlugins={[remarkGfm]} disallowedElements={["img"]}>
                     {editedMarkdown}
                   </ReactMarkdown>
                 </div>
@@ -491,6 +561,7 @@ export function AgentsPreviewModal({
                 <textarea
                   value={editedMarkdown}
                   onChange={(event) => setEditedMarkdown(event.target.value)}
+                  readOnly={saving}
                   spellCheck={false}
                   className="h-full w-full resize-none rounded-[1.05rem] border border-transparent bg-transparent p-5 font-mono text-sm leading-6 text-neutral-200 outline-none transition placeholder:text-neutral-700 focus:border-white/10 focus:bg-black/40"
                   placeholder={t("agentsPreview.editorPlaceholder")}
