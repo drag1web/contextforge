@@ -4,7 +4,8 @@ const validId = value => Number.isSafeInteger(value) && value > 0;
 const validToken = value => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
 const invalid = () => { throw new Error("task_pack_invalid"); };
 // Trusted host assembly. chooseRoot is main's native dialog, never a renderer callback.
-function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRoot, confirmTaskPack, chooseExport, copyTaskPackText, protectedDirectories }) {
+function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRoot, chooseProjectTrust, confirmProjectTrustRevocation,
+  confirmTaskPack, chooseExport, copyTaskPackText, protectedDirectories }) {
   let selecting = false, restarting = null, taskDialog = false;
   let selectionGeneration = 0;
   const channels = [];
@@ -35,22 +36,64 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRo
     if (!window.isDestroyed() && window.webContents.getURL() === approvedUrl) window.webContents.send("desktop:state", backend.status());
     return true;
   });
-  handle("desktop:select-root", async event => {
-    if (selecting || taskDialog || backend.status().state !== "ready") return null;
+  async function selectRoot(event, language, reference) {
+    const restoring = reference !== undefined;
+    if (selecting || taskDialog || backend.status().state !== "ready") {
+      return restoring ? { status: "unavailable" } : null;
+    }
     selecting = true;
     const generation = selectionGeneration;
     const launch = backend.status().generation;
+    function stillCurrent() {
+      trustedFrame(event, window, approvedUrl);
+      const status = backend.status();
+      return generation === selectionGeneration && launch === status.generation && status.state === "ready";
+    }
     try {
-      const result = await chooseRoot();
-      trustedFrame(event, window, approvedUrl);
-      if (generation !== selectionGeneration || launch !== backend.status().generation ||
-          backend.status().state !== "ready" || typeof result !== "string") return null;
-      const project = await backend.approveRootFromHost(result);
-      trustedFrame(event, window, approvedUrl);
-      if (generation !== selectionGeneration || launch !== backend.status().generation || backend.status().state !== "ready") return null;
-      if (!project || !Number.isSafeInteger(project.id) || project.id < 1 ||
-          typeof project.localPath !== "string" || typeof project.name !== "string") throw new Error("desktop_reply_invalid");
-      return project;
+      const ru = language === "ru";
+      const root = await chooseRoot(ru);
+      if (!stillCurrent()) return restoring ? { status: "unavailable" } : null;
+      if (typeof root !== "string") return restoring ? { status: "cancelled" } : null;
+      let project;
+      try {
+        const ticket = await backend.prepareProjectFromHost(root, reference);
+        if (!stillCurrent() || !validToken(ticket)) return restoring ? { status: "unavailable" } : null;
+        const trust = await chooseProjectTrust(root, ru, backend.status().profileMode !== "temporary");
+        if (!stillCurrent()) return restoring ? { status: "unavailable" } : null;
+        if (trust !== "persistent" && trust !== "session") return restoring ? { status: "cancelled" } : null;
+        project = await backend.completeProjectFromHost(ticket, trust === "persistent");
+      } catch (error) {
+        if (!restoring) throw error;
+        return { status: stillCurrent() && error?.message === "desktop_project_wrong_root" ? "wrong-root" : "unavailable" };
+      }
+      if (!stillCurrent()) return restoring ? { status: "unavailable" } : null;
+      if (!project || !validId(project.id) || typeof project.localPath !== "string" || typeof project.name !== "string") {
+        throw new Error("desktop_reply_invalid");
+      }
+      return restoring ? { status: "restored", project } : project;
+    } finally { selecting = false; }
+  }
+  handle("desktop:select-root", (event, language) => selectRoot(event, language));
+  handle("desktop:restore-root", (event, reference, language) => {
+    if (!validToken(reference)) return { status: "unavailable" };
+    return selectRoot(event, language, reference);
+  });
+  handle("desktop:revoke-project-trust", async (event, reference, language) => {
+    if (!validToken(reference) || selecting || taskDialog || backend.status().state !== "ready") return false;
+    selecting = true;
+    const launch = backend.sessionGeneration();
+    const epoch = selectionGeneration;
+    try {
+      const name = await backend.projectTrustNameFromHost(reference);
+      verifySession(event, launch);
+      if (epoch !== selectionGeneration || typeof name !== "string" || name.length > 128) return false;
+      if (!await confirmProjectTrustRevocation(name, language === "ru")) return false;
+      verifySession(event, launch);
+      if (epoch !== selectionGeneration) return false;
+      selectionGeneration++;
+      await backend.revokeProjectTrustFromHost(reference);
+      verifySession(event, launch);
+      return true;
     } finally { selecting = false; }
   });
   function verifySession(event, generation) {
@@ -61,8 +104,10 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRo
     if (!input || typeof input !== "object" || Array.isArray(input) || !validId(input.projectId) ||
         Buffer.byteLength(JSON.stringify(input)) > 32_000) invalid();
     const generation = backend.sessionGeneration();
+    const accessEpoch = selectionGeneration;
     const result = await command(input);
     verifySession(event, generation);
+    if (accessEpoch !== selectionGeneration) throw new Error("task_pack_stale");
     return result;
   };
   handle("desktop:task-pack-understand", analyze(input => backend.understandTaskPack(input)));
@@ -70,8 +115,10 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRo
   handle("desktop:task-pack-candidates", async (event, projectId) => {
     if (!validId(projectId)) invalid();
     const generation = backend.sessionGeneration();
+    const accessEpoch = selectionGeneration;
     const result = await backend.taskPackCandidates(projectId);
     verifySession(event, generation);
+    if (accessEpoch !== selectionGeneration) throw new Error("task_pack_stale");
     return result;
   });
   handle("desktop:task-pack-prepare", async (event, input) => {
@@ -89,8 +136,10 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRo
       input.paths.every(file => typeof file === "string" && file.length <= 180);
     if (!prepare && !discard) invalid();
     const generation = backend.sessionGeneration();
+    const accessEpoch = selectionGeneration;
     const result = await backend.prepareTaskPack(input);
     verifySession(event, generation);
+    if (accessEpoch !== selectionGeneration) throw new Error("task_pack_stale");
     return result;
   });
   handle("desktop:task-pack-prepare-revision", async (event, input) => {

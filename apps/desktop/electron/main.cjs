@@ -33,6 +33,8 @@ const { developmentRuntime, secureWindow } = require("./desktop-runtime.cjs");
 
 const isDev = !app.isPackaged;
 let desktopWindow = null, runtime = null, quitting = false;
+const presentStartup = new WeakMap();
+const presentedWindows = new WeakSet();
 try {
   runtime = developmentRuntime(app, status => {
     if (desktopWindow && !desktopWindow.isDestroyed() && desktopWindow.webContents.getURL() === runtime.url.href) {
@@ -44,7 +46,8 @@ try {
   app.exit(2);
 }
 const permittedLegacyIpc = new Set(["desktop-navigation:consume", "desktop-preferences:get",
-  "window:minimize", "window:toggle-maximize", "window:close", "window:is-maximized", "window:set-taskbar-progress"]);
+  "window:minimize", "window:toggle-maximize", "window:close", "window:is-maximized", "window:set-taskbar-progress",
+  "window:startup-layout-ready"]);
 function guardedLegacy(channel, action) {
   return (event, ...args) => {
     if (!runtime || !permittedLegacyIpc.has(channel)) return { desktopIpcError: "desktop_operation_denied" };
@@ -224,7 +227,7 @@ function broadcastDesktopSyncStatus(status) {
 
 function focusMainWindow() {
   const win = BrowserWindow.getAllWindows()[0];
-  if (!win || win.isDestroyed()) return;
+  if (!win || win.isDestroyed() || !presentedWindows.has(win)) return;
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
@@ -540,7 +543,7 @@ function createWindow() {
     minWidth: 1100,
     minHeight: 720,
     title: "ContextForge",
-    backgroundColor: "#050505",
+    backgroundColor: "#000000",
     frame: false,
     show: false,
     icon: appIconPath,
@@ -558,13 +561,29 @@ function createWindow() {
 
   win.removeMenu();
 
-  win.once("ready-to-show", () => {
-    if (initialWindowState.shouldMaximize) {
-      win.maximize();
-    }
+  let nativePaintReady = false;
+  let rendererLayoutReady = false;
+  let resolvePresentation;
+  const presentation = new Promise(resolve => { resolvePresentation = resolve; });
 
+  function showStartup() {
+    if (!nativePaintReady || !rendererLayoutReady || presentedWindows.has(win) || win.isDestroyed()) return;
+    presentedWindows.add(win);
+    if (initialWindowState.shouldMaximize) win.maximize();
     win.show();
+    resolvePresentation(true);
+  }
+
+  presentStartup.set(win, () => {
+    rendererLayoutReady = true;
+    showStartup();
+    return presentation;
   });
+  win.once("ready-to-show", () => {
+    nativePaintReady = true;
+    showStartup();
+  });
+  win.once("closed", () => resolvePresentation(false));
 
   win.on("close", () => {
     writeWindowState(win);
@@ -578,14 +597,47 @@ function createWindow() {
     approvedUrl: runtime.url.href,
     backend: runtime.backend,
     protectedDirectories: [runtime.profile, runtime.storageDirectory, runtime.sourceDirectory, app.getAppPath(), path.dirname(process.execPath)],
-    chooseRoot: async () => {
-      const ru = app.getLocale().toLowerCase().startsWith("ru");
+    chooseRoot: async (ru) => {
       const result = await dialog.showOpenDialog(win, {
-        title: ru ? "Разрешить чтение проекта" : "Allow project READ",
-        buttonLabel: ru ? "Разрешить чтение" : "Allow read-only access",
+        title: ru ? "Выберите папку проекта" : "Choose project folder",
+        buttonLabel: ru ? "Выбрать папку" : "Select folder",
         properties: ["openDirectory"],
       });
       return result.canceled || result.filePaths.length !== 1 ? null : result.filePaths[0];
+    },
+    chooseProjectTrust: async (root, ru, canRemember) => {
+      const { response } = await dialog.showMessageBox(win, {
+        type: "question",
+        title: ru ? "Доступ к проекту" : "Project access",
+        message: ru ? "Разрешить чтение этой папки?" : "Allow read-only access to this folder?",
+        detail: root + "\n\n" + (canRemember
+          ? (ru
+            ? "Постоянное доверие позволяет открывать этот проект после перезапуска. Его можно отозвать в настройках проекта. ContextForge не получает права менять файлы."
+            : "Permanent trust lets ContextForge reopen this project after restart. You can revoke it in the project's settings. This gives ContextForge no permission to change files.")
+          : (ru ? "Этот временный профиль доступен до закрытия приложения." : "This temporary profile lasts until the application closes.")),
+        buttons: canRemember
+          ? (ru ? ["Доверять постоянно", "Только этот сеанс", "Отмена"] : ["Trust permanently", "This session only", "Cancel"])
+          : (ru ? ["Только этот сеанс", "Отмена"] : ["This session only", "Cancel"]),
+        defaultId: canRemember ? 1 : 0,
+        cancelId: canRemember ? 2 : 1,
+        noLink: true,
+      });
+      if (!canRemember) return response === 0 ? "session" : null;
+      return response === 0 ? "persistent" : response === 1 ? "session" : null;
+    },
+    confirmProjectTrustRevocation: async (name, ru) => {
+      const { response } = await dialog.showMessageBox(win, {
+        type: "question",
+        title: ru ? "Отозвать доверие к проекту" : "Revoke project trust",
+        message: name,
+        detail: ru ? "Доступ к исходникам будет прекращён. Проект и сохранённые пакеты задач останутся в приложении."
+          : "Source access will stop. The project and its saved Task Packs will remain in ContextForge.",
+        buttons: ru ? ["Отмена", "Отозвать доверие"] : ["Cancel", "Revoke trust"],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      return response === 1;
     },
     confirmTaskPack: async (draft, ru) => {
       const result = await dialog.showMessageBox(win, {
@@ -763,6 +815,8 @@ onLegacy("window:close", (event) => {
   win?.close();
 });
 
+handleLegacy("window:startup-layout-ready", event => presentStartup.get(getWindowFromEvent(event))?.() ?? false);
+
 handleLegacy("window:is-maximized", (event) => {
   const win = getWindowFromEvent(event);
   return Boolean(win?.isMaximized());
@@ -929,7 +983,7 @@ app.whenReady().then(async () => {
   desktopPreferences = { ...DEFAULT_DESKTOP_PREFERENCES, discordRichPresence: false, windowsJumpList: false };
   const initialNavigationPage = findDesktopNavigationPage(process.argv);
   if (initialNavigationPage) pendingDesktopNavigationPage = initialNavigationPage;
-  try { await runtime.backend.start(); } catch { /* Expose the sanitized status over IPC. */ }
+  void runtime.backend.start().catch(() => { /* Expose the sanitized status over IPC. */ });
   createWindow();
 
   app.on("activate", () => {

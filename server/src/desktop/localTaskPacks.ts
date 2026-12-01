@@ -6,7 +6,7 @@ import { isSecretLikeSemanticLiteral } from "../contextEngineV2/domain/semanticL
 import type { ProjectRecord, StorageAdapter, TaskPackRecord } from "../storage/types.js";
 import { buildTaskPackRulesTemplatePromptFromCatalog, composeRulesAndTemplatesCatalog } from "../rules/rulesService.js";
 import type { DesktopIntelligentSelection } from "./taskPackAnalysis.js";
-import sourceFs, { taskPackSnapshot, type createProjectAccess } from "./projectAccess.js";
+import sourceFs, { ProjectAccessError, taskPackSnapshot, type createProjectAccess } from "./projectAccess.js";
 
 const maxFiles = 6;
 const maxFileBytes = 4096;
@@ -55,11 +55,24 @@ const storedAuthoring = z.object({
 });
 
 type Failure = "task_pack_invalid" | "task_pack_source_unavailable" | "task_pack_source_sensitive" |
-  "task_pack_stale" | "task_pack_busy" | "task_pack_timeout" | "task_pack_saved_unavailable" | "task_pack_save_failed";
+  "task_pack_stale" | "task_pack_busy" | "task_pack_timeout" | "task_pack_saved_unavailable" | "task_pack_save_failed" |
+  "task_pack_project_access_required" | "task_pack_project_root_unavailable" | "task_pack_source_changed";
 export class LocalTaskPackError extends Error {
   constructor(readonly code: Failure) { super(code); }
 }
 function unavailable(code: Failure): never { throw new LocalTaskPackError(code); }
+export function taskPackSourceFailure(error: unknown): LocalTaskPackError {
+  if (error instanceof LocalTaskPackError) return error;
+  if (error instanceof ProjectAccessError) {
+    switch (error.code) {
+      case "project_access_grant_required": return new LocalTaskPackError("task_pack_project_access_required");
+      case "project_access_root_unavailable": return new LocalTaskPackError("task_pack_project_root_unavailable");
+      case "project_access_source_changed": return new LocalTaskPackError("task_pack_source_changed");
+      case "project_access_timeout": return new LocalTaskPackError("task_pack_timeout");
+    }
+  }
+  return new LocalTaskPackError("task_pack_source_unavailable");
+}
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   const parsed = schema.safeParse(value);
   if (!parsed.success) unavailable("task_pack_invalid");
@@ -168,7 +181,7 @@ export function createLocalTaskPacks(
   }
   function projectFor(projectId: number) {
     const project = activeProject(projectId);
-    if (!project) unavailable("task_pack_source_unavailable");
+    if (!project) unavailable("task_pack_project_access_required");
     return project;
   }
   function validDraft(draftId: string) {
@@ -198,8 +211,7 @@ export function createLocalTaskPacks(
         return { grant: snapshot.grant, sources, available: [] };
       }, { paths, maxFileBytes, maxTotalBytes });
     } catch (error) {
-      if (error instanceof LocalTaskPackError) throw error;
-      unavailable("task_pack_source_unavailable");
+      throw taskPackSourceFailure(error);
     }
   }
   async function candidates(raw: unknown) {

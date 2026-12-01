@@ -17,7 +17,7 @@ import { resolveTaskUnderstandingInteraction } from "../taskPacks/taskUnderstand
 import { buildTaskUnderstandingAnalysisSignature, createTaskUnderstandingSnapshot } from "../taskPacks/taskUnderstandingSnapshot.js";
 import type { ScannedProject } from "../scanner/projectScanner.js";
 import sourceFs, { acquiredSourceDigests, desktopAnalysisSnapshotSeal, ProjectAccessError, sourceAcquisitionReceipts, sourceCoverage, taskPackSnapshot, verifyAcquiredSourceDigests, type createProjectAccess } from "./projectAccess.js";
-import { LocalTaskPackError, sensitiveText } from "./localTaskPacks.js";
+import { LocalTaskPackError, sensitiveText, taskPackSourceFailure } from "./localTaskPacks.js";
 import { detectHardTaskSafetyIssue, isSecretLikePath } from "../selection/safetyPolicy.js";
 
 const analysisInput = z.object({
@@ -50,7 +50,7 @@ export function createDesktopTaskPackAnalysis(
   let pending = false;
   function project(projectId: number) {
     try { return projectOf(projectId); }
-    catch { throw new LocalTaskPackError("task_pack_source_unavailable"); }
+    catch { throw new LocalTaskPackError("task_pack_project_access_required"); }
   }
   async function readText(file: string) {
     const text = await sourceFs.readFile(file, "utf8");
@@ -166,7 +166,7 @@ export function createDesktopTaskPackAnalysis(
       if (signal?.aborted || (error instanceof ProjectAccessError && error.code === "project_access_timeout")) {
         throw new LocalTaskPackError("task_pack_timeout");
       }
-      throw new LocalTaskPackError("task_pack_source_unavailable");
+      throw taskPackSourceFailure(error);
     } finally {
       pending = false;
     }

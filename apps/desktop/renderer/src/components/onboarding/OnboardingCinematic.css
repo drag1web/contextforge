@@ -1,0 +1,125 @@
+.onboarding-cinematic-header {
+  max-width: 2100px;
+  padding-inline: clamp(2rem, 7.6vw, 8.75rem);
+}
+
+.onboarding-cinematic-layout {
+  display: grid;
+  align-self: stretch;
+  grid-template-rows: 1fr auto;
+  min-height: 100%;
+  max-width: 2100px;
+  margin-inline: auto;
+  padding: clamp(1rem, 2.8vh, 2.75rem) clamp(2rem, 7.6vw, 8.75rem) clamp(1.5rem, 4.3vh, 3.75rem);
+}
+
+.onboarding-cinematic-grid {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, .385fr) minmax(0, .615fr);
+  gap: clamp(.75rem, 2vw, 2.5rem);
+  padding-bottom: clamp(0px, 4vh, 42px);
+}
+
+.onboarding-cinematic-copy {
+  position: relative;
+  min-width: 0;
+}
+
+.onboarding-cinematic-heading {
+  font-size: clamp(2.125rem, min(3.65vw, 7.65vh), 4.9rem);
+  line-height: .995;
+  font-weight: 650;
+  letter-spacing: -.057em;
+  text-wrap: balance;
+}
+
+.onboarding-cinematic-scene {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  mask-image: linear-gradient(to top, transparent, #000 17%);
+}
+
+.onboarding-cinematic-media {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.onboarding-cinematic-local {
+  border-inline-start: 1px solid rgb(255 255 255 / .13);
+}
+
+.onboarding-cinematic-actions .cf-button-primary,
+.onboarding-cinematic-actions .cf-button-secondary {
+  min-height: clamp(44px, 3.35vw, 58px);
+  padding-inline: clamp(1rem, 1.85vw, 2.25rem);
+  font-size: clamp(13px, 1.12vw, 19px);
+  font-weight: 600;
+}
+
+.onboarding-cinematic-footer {
+  color: #d4d4d4;
+}
+
+.onboarding-cinematic-footer::before,
+.onboarding-cinematic-footer::after {
+  content: "";
+  width: clamp(2.5rem, 5.35vw, 6.5rem);
+  height: 1px;
+  background: linear-gradient(to right, transparent, rgb(255 255 255 / .28));
+}
+
+.onboarding-cinematic-footer::after {
+  rotate: 180deg;
+}
+
+@media (min-aspect-ratio: 2 / 1) {
+  .onboarding-cinematic-media {
+    object-fit: contain;
+    object-position: right center;
+  }
+}
+
+@media (max-aspect-ratio: 8 / 5) {
+  .onboarding-cinematic-media {
+    inset: 50% 0 auto;
+    height: auto;
+    aspect-ratio: 16 / 9;
+    translate: 0 -50%;
+    mask-image: linear-gradient(to bottom, transparent, #000 12%, #000 87%, transparent);
+  }
+}
+
+@media (max-width: 900px) {
+  .onboarding-cinematic-header,
+  .onboarding-cinematic-layout {
+    padding-inline: 1.5rem;
+  }
+
+  .onboarding-cinematic-grid {
+    grid-template-columns: minmax(0, 1fr);
+    padding-bottom: clamp(15rem, 46vw, 24rem);
+  }
+
+  .onboarding-cinematic-scene {
+    inset: auto 0 0;
+    height: clamp(18rem, 57vw, 32rem);
+  }
+
+  .onboarding-cinematic-media {
+    inset: 0;
+    height: 100%;
+    translate: none;
+    object-position: right center;
+    mask-image: linear-gradient(to bottom, transparent, #000 20%);
+  }
+
+  .onboarding-cinematic-footer {
+    margin-top: 1.5rem;
+  }
+}

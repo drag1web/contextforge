@@ -1,0 +1,157 @@
+.onboarding-final-scene {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 100vh;
+  overflow: hidden;
+  pointer-events: none;
+  background: #000;
+}
+
+.onboarding-final-scene img,
+.onboarding-final-scene video {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center top;
+}
+
+.onboarding-final-experience {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  gap: clamp(1.1rem, 3.4vh, 3rem);
+  padding: max(1.25rem, calc(43.5vh - 4.1rem)) 1.5rem clamp(1.5rem, 5.3vh, 4.75rem);
+  text-align: center;
+}
+
+.onboarding-final-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.onboarding-final-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(.5rem, 1.15vw, 1.45rem);
+  color: #e5e5e5;
+  font-size: clamp(.63rem, 1.02vw, .92rem);
+  font-weight: 600;
+  letter-spacing: .28em;
+  line-height: 1.45;
+  text-transform: uppercase;
+}
+
+.onboarding-final-status::before,
+.onboarding-final-status::after {
+  content: "";
+  width: clamp(.65rem, 1.5vw, 1.6rem);
+  height: 1px;
+  flex: none;
+  background: linear-gradient(to right, transparent, rgb(255 255 255 / .62));
+}
+
+.onboarding-final-status::after {
+  rotate: 180deg;
+}
+
+.onboarding-final-title {
+  max-width: 27ch;
+  margin-top: clamp(.65rem, 1.65vh, 1.4rem);
+  color: #fafafa;
+  font-size: clamp(2rem, min(3.55vw, 6.2vh), 4.3rem);
+  font-weight: 650;
+  letter-spacing: -.043em;
+  line-height: 1.04;
+  text-wrap: balance;
+}
+
+.onboarding-final-title:focus {
+  outline: none;
+}
+
+.onboarding-final-description {
+  max-width: 58ch;
+  margin-top: clamp(.75rem, 1.75vh, 1.45rem);
+  color: #cdcdcd;
+  font-size: clamp(.94rem, min(1.32vw, 2.25vh), 1.42rem);
+  line-height: 1.55;
+  text-wrap: balance;
+}
+
+.onboarding-final-actions {
+  display: grid;
+  justify-items: center;
+  gap: clamp(.55rem, 1.5vh, 1.1rem);
+  margin-top: clamp(1.2rem, 4vh, 3.75rem);
+}
+
+.onboarding-final-open.cf-button-primary {
+  min-height: clamp(3rem, 6.6vh, 4.6rem);
+  min-width: min(17.5rem, 100%);
+  gap: clamp(.8rem, 2vw, 2rem);
+  padding-inline: clamp(1rem, 3vw, 2.7rem);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / .14), 0 0 28px rgb(255 255 255 / .14), 0 0 60px rgb(255 255 255 / .06);
+  font-size: clamp(.88rem, 1.3vw, 1.25rem);
+  font-weight: 650;
+  transition: box-shadow .38s ease, transform .32s cubic-bezier(.22, 1, .36, 1);
+}
+
+.onboarding-final-open.cf-button-primary:hover {
+  transform: translateY(-1px) scale(1.012);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / .24), 0 0 36px rgb(255 255 255 / .20), 0 0 72px rgb(255 255 255 / .09);
+}
+
+.onboarding-final-open.cf-button-primary:active {
+  transform: scale(.985);
+}
+
+.onboarding-final-back,
+.onboarding-final-close {
+  min-height: 1.75rem;
+  padding-inline: .45rem;
+  border-radius: .3rem;
+  color: #d4d4d4;
+  font-size: clamp(.85rem, 1.06vw, 1.08rem);
+  transition: color .2s ease;
+}
+
+.onboarding-final-back:hover,
+.onboarding-final-close:hover {
+  color: white;
+}
+
+.onboarding-final-close {
+  color: #a2a2a2;
+  font-size: .77rem;
+}
+
+@media (min-aspect-ratio: 16 / 9) {
+  .onboarding-final-scene img,
+  .onboarding-final-scene video {
+    object-fit: contain;
+  }
+}
+
+@media (max-width: 520px) {
+  .onboarding-final-experience {
+    padding-inline: 1rem;
+  }
+
+  .onboarding-final-status {
+    letter-spacing: .16em;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .onboarding-final-experience button {
+    transition: none;
+  }
+
+  .onboarding-final-open.cf-button-primary:is(:hover, :active) {
+    transform: none;
+  }
+}

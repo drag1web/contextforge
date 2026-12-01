@@ -1,16 +1,6 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  AnimatePresence,
-  motion,
-  useMotionValue,
-  useMotionValueEvent,
-  useSpring,
-  useIsPresent,
-  useReducedMotion,
-  useTransform,
-} from "framer-motion";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
-import contextforgeLogoWhite from "../assets/brand/contextforge-logo-white.png";
 
 import { getAppSettings, updateAppSettings,
   updateDesktopPreferences } from "../api/client";
@@ -27,6 +17,7 @@ import type { InspectorTarget } from "../types/inspector";
 import { AppTitleBar } from "../components/layout/AppTitleBar";
 import { PageTransition } from "../components/layout/PageTransition";
 import { Sidebar, type AppPageId } from "../components/layout/Sidebar";
+import { StartupSplash, STARTUP_STAGE_COUNT } from "../components/layout/StartupSplash";
 import {
   resolveDiscordPresenceActivity,
   setDiscordPresenceActivity,
@@ -126,683 +117,6 @@ const PAGE_ORDER: AppPageId[] = [
 function getPageOrderIndex(page: AppPageId) {
   const index = PAGE_ORDER.indexOf(page);
   return index === -1 ? 0 : index;
-}
-
-const SPLASH_EASE = [0.16, 1, 0.3, 1] as const;
-
-const SPLASH_ORBIT_NODES = [
-  { id: "n01", x: 350, y: 54, radius: 1.7, opacity: 0.4, layer: "back" },
-  { id: "n02", x: 202, y: 112, radius: 1.4, opacity: 0.28, layer: "back" },
-  { id: "n03", x: 486, y: 116, radius: 2.1, opacity: 0.58, layer: "mid" },
-  { id: "n04", x: 104, y: 246, radius: 1.5, opacity: 0.26, layer: "back" },
-  { id: "n05", x: 278, y: 210, radius: 1.9, opacity: 0.48, layer: "front" },
-  { id: "n06", x: 438, y: 218, radius: 1.4, opacity: 0.32, layer: "mid" },
-  { id: "n07", x: 608, y: 266, radius: 2, opacity: 0.5, layer: "back" },
-  { id: "n08", x: 70, y: 388, radius: 1.8, opacity: 0.3, layer: "back" },
-  { id: "n09", x: 224, y: 354, radius: 1.3, opacity: 0.3, layer: "mid" },
-  { id: "n10", x: 370, y: 350, radius: 2.4, opacity: 0.7, layer: "front" },
-  { id: "n11", x: 528, y: 366, radius: 1.4, opacity: 0.32, layer: "mid" },
-  { id: "n12", x: 650, y: 410, radius: 1.8, opacity: 0.34, layer: "back" },
-  { id: "n13", x: 130, y: 532, radius: 1.4, opacity: 0.24, layer: "back" },
-  { id: "n14", x: 302, y: 500, radius: 2, opacity: 0.5, layer: "front" },
-  { id: "n15", x: 474, y: 516, radius: 1.4, opacity: 0.3, layer: "mid" },
-  { id: "n16", x: 584, y: 584, radius: 2, opacity: 0.48, layer: "back" },
-  { id: "n17", x: 244, y: 632, radius: 1.5, opacity: 0.28, layer: "mid" },
-  { id: "n18", x: 414, y: 662, radius: 1.8, opacity: 0.36, layer: "back" },
-  { id: "n19", x: 345, y: 145, radius: 1.3, opacity: 0.3, layer: "mid" },
-  { id: "n20", x: 172, y: 270, radius: 1.8, opacity: 0.48, layer: "front" },
-  { id: "n21", x: 360, y: 265, radius: 1.3, opacity: 0.25, layer: "back" },
-  { id: "n22", x: 500, y: 295, radius: 1.9, opacity: 0.52, layer: "front" },
-  { id: "n23", x: 154, y: 424, radius: 1.3, opacity: 0.3, layer: "mid" },
-  { id: "n24", x: 300, y: 405, radius: 1.2, opacity: 0.24, layer: "back" },
-  { id: "n25", x: 440, y: 420, radius: 1.9, opacity: 0.56, layer: "front" },
-  { id: "n26", x: 565, y: 455, radius: 1.4, opacity: 0.32, layer: "mid" },
-  { id: "n27", x: 220, y: 550, radius: 1.8, opacity: 0.45, layer: "front" },
-  { id: "n28", x: 385, y: 570, radius: 1.4, opacity: 0.34, layer: "mid" },
-  { id: "n29", x: 512, y: 602, radius: 1.8, opacity: 0.46, layer: "front" },
-  { id: "n30", x: 340, y: 610, radius: 1.2, opacity: 0.24, layer: "back" },
-] as const;
-
-const SPLASH_MESH_LAYERS = [
-  {
-    id: "back",
-    path: "M350 54L202 112L104 246L70 388L130 532L244 632 M414 662L584 584L650 410L608 266L486 116 M202 112L345 145L486 116 M104 246L360 265L608 266 M70 388L300 405L650 410 M130 532L340 610L584 584",
-    pathOpacity: 0.22,
-  },
-  {
-    id: "mid",
-    path: "M345 145L278 210L360 265L224 354L154 424L302 500L220 550L244 632 M345 145L438 218L500 295L528 366L565 455L474 516L385 570L414 662 M224 354L370 350L528 366 M154 424L300 405L440 420L565 455",
-    pathOpacity: 0.32,
-  },
-  {
-    id: "front",
-    path: "M278 210L172 270L224 354L370 350L500 295L438 218Z M172 270L154 424L302 500L440 420L370 350 M302 500L220 550L385 570L512 602L474 516L440 420",
-    pathOpacity: 0.44,
-  },
-] as const;
-
-const SPLASH_DATA_ROUTES = [
-  { id: "route-west-east", path: "M172 270C300 135 475 145 608 266", from: 19, to: 6 },
-  { id: "route-low-arc", path: "M70 388C210 300 425 420 584 584", from: 7, to: 15 },
-  { id: "route-diagonal", path: "M202 112C480 190 215 460 512 602", from: 1, to: 28 },
-  { id: "route-return", path: "M130 532C175 280 355 330 486 116", from: 12, to: 2 },
-] as const;
-
-const SPLASH_ORBITAL_PATHS = [
-  "M40 440C118 124 540 42 690 318",
-  "M88 566C268 710 598 636 684 384",
-  "M164 92C462 28 690 220 650 512",
-] as const;
-
-const SplashOrbitalMesh = memo(function SplashOrbitalMesh({
-  reducedMotion,
-  isComplete,
-  eventIndex,
-  eventToken,
-}: {
-  reducedMotion: boolean;
-  isComplete: boolean;
-  eventIndex: number;
-  eventToken: string;
-}) {
-  const activeRoute = SPLASH_DATA_ROUTES[eventIndex % SPLASH_DATA_ROUTES.length];
-  const activeOrbit = SPLASH_ORBITAL_PATHS[eventIndex % SPLASH_ORBITAL_PATHS.length];
-  const routeDuration = isComplete ? 0.74 : 1.9;
-  const routeDelay = isComplete ? 0 : 0.55;
-  const sourceNode = SPLASH_ORBIT_NODES[activeRoute.from];
-  const destinationNode = SPLASH_ORBIT_NODES[activeRoute.to];
-
-  return (
-    <div
-      aria-hidden="true"
-      className="pointer-events-none absolute right-[-8vw] top-[51%] aspect-square h-[min(76vh,820px)] -translate-y-1/2"
-    >
-      <div className="absolute inset-[8%] rounded-full bg-[radial-gradient(circle_at_42%_45%,rgba(255,255,255,0.045),rgba(255,255,255,0.012)_38%,transparent_70%)]" />
-      <motion.div
-        className="absolute inset-0"
-        initial={{ opacity: 0 }}
-        animate={
-          reducedMotion
-            ? { opacity: 0.76 }
-            : isComplete
-              ? { opacity: 0.9 }
-              : { opacity: 0.76 }
-        }
-        transition={
-          reducedMotion
-            ? { duration: 0.4, ease: SPLASH_EASE }
-            : isComplete
-              ? { duration: 0.48, ease: SPLASH_EASE }
-              : { duration: 0.9, ease: SPLASH_EASE }
-        }
-      >
-        <svg
-          viewBox="0 0 720 720"
-          className="h-full w-full overflow-visible"
-        >
-          <defs>
-            <radialGradient id="splash-orbit-fade" cx="50%" cy="48%" r="52%">
-              <stop offset="0%" stopColor="white" stopOpacity="1" />
-              <stop offset="70%" stopColor="white" stopOpacity="0.82" />
-              <stop offset="94%" stopColor="white" stopOpacity="0.14" />
-              <stop offset="100%" stopColor="black" stopOpacity="0" />
-            </radialGradient>
-            <mask id="splash-orbit-mask">
-              <rect width="720" height="720" fill="url(#splash-orbit-fade)" />
-            </mask>
-          </defs>
-          <g mask="url(#splash-orbit-mask)">
-            <g fill="none" stroke="rgba(255,255,255,0.18)" strokeWidth="0.85">
-              {SPLASH_ORBITAL_PATHS.map((path) => (
-                <path key={path} d={path} opacity="0.28" />
-              ))}
-            </g>
-
-            {SPLASH_MESH_LAYERS.map((layer) => {
-              const layerMotion =
-                layer.id === "back"
-                  ? { x: [0, 5, 0], y: 0 }
-                  : layer.id === "mid"
-                    ? { x: 0, y: [0, -4, 0] }
-                    : { x: [0, -6, 0], y: [0, 2, 0] };
-              const layerDuration = layer.id === "back" ? 24 : layer.id === "mid" ? 20 : 28;
-
-              return (
-                <motion.g
-                  key={layer.id}
-                  style={{ willChange: "transform" }}
-                  animate={reducedMotion ? { x: 0, y: 0 } : layerMotion}
-                  transition={{
-                    delay: reducedMotion ? 0 : 0.55,
-                    duration: reducedMotion ? 0 : layerDuration,
-                    repeat: reducedMotion ? 0 : Infinity,
-                    ease: "easeInOut",
-                  }}
-                >
-                  <path
-                    d={layer.path}
-                    fill="none"
-                    stroke="rgba(255,255,255,0.34)"
-                    strokeWidth="0.85"
-                    opacity={layer.pathOpacity}
-                  />
-                  {SPLASH_ORBIT_NODES.filter((node) => node.layer === layer.id).map((node) => (
-                    <circle
-                      key={node.id}
-                      cx={node.x}
-                      cy={node.y}
-                      r={node.radius}
-                      fill="white"
-                      opacity={node.opacity}
-                    />
-                  ))}
-                </motion.g>
-              );
-            })}
-
-            <g fill="none" stroke="rgba(255,255,255,0.2)" strokeWidth="0.9">
-              {SPLASH_DATA_ROUTES.map((route) => (
-                <path key={route.id} d={route.path} opacity="0.2" />
-              ))}
-            </g>
-
-            {!reducedMotion ? (
-              <motion.g key={`route-event-${eventToken}`}>
-                <motion.path
-                  d={activeRoute.path}
-                  fill="none"
-                  stroke="rgba(255,255,255,0.82)"
-                  strokeWidth="1.25"
-                  initial={{ pathLength: 0, opacity: 0 }}
-                  animate={{ pathLength: 1, opacity: [0, 0.85, 0.42, 0.12] }}
-                  transition={{
-                    delay: routeDelay,
-                    duration: routeDuration,
-                    times: [0, 0.16, 0.74, 1],
-                    ease: SPLASH_EASE,
-                  }}
-                />
-                <motion.circle
-                  cx={sourceNode.x}
-                  cy={sourceNode.y}
-                  r={sourceNode.radius + 2.2}
-                  fill="white"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: [0, 0.86, 0.3] }}
-                  transition={{
-                    delay: routeDelay,
-                    duration: routeDuration * 0.5,
-                    times: [0, 0.3, 1],
-                  }}
-                />
-                <motion.circle
-                  cx={destinationNode.x}
-                  cy={destinationNode.y}
-                  r={destinationNode.radius + 2.4}
-                  fill="white"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: [0, 0, 0.92, 0.34] }}
-                  transition={{
-                    delay: routeDelay,
-                    duration: routeDuration,
-                    times: [0, 0.62, 0.84, 1],
-                  }}
-                />
-                <motion.circle
-                  r="2.2"
-                  fill="white"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: [0, 1, 1, 0] }}
-                  transition={{
-                    delay: routeDelay,
-                    duration: routeDuration,
-                    times: [0, 0.12, 0.82, 1],
-                  }}
-                >
-                  <animateMotion
-                    path={activeRoute.path}
-                    dur={`${routeDuration}s`}
-                      begin={`${routeDelay}s`}
-                    fill="remove"
-                  />
-                </motion.circle>
-                {isComplete ? (
-                  <motion.circle
-                    r="1.8"
-                    fill="white"
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: [0, 0.72, 0.72, 0] }}
-                    transition={{
-                      delay: routeDuration * 0.48,
-                      duration: routeDuration * 0.48,
-                      times: [0, 0.2, 0.76, 1],
-                    }}
-                  >
-                    <animateMotion
-                      path={activeOrbit}
-                      dur={`${routeDuration * 0.48}s`}
-                      begin={`${routeDuration * 0.48}s`}
-                      fill="remove"
-                    />
-                  </motion.circle>
-                ) : null}
-              </motion.g>
-            ) : null}
-
-            {isComplete && !reducedMotion ? (
-              <g>
-                {[2, 9, 14, 17].map((nodeIndex, index) => {
-                  const node = SPLASH_ORBIT_NODES[nodeIndex];
-                  return (
-                    <motion.circle
-                      key={`completion-node-${node.id}`}
-                      cx={node.x}
-                      cy={node.y}
-                      r={node.radius + 2.2}
-                      fill="white"
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: [0, 0.9, 0.35] }}
-                      transition={{
-                        delay: 0.24 + index * 0.1,
-                        duration: 0.42,
-                        times: [0, 0.45, 1],
-                      }}
-                    />
-                  );
-                })}
-              </g>
-            ) : null}
-          </g>
-        </svg>
-      </motion.div>
-
-    </div>
-  );
-});
-
-function WelcomeSplashOverlay({
-  progress,
-  status,
-}: {
-  progress: number;
-  status: string;
-}) {
-  const { t } = useTranslation();
-  const isPresent = useIsPresent();
-  const reducedMotion = Boolean(useReducedMotion());
-  const safeProgress = Math.max(8, Math.min(100, progress));
-  const isComplete = safeProgress >= 99;
-  const visualEventIndex = isComplete
-    ? SPLASH_DATA_ROUTES.length - 1
-    : Math.min(
-        SPLASH_DATA_ROUTES.length - 1,
-        Math.floor(safeProgress / 24),
-      );
-  const visualEventToken = `${isComplete ? "complete" : "loading"}:${visualEventIndex}:${status}`;
-  const progressMotion = useMotionValue(0);
-  const smoothProgress = useSpring(progressMotion, {
-    stiffness: reducedMotion ? 1000 : 52,
-    damping: reducedMotion ? 100 : 20,
-    mass: reducedMotion ? 0.1 : 0.95,
-  });
-  const progressWidth = useTransform(
-    smoothProgress,
-    (value) => `${Math.max(0, Math.min(100, value))}%`,
-  );
-  const [progressLabel, setProgressLabel] = useState(0);
-  const progressLabelRef = useRef(0);
-  const displayedProgressWidth = reducedMotion
-    ? `${safeProgress}%`
-    : progressWidth;
-  const displayedProgressLabel = reducedMotion
-    ? Math.round(safeProgress)
-    : progressLabel;
-
-  useMotionValueEvent(smoothProgress, "change", (latest) => {
-    if (reducedMotion) return;
-
-    const nextLabel = Math.round(Math.max(0, Math.min(100, latest)));
-    if (nextLabel === progressLabelRef.current) return;
-
-    progressLabelRef.current = nextLabel;
-    setProgressLabel(nextLabel);
-  });
-
-  useEffect(() => {
-    const frameId = window.requestAnimationFrame(() => {
-      progressMotion.set(safeProgress);
-    });
-
-    return () => {
-      window.cancelAnimationFrame(frameId);
-    };
-  }, [progressMotion, safeProgress]);
-
-  return (
-    <motion.div
-      key="contextforge-welcome-splash"
-      style={{ pointerEvents: isPresent ? "auto" : "none" }}
-      initial={{ opacity: 1 }}
-      animate={{ opacity: 1 }}
-      exit={
-        reducedMotion
-          ? { opacity: 0 }
-          : { opacity: 0, y: -2, scale: 0.996 }
-      }
-      transition={{
-        duration: reducedMotion ? 0.34 : 0.82,
-        ease: SPLASH_EASE,
-      }}
-      className="fixed inset-0 z-[200] grid place-items-center overflow-hidden bg-black"
-    >
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(255,255,255,0.012),transparent_24%,transparent_76%,rgba(255,255,255,0.008))]"
-      />
-
-      <motion.div
-        aria-hidden="true"
-        style={{ willChange: "transform" }}
-        className="pointer-events-none absolute -left-[20vw] top-[9vh] h-[30vh] w-[106vw] rounded-[50%] bg-[linear-gradient(104deg,transparent_12%,rgba(255,255,255,0.02)_30%,rgba(255,255,255,0.11)_45%,rgba(255,255,255,0.025)_66%,transparent_88%)] blur-[64px]"
-        initial={{ opacity: 0, x: -28, y: -6, rotate: -14 }}
-        animate={
-          reducedMotion
-            ? { opacity: 0.44, x: 0, y: 0, rotate: -14 }
-            : isComplete
-              ? {
-                  opacity: 0.54,
-                  x: 18,
-                  y: 0,
-                  rotate: -14,
-                }
-              : {
-                  opacity: 0.44,
-                  x: [-24, 18, -10],
-                  y: [-5, 4, -2],
-                  rotate: -14,
-                }
-        }
-        transition={
-          reducedMotion
-            ? { duration: 0.4 }
-            : isComplete
-              ? { duration: 0.72, ease: SPLASH_EASE }
-              : {
-                  opacity: { duration: 0.9, ease: SPLASH_EASE },
-                   x: {
-                     delay: 0.55,
-                     duration: 23,
-                    repeat: Infinity,
-                    repeatType: "mirror",
-                    ease: "easeInOut",
-                  },
-                   y: {
-                     delay: 0.55,
-                     duration: 27,
-                    repeat: Infinity,
-                    repeatType: "mirror",
-                    ease: "easeInOut",
-                  },
-                }
-        }
-      />
-
-      {reducedMotion ? (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -left-[18vw] top-[59vh] h-[24vh] w-[102vw] -rotate-[12deg] rounded-[50%] bg-[linear-gradient(103deg,transparent_10%,rgba(255,255,255,0.018)_35%,rgba(255,255,255,0.085)_58%,transparent_88%)] opacity-35 blur-[64px]"
-        />
-      ) : !isComplete ? (
-        <motion.div
-          key={`splash-event-ribbon-${visualEventToken}`}
-          aria-hidden="true"
-          style={{ willChange: "transform, opacity" }}
-          className="pointer-events-none absolute -left-[54vw] top-[66vh] h-[20vh] w-[82vw] -rotate-[13deg] rounded-[50%] bg-[linear-gradient(96deg,transparent_7%,rgba(255,255,255,0.014)_30%,rgba(255,255,255,0.09)_58%,transparent_90%)] blur-[64px]"
-          initial={{ x: 0, y: 0, opacity: 0 }}
-          animate={{
-            x: "128vw",
-            y: "-42vh",
-            opacity: [0, 0.2, 0.16, 0],
-          }}
-          transition={{
-            duration: 3.2,
-            times: [0, 0.18, 0.7, 1],
-            ease: SPLASH_EASE,
-          }}
-        />
-      ) : null}
-
-      <SplashOrbitalMesh
-        reducedMotion={reducedMotion}
-        isComplete={isComplete}
-        eventIndex={visualEventIndex}
-        eventToken={visualEventToken}
-      />
-
-      {isComplete && !reducedMotion ? (
-        <motion.div
-          key="splash-completion-ribbon"
-          aria-hidden="true"
-          style={{ willChange: "transform, opacity" }}
-          className="pointer-events-none absolute -left-[46vw] top-[36%] h-28 w-[88vw] -rotate-[13deg] bg-[linear-gradient(90deg,transparent,rgba(255,255,255,0.09),transparent)] blur-[48px]"
-          initial={{ x: 0, opacity: 0 }}
-          animate={{ x: "112vw", opacity: [0, 0.2, 0] }}
-          transition={{ duration: 0.78, ease: SPLASH_EASE }}
-        />
-      ) : null}
-
-      <motion.div
-        style={{ x: "clamp(-80px, -4vw, -24px)" }}
-        initial={
-          reducedMotion
-            ? { opacity: 0 }
-            : { opacity: 0, y: 18 }
-        }
-        animate={{
-          opacity: 1,
-          y: 0,
-          scale: isComplete && !reducedMotion ? 1.004 : 1,
-        }}
-        exit={
-          reducedMotion
-            ? { opacity: 0 }
-            : { opacity: 0, y: -5, scale: 0.996 }
-        }
-        transition={{
-          duration: isComplete ? 0.62 : reducedMotion ? 0.36 : 0.9,
-          ease: SPLASH_EASE,
-        }}
-        className="relative z-10 flex w-[min(720px,calc(100vw-40px))] flex-col items-center text-center"
-      >
-        <motion.div
-          initial={
-            reducedMotion
-              ? { opacity: 0 }
-              : { opacity: 0, y: 18, scale: 0.975 }
-          }
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={
-            reducedMotion
-              ? { opacity: 0 }
-              : { opacity: 0, y: -2 }
-          }
-          transition={{
-            delay: reducedMotion ? 0.04 : 0.24,
-            duration: reducedMotion ? 0.38 : 1.02,
-            ease: SPLASH_EASE,
-          }}
-          className="relative flex h-[clamp(108px,17vh,150px)] w-full max-w-[520px] items-center justify-center overflow-hidden"
-        >
-          <motion.div
-            aria-hidden="true"
-            style={{ x: "-50%", y: "-50%" }}
-            className="pointer-events-none absolute left-1/2 top-1/2 h-16 w-[72%] rounded-full bg-white/10 blur-[48px]"
-            initial={{ opacity: 0, scale: 0.8 }}
-            animate={
-              reducedMotion
-                ? { opacity: 0.16, scale: 1 }
-                : { opacity: [0, 0.28, 0.16], scale: [0.82, 1.04, 1] }
-            }
-            transition={{
-              delay: reducedMotion ? 0.04 : 0.58,
-              duration: reducedMotion ? 0.35 : 1.35,
-              ease: SPLASH_EASE,
-            }}
-          />
-          {!reducedMotion ? (
-            <motion.div
-              aria-hidden="true"
-              style={{ skewX: -12 }}
-              className="pointer-events-none absolute inset-y-7 -left-24 z-20 w-16 bg-gradient-to-r from-transparent via-white/22 to-transparent blur-xl"
-              initial={{ x: 0, opacity: 0 }}
-              animate={{ x: "720px", opacity: [0, 0.36, 0] }}
-              transition={{ delay: 0.82, duration: 0.92, ease: SPLASH_EASE }}
-            />
-          ) : null}
-          <img
-            src={contextforgeLogoWhite}
-            alt="ContextForge"
-            draggable={false}
-            className="relative z-10 w-full max-w-[500px] select-none object-contain"
-          />
-        </motion.div>
-
-        <motion.div
-          aria-hidden="true"
-          initial={{ width: 0, opacity: 0 }}
-          animate={{ width: 84, opacity: 1 }}
-          transition={{
-            delay: reducedMotion ? 0.08 : 0.7,
-            duration: reducedMotion ? 0.32 : 0.68,
-            ease: SPLASH_EASE,
-          }}
-          className="relative h-px bg-gradient-to-r from-transparent via-white/45 to-transparent"
-        >
-          <span className="absolute left-1/2 top-1/2 size-1 -translate-x-1/2 -translate-y-1/2 rotate-45 border border-white/45 bg-black" />
-        </motion.div>
-
-        <motion.p
-          initial={
-            reducedMotion
-              ? { opacity: 0, letterSpacing: "0.18em" }
-              : {
-                  opacity: 0.22,
-                  letterSpacing: "0.68em",
-                }
-          }
-          animate={{
-            opacity: 1,
-            letterSpacing: "0.18em",
-          }}
-          exit={
-            reducedMotion
-              ? { opacity: 0 }
-              : { opacity: 0 }
-          }
-          transition={{
-            delay: reducedMotion ? 0.1 : 0.8,
-            duration: reducedMotion ? 0.34 : 0.84,
-            ease: SPLASH_EASE,
-          }}
-          className="mt-5 text-[clamp(13px,1.2vw,15px)] font-medium uppercase text-neutral-300"
-        >
-          {t("splash.welcomeWord")}
-        </motion.p>
-
-        <motion.div
-          initial={
-            reducedMotion
-              ? { opacity: 0 }
-              : { opacity: 0, y: 10 }
-          }
-          animate={{ opacity: 1, y: 0 }}
-          exit={
-            reducedMotion
-              ? { opacity: 0 }
-              : { opacity: 0, y: -2 }
-          }
-          transition={{
-            delay: reducedMotion ? 0.12 : 1.12,
-            duration: reducedMotion ? 0.34 : 0.68,
-            ease: SPLASH_EASE,
-          }}
-          className="mt-[clamp(28px,5.5vh,44px)] w-full max-w-[430px]"
-        >
-          <div className="mb-3 flex items-center justify-between gap-4 px-0.5 text-[11px] font-medium text-neutral-500">
-            <div className="relative h-4 min-w-0 flex-1 overflow-hidden text-left">
-              <AnimatePresence initial={false} mode="wait">
-                <motion.span
-                  key={status}
-                  initial={
-                    reducedMotion
-                      ? { opacity: 0 }
-                      : { opacity: 0, y: 4 }
-                  }
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={
-                    reducedMotion
-                      ? { opacity: 0 }
-                      : { opacity: 0, y: -3 }
-                  }
-                  transition={{
-                    duration: reducedMotion ? 0.18 : 0.28,
-                    ease: SPLASH_EASE,
-                  }}
-                  className="absolute inset-x-0 top-0 truncate"
-                >
-                  {status}
-                </motion.span>
-              </AnimatePresence>
-            </div>
-            <span className="shrink-0 font-mono text-neutral-400">
-              {displayedProgressLabel}%
-            </span>
-          </div>
-
-          <div className="relative h-[2px] overflow-visible bg-gradient-to-r from-transparent via-white/[0.12] to-transparent">
-            <motion.div
-              style={{ width: displayedProgressWidth }}
-              className="relative h-full overflow-hidden bg-gradient-to-r from-white/55 via-white/90 to-white shadow-[0_0_14px_rgba(255,255,255,0.36)]"
-            >
-              <span
-                aria-hidden="true"
-                className="absolute inset-y-[-3px] right-0 w-24 bg-gradient-to-r from-transparent via-white/15 to-white/70 blur-[2px]"
-              />
-              {!reducedMotion ? (
-                <motion.span
-                  key={`progress-impulse-${safeProgress}`}
-                  aria-hidden="true"
-                  className="absolute inset-y-[-5px] w-20 bg-gradient-to-r from-transparent via-white/60 to-transparent blur-[2px]"
-                  initial={{ left: "-22%", opacity: 0 }}
-                  animate={{
-                    left: "102%",
-                    opacity: [0, isComplete ? 0.9 : 0.42, 0],
-                  }}
-                  transition={{
-                    duration: isComplete ? 0.68 : 0.82,
-                    ease: SPLASH_EASE,
-                  }}
-                />
-              ) : null}
-            </motion.div>
-
-            {!reducedMotion ? (
-              <motion.span
-                aria-hidden="true"
-                style={{ left: displayedProgressWidth, x: "-50%", y: "-50%" }}
-                className="absolute top-1/2 size-4 rounded-full bg-white/10 opacity-45 blur-[5px]"
-              />
-            ) : null}
-            <motion.span
-              aria-hidden="true"
-              style={{ left: displayedProgressWidth, x: "-50%", y: "-50%" }}
-              className="absolute top-1/2 size-1.5 rounded-full bg-white shadow-[0_0_12px_rgba(255,255,255,0.82)]"
-            />
-          </div>
-        </motion.div>
-      </motion.div>
-    </motion.div>
-  );
 }
 
 export function DashboardPage() {
@@ -968,11 +282,76 @@ export function DashboardPage() {
     }
   }, [dashboard.contextComposerPreview?.contextEngine]);
 
-  const [isWelcomeVisible, setIsWelcomeVisible] = useState(true);
-  const [minimumSplashDone, setMinimumSplashDone] = useState(false);
-  const [shellSettingsReady, setShellSettingsReady] = useState(false);
-  const [bootProgress, setBootProgress] = useState(12);
-  const [bootStatus, setBootStatus] = useState(() => i18n.t("splash.starting"));
+  const [startupHandoff, setStartupHandoff] = useState<"splash" | "exiting" | "workspace">("splash");
+  const isWelcomeVisible = startupHandoff !== "workspace";
+  const [startupPhase, setStartupPhase] = useState<"waiting" | "intro" | "progress">("waiting");
+  const startupPresented = startupPhase !== "waiting";
+  const handleStartupPresented = useCallback(() => {
+    setStartupPhase(phase => phase === "waiting" ? "intro" : phase);
+  }, []);
+  const finishStartupPresentation = useCallback(() => setStartupHandoff("exiting"), []);
+  const reducedMotion = useReducedMotion();
+  const startupCover = useRef<HTMLDivElement>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const revealStartupWorkspace = useCallback(() => {
+    const cover = startupCover.current;
+    if (!cover || reducedMotion) {
+      setStartupHandoff("workspace");
+      return;
+    }
+
+    const fade = cover.animate([{ opacity: 1 }, { opacity: 0 }], {
+      duration: 550,
+      easing: "ease-in-out",
+      fill: "forwards",
+    });
+    fade.onfinish = () => setStartupHandoff("workspace");
+  }, [reducedMotion]);
+  const [shellSettings, setShellSettings] = useState<{ generation: number; state: "ready" | "error" }>();
+  const [startupAttempt, setStartupAttempt] = useState(0);
+  const [retryingStartup, setRetryingStartup] = useState(false);
+  const [startupRetryFailed, setStartupRetryFailed] = useState(false);
+
+  const { backend, workspace } = dashboard.startup;
+  const backendGeneration = backend?.state === "ready" ? backend.generation : null;
+  const currentSettings = shellSettings?.generation === backendGeneration ? shellSettings.state : undefined;
+  const shellSettingsReady = shellSettings?.state === "ready";
+  const backendFailed = backend?.state === "failed" || backend?.state === "disconnected" || backend?.state === "stopped";
+  const startupError = retryingStartup ? undefined
+    : backendFailed && backend?.storageError === "SQLITE_OWNER_CONFLICT" ? "splash.storageBusy"
+    : backendFailed && backend?.storageError ? "splash.storageFailed"
+    : startupRetryFailed || backendFailed ? "splash.backendFailed"
+    : currentSettings === "error" ? "splash.settingsFailed"
+    : workspace === "error" ? "splash.workspaceFailed"
+    : undefined;
+  const launchReady = desktopLaunchReady.sync && desktopLaunchReady.navigation;
+  const startupComplete = !retryingStartup && !startupError && backendGeneration !== null &&
+    currentSettings === "ready" && workspace === "ready" && launchReady;
+  // These are completed milestones, not an estimate of elapsed or remaining work.
+  const startupSteps = startupComplete ? STARTUP_STAGE_COUNT
+    : retryingStartup || backendGeneration === null ? 1
+    : currentSettings !== "ready" ? 2
+    : 3;
+  const startupStage = !backend ? "splash.starting"
+    : retryingStartup || backendGeneration === null ? "splash.startingBackend"
+    : currentSettings !== "ready" ? "splash.loadingPrefs"
+    : workspace !== "ready" ? "splash.loadingWorkspace"
+    : "splash.restoringLayout";
+
+  async function retryStartup() {
+    const bridge = window.contextforge?.readonlyBackend;
+    if (!bridge || retryingStartup) return;
+    setStartupAttempt(attempt => attempt + 1);
+    setStartupRetryFailed(false);
+    setRetryingStartup(true);
+    try {
+      await bridge.restart();
+    } catch {
+      setStartupRetryFailed(true);
+    } finally {
+      setRetryingStartup(false);
+    }
+  }
 
     const pageDiscordPresenceActivity = resolveDiscordPresenceActivity({
     activePage,
@@ -1444,6 +823,10 @@ export function DashboardPage() {
 
   const handleOpenProjectDetails = useCallback(
     (projectId: number) => {
+      if (!dashboard.projects.some(project => project.id === projectId)) {
+        handleNavigate("projects");
+        return;
+      }
       setQuickPeekTarget(null);
       const currentIndex = getPageOrderIndex(activePage);
       const nextIndex = getPageOrderIndex("projects");
@@ -1459,7 +842,7 @@ export function DashboardPage() {
         projectId,
       });
     },
-    [activePage, dashboard, navigateToLocation],
+    [activePage, dashboard, handleNavigate, navigateToLocation],
   );
 
   const handleCloseProjectDetails = useCallback(() => {
@@ -1467,7 +850,7 @@ export function DashboardPage() {
   }, [handleNavigate]);
 
   const shouldShowFirstRunOnboarding = Boolean(
-    !isWelcomeVisible &&
+    (startupComplete || startupHandoff !== "splash") &&
     shellSettingsReady &&
     appSettings &&
     !onboardingDismissedThisSession &&
@@ -1476,8 +859,17 @@ export function DashboardPage() {
       !appSettings.onboardingCompleted),
   );
 
+  useLayoutEffect(() => {
+    const workspace = workspaceRef.current;
+    if (!workspace) return;
+    workspace.inert = isWelcomeVisible;
+    if (!isWelcomeVisible && shouldShowFirstRunOnboarding) {
+      workspace.querySelector<HTMLElement>('[aria-modal="true"] button:not([disabled])')?.focus({ preventScroll: true });
+    }
+  }, [isWelcomeVisible, shouldShowFirstRunOnboarding]);
+
   const draftDiscovery = useTaskPackDraftDiscovery({
-    startupReady: !isWelcomeVisible && minimumSplashDone && shellSettingsReady &&
+    startupReady: !isWelcomeVisible && shellSettingsReady &&
       desktopLaunchReady.sync && desktopLaunchReady.navigation &&
       !shouldShowFirstRunOnboarding && !dashboard.isLoading,
     canOffer: !isWelcomeVisible && !shouldShowFirstRunOnboarding && !specialStartupNavigation.current &&
@@ -1678,133 +1070,50 @@ export function DashboardPage() {
     void completeFirstRunOnboarding();
   }, [completeFirstRunOnboarding, handleNavigate]);
 
-  const handleSkipFirstRunSetup = useCallback(async () => {
-    await completeFirstRunOnboarding();
-  }, [completeFirstRunOnboarding]);
+  const handleCloseFirstRunThisSession = useCallback(() => {
+    setOnboardingDismissedThisSession(true);
+  }, []);
 
   useEffect(() => {
-    let isMounted = true;
+    if (!isWelcomeVisible || backendGeneration === null) return;
+    const generation = backendGeneration;
+    let active = true;
 
     async function loadShellSettings() {
       try {
-        setBootProgress(24);
-        setBootStatus(i18n.t("splash.loadingPrefs"));
-
         const settings = await getAppSettings();
-
-        if (isMounted) {
-          setAppSettings(settings);
-          void applyAppLanguage(settings.language ?? "system");
-          setShellSettingsReady(true);
-          setBootProgress(48);
-          setBootStatus(i18n.t("splash.restoringLayout"));
-        }
+        if (!active) return;
+        await applyAppLanguage(settings.language ?? "system");
+        if (!active) return;
+        setAppSettings(settings);
+        setShellSettings({ generation, state: "ready" });
       } catch {
-        if (isMounted) {
-          setAppSettings(null);
-          setShellSettingsReady(true);
-          setBootProgress(48);
-          setBootStatus(i18n.t("splash.defaultPrefs"));
-        }
+        if (active) setShellSettings({ generation, state: "error" });
       }
     }
 
+    void loadShellSettings();
+    return () => { active = false; };
+  }, [backendGeneration, isWelcomeVisible]);
+
+  useEffect(() => {
     function handleSettingsUpdated(event: Event) {
-      const customEvent = event as CustomEvent<AppSettings>;
-
-      if (customEvent.detail) {
-        setAppSettings(customEvent.detail);
-        void applyAppLanguage(customEvent.detail.language ?? "system");
+      const { detail } = event as CustomEvent<AppSettings>;
+      if (detail) {
+        setAppSettings(detail);
+        void applyAppLanguage(detail.language ?? "system");
       }
     }
-
-    loadShellSettings();
-
-    window.addEventListener(
-      "contextforge:settings-updated",
-      handleSettingsUpdated,
-    );
-
-    return () => {
-      isMounted = false;
-      window.removeEventListener(
-        "contextforge:settings-updated",
-        handleSettingsUpdated,
-      );
-    };
+    window.addEventListener("contextforge:settings-updated", handleSettingsUpdated);
+    return () => window.removeEventListener("contextforge:settings-updated", handleSettingsUpdated);
   }, []);
 
   useEffect(() => {
-    const timeoutId = window.setTimeout(() => {
-      setMinimumSplashDone(true);
-    }, 3000);
+    if (!startupPresented) return;
 
-    return () => {
-      window.clearTimeout(timeoutId);
-    };
-  }, []);
-
-  useEffect(() => {
-    let closeTimeoutId: number | null = null;
-
-    const timeoutId = window.setTimeout(() => {
-      setBootProgress(100);
-      setBootStatus(i18n.t("splash.openingWorkspace"));
-
-      closeTimeoutId = window.setTimeout(() => {
-        setIsWelcomeVisible(false);
-      }, 900);
-    }, 8000);
-
-    return () => {
-      window.clearTimeout(timeoutId);
-
-      if (closeTimeoutId !== null) {
-        window.clearTimeout(closeTimeoutId);
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!isWelcomeVisible) {
-      return;
-    }
-
-    if (!shellSettingsReady) {
-      return;
-    }
-
-    if (dashboard.isLoading) {
-      setBootProgress((current) => Math.max(current, 68));
-      setBootStatus(
-        dashboard.statusMessage || i18n.t("splash.loadingWorkspace"),
-      );
-      return;
-    }
-
-    if (!minimumSplashDone) {
-      setBootProgress((current) => Math.max(current, 86));
-      setBootStatus(i18n.t("splash.preparingWorkspace"));
-      return;
-    }
-
-    setBootProgress(100);
-    setBootStatus(i18n.t("splash.workspaceReady"));
-
-    const timeoutId = window.setTimeout(() => {
-      setIsWelcomeVisible(false);
-    }, 900);
-
-    return () => {
-      window.clearTimeout(timeoutId);
-    };
-  }, [
-    dashboard.isLoading,
-    dashboard.statusMessage,
-    isWelcomeVisible,
-    minimumSplashDone,
-    shellSettingsReady,
-  ]);
+    const progressTimer = window.setTimeout(() => setStartupPhase("progress"), 3000);
+    return () => window.clearTimeout(progressTimer);
+  }, [startupPresented]);
 
   const reviewedContextSelection = useMemo(() => {
     if (
@@ -1995,6 +1304,11 @@ export function DashboardPage() {
         return (
           <ProjectDetailsPage
             project={selectedProject}
+            registration={dashboard.registrations.status === "ready"
+              ? dashboard.registrations.data.projects.find(registration => registration.activeProjectId === selectedProject.id)
+              : undefined}
+            onReconnect={dashboard.handleRestoreProject}
+            onRevokeProjectTrust={dashboard.handleRevokeProjectTrust}
             taskPacks={dashboard.taskPacks}
             freshnessByTaskPackId={taskPackFreshnessById}
             onOpenTaskPack={handleOpenTaskPackResult}
@@ -2017,6 +1331,9 @@ export function DashboardPage() {
       return (
         <DashboardHomePage
           projects={dashboard.projects}
+          registrations={dashboard.registrations}
+          onRetryRegistrations={dashboard.retryProjectRegistrations}
+          onReconnectProject={dashboard.handleRestoreProject}
           taskPacks={dashboard.taskPacks}
           workflowProjection={taskPackWorkflowProjection}
           freshnessByTaskPackId={taskPackFreshnessById}
@@ -2046,6 +1363,10 @@ export function DashboardPage() {
       return (
         <ProjectsSection
           projects={dashboard.projects}
+          registrations={dashboard.registrations}
+          onRestoreProject={dashboard.handleRestoreProject}
+          onRevokeProjectTrust={dashboard.handleRevokeProjectTrust}
+          onRetryRegistrations={dashboard.retryProjectRegistrations}
           isLoading={dashboard.isLoading}
           onAddProject={dashboard.handleSelectProject}
           onDropProjectFolder={dashboard.handleDropProjectFolder}
@@ -2233,17 +1554,9 @@ export function DashboardPage() {
       data-workspace-density={resolvedWorkspaceDensity}
       data-workspace-density-preference={workspaceDensityPreference}
     >
-      <motion.div
-        initial={false}
-        animate={{
-          opacity: isWelcomeVisible ? 0.42 : 1,
-          scale: isWelcomeVisible ? 0.992 : 1,
-        }}
-        transition={{
-          duration: 0.92,
-          delay: isWelcomeVisible ? 0 : 0.08,
-          ease: [0.16, 1, 0.3, 1],
-        }}
+      <div
+        ref={workspaceRef}
+        style={isWelcomeVisible ? { isolation: "isolate" } : undefined}
         className="flex h-full min-h-0 w-full flex-col"
       >
         <AppTitleBar
@@ -2500,7 +1813,8 @@ export function DashboardPage() {
         )}
 
         <AnimatePresence>
-          {quickPeekTarget ? (
+          {quickPeekTarget && (quickPeekTarget.kind !== "project" ||
+            dashboard.projects.some(project => project.id === quickPeekTarget.project.id)) ? (
             <QuickPeekPanel
               key={`${quickPeekTarget.kind}-${
                 quickPeekTarget.kind === "project"
@@ -2553,9 +1867,8 @@ export function DashboardPage() {
         <AnimatePresence>
           {shouldShowFirstRunOnboarding && (
             <FirstRunOnboardingOverlay
-              projectsCount={dashboard.projects.length}
               onStartSetup={handleStartFirstRunSetup}
-              onSkip={handleSkipFirstRunSetup}
+              onCloseSession={handleCloseFirstRunThisSession}
             />
           )}
         </AnimatePresence>
@@ -2568,28 +1881,50 @@ export function DashboardPage() {
           }
           message={dashboard.statusMessage}
         />
-      </motion.div>
 
-      <StatusBar
-        message={
-          isUnsupportedDropVisible
-            ? t("dragAndDrop.unsupportedDrop")
-            : draftDiscovery.state.notice && draftDiscovery.state.notice !== "restored"
-            ? t(`taskPackDraftDiscovery.${draftDiscovery.state.notice}`)
-            : dashboard.statusMessage === i18n.t("common.statusReady")
-            ? ""
-            : dashboard.statusMessage
-        }
-      />
+        <StatusBar
+          message={
+            isUnsupportedDropVisible
+              ? t("dragAndDrop.unsupportedDrop")
+              : draftDiscovery.state.notice && draftDiscovery.state.notice !== "restored"
+              ? t(`taskPackDraftDiscovery.${draftDiscovery.state.notice}`)
+              : dashboard.statusMessage === i18n.t("common.statusReady")
+              ? ""
+              : dashboard.statusMessage
+          }
+        />
 
-      <WorkspaceZoomHud
-        visible={workspaceZoom.isHudVisible}
-        percent={workspaceZoom.percent}
-      />
+        <WorkspaceZoomHud
+          visible={workspaceZoom.isHudVisible}
+          percent={workspaceZoom.percent}
+        />
+      </div>
 
-      <AnimatePresence>
-        {isWelcomeVisible && (
-          <WelcomeSplashOverlay progress={bootProgress} status={bootStatus} />
+      {isWelcomeVisible && (
+        <div
+          ref={startupCover}
+          aria-hidden="true"
+          data-startup-cover
+          className="pointer-events-none absolute inset-0 z-[199]"
+          // A nearly opaque cover lets the workspace paint under the exiting splash.
+          style={{ backgroundColor: "rgb(0 0 0 / 99.9%)", willChange: "opacity" }}
+        />
+      )}
+
+      <AnimatePresence onExitComplete={revealStartupWorkspace}>
+        {startupHandoff === "splash" && (
+          <StartupSplash
+            attempt={startupAttempt}
+            completed={startupSteps}
+            stage={t(startupError ?? startupStage)}
+            failed={Boolean(startupError)}
+            presented={startupPresented}
+            showProgress={startupPhase === "progress"}
+            onPresented={handleStartupPresented}
+            onReadyToExit={finishStartupPresentation}
+            onRetry={window.contextforge?.readonlyBackend ? retryStartup : undefined}
+            onClose={window.contextforge?.windowControls?.close}
+          />
         )}
       </AnimatePresence>
     </main>

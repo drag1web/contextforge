@@ -12,6 +12,7 @@ import type {
 
 import type { Project } from "./types";
 import type { LocalTaskPackBridge } from "./types/localTaskPacks";
+import type { ProjectRestoreResult } from "./types/projectRegistrations";
 
 declare global {
   interface OwnedDesktopStatus {
@@ -23,7 +24,9 @@ declare global {
 
   interface Window {
     contextforge?: {
-      selectProjectFolder: () => Promise<Project | null>;
+      selectProjectFolder: (language: "ru" | "en") => Promise<Project | null>;
+      restoreProjectFolder: (reference: string, language: "ru" | "en") => Promise<ProjectRestoreResult>;
+      revokeProjectTrust: (reference: string, language: "ru" | "en") => Promise<boolean>;
       localTaskPacks?: LocalTaskPackBridge;
       readonlyBackend?: {
         request: (input: { method: string; path: string; body?: unknown }) => Promise<{ status: number; data: unknown }>;
@@ -65,6 +68,7 @@ declare global {
         toggleMaximize: () => void;
         close: () => void;
         isMaximized: () => Promise<boolean>;
+        startupLayoutReady: () => Promise<boolean>;
       };
     };
   }

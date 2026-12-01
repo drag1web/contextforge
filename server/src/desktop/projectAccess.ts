@@ -5,7 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Stats, Dirent } from "node:fs";
+import type { Stats, BigIntStats, Dirent } from "node:fs";
 
 export class ProjectAccessError extends Error {
   constructor(readonly code = "project_access_denied") { super(code); this.name = "ProjectAccessError"; }
@@ -84,7 +84,7 @@ async function withReparseVerifier<T>(verify: (check: (paths: string[]) => Promi
 }
 interface Approval { root: string; identity: string; generation: string; expires: number; active: boolean; now: () => number }
 interface Snapshot {
-  root: string; approval: Approval; invalid: boolean; id: string;
+  root: string; approval: Approval; invalid: boolean; failure?: ProjectAccessError; id: string;
   files: Map<string, Buffer>; bytes: number; deadline: number; signal?: AbortSignal; selected?: ReadonlySet<string>;
   omitted: { protected: number; oversized: number; unsupported: number; traversalBound: boolean };
   stats: Map<string, Stats>; directories: Map<string, Dirent<string>[]>;
@@ -92,18 +92,31 @@ interface Snapshot {
 const current = new AsyncLocalStorage<Snapshot>();
 const counts = { inventories: 0, reads: 0, opens: 0 };
 export function acquisitionCounts() { return { ...counts }; }
-function validGrant(grant: Approval) { if (!grant.active || grant.now() >= grant.expires) denied(); }
+function validGrant(grant: Approval) {
+  if (!grant.active || grant.now() >= grant.expires) throw new ProjectAccessError("project_access_grant_required");
+}
 function activeSnapshot(snapshot: Snapshot) {
   validGrant(snapshot.approval);
-  if (snapshot.invalid) denied();
+  if (snapshot.invalid) throw snapshot.failure ?? new ProjectAccessError();
   if (snapshot.signal?.aborted || performance.now() >= snapshot.deadline) throw new ProjectAccessError("project_access_timeout");
 }
-async function fresh(snapshot: Snapshot): Promise<void> {
+async function verifyRoot(root: string, expected: string) {
   try {
-    activeSnapshot(snapshot);
-    if (identity(await checkedDirectory(snapshot.root)) !== snapshot.approval.identity) denied();
-    activeSnapshot(snapshot);
-  } catch (error) { snapshot.invalid = true; throw error; }
+    if (identity(await checkedDirectory(root)) !== expected) denied();
+  } catch {
+    throw new ProjectAccessError("project_access_root_unavailable");
+  }
+}
+function invalidate(snapshot: Snapshot, error: ProjectAccessError): never {
+  snapshot.invalid = true;
+  snapshot.failure ??= error;
+  throw error;
+}
+async function fresh(snapshot: Snapshot): Promise<void> {
+  activeSnapshot(snapshot);
+  try { await verifyRoot(snapshot.root, snapshot.approval.identity); }
+  catch { invalidate(snapshot, new ProjectAccessError("project_access_root_unavailable")); }
+  activeSnapshot(snapshot);
 }
 async function context(file: string): Promise<{ snapshot: Snapshot; relative: string }> {
   const snapshot = current.getStore();
@@ -117,27 +130,33 @@ async function fileFresh(snapshot: Snapshot, relative: string): Promise<void> {
   try {
     const name = path.join(snapshot.root, relative), stat = await native.lstat(name);
     if (stat.isSymbolicLink() || identity(stat) !== identity(captured) || !samePath(await native.realpath(name), name) ||
-        stat.size !== captured.size || stat.mtimeMs !== captured.mtimeMs || stat.ctimeMs !== captured.ctimeMs || (stat.isFile() && stat.nlink !== 1)) denied();
-  } catch { snapshot.invalid = true; denied(); }
+        stat.size !== captured.size || stat.mtimeMs !== captured.mtimeMs || stat.ctimeMs !== captured.ctimeMs || (stat.isFile() && stat.nlink !== 1)) {
+      throw new ProjectAccessError("project_access_source_changed");
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    invalidate(snapshot, code === "ENOENT" || code === "project_access_source_changed"
+      ? new ProjectAccessError("project_access_source_changed") : new ProjectAccessError());
+  }
 }
 export function sourceSnapshotIdentity() {
   const snapshot = current.getStore();
-  if (!snapshot || snapshot.invalid) denied();
-  validGrant(snapshot.approval);
+  if (!snapshot) denied();
+  activeSnapshot(snapshot);
   return { id: snapshot.id, operations: ["READ"] as const, physicalModify: false as const, patchValidation: "NOT_PERFORMED" as const };
 }
 
 export function snapshotFiles() {
   const snapshot = current.getStore();
-  if (!snapshot || snapshot.invalid) denied();
-  validGrant(snapshot.approval);
+  if (!snapshot) denied();
+  activeSnapshot(snapshot);
   return [...snapshot.stats].filter(([, stat]) => stat.isFile()).map(([name, stat]) => ({ relative: name.split(path.sep).join("/"), sizeBytes: stat.size }));
 }
 
 export function desktopAnalysisSnapshotSeal() {
   const snapshot = current.getStore();
-  if (!snapshot || snapshot.invalid) denied();
-  validGrant(snapshot.approval);
+  if (!snapshot) denied();
+  activeSnapshot(snapshot);
   const files = [...snapshot.stats].sort(([left], [right]) => left.localeCompare(right))
     .map(([file, stat]) => [file, identity(stat), stat.size, stat.mtimeMs, stat.ctimeMs]);
   return hash(JSON.stringify([snapshot.approval.generation, files, snapshot.omitted]));
@@ -190,20 +209,41 @@ export function taskPackSnapshot() {
 }
 
 interface SourceSelection { paths: readonly string[]; maxFileBytes: number; maxTotalBytes: number }
+export interface ProjectRootIdentity { root: string; fingerprint: string }
+
+function physicalRootFingerprint(stat: BigIntStats) {
+  if (!stat.isDirectory() || stat.isSymbolicLink() || stat.ino === 0n || stat.birthtimeNs <= 0n) denied();
+  return hash([stat.dev, stat.ino, stat.birthtimeNs].map(String).join(":"));
+}
+
+async function validateRoot(input: string) {
+  if (typeof input !== "string" || !path.isAbsolute(input) || input.startsWith("\\\\") || input.includes("\0") ||
+      input.split(/[\\/]/u).some(part => part === ".." || protectedName.test(part)) || path.parse(input).root === path.resolve(input)) denied();
+  const root = path.resolve(input), stat = await checkedDirectory(root), ancestors = [root];
+  const before = physicalRootFingerprint(await native.lstat(root, { bigint: true }));
+  for (let p = path.dirname(root); !ancestors.includes(p); p = path.dirname(p)) ancestors.push(p);
+  await noReparse(ancestors);
+  const canonical = await native.realpath(root);
+  const after = await checkedDirectory(root);
+  const fingerprint = physicalRootFingerprint(await native.lstat(root, { bigint: true }));
+  if (!samePath(canonical, root) || identity(after) !== identity(stat) || fingerprint !== before) denied();
+  return { root, canonical, fingerprint, stat: after };
+}
 
 /** Host assembly only. HTTP and renderer metadata cannot call approve. */
 export function createProjectAccess(options: { ttlMs?: number; now?: () => number } = {}) {
   const approved = new Map<string, Approval>(), now = options.now ?? Date.now, ttl = options.ttlMs ?? 15 * 60_000;
   let generation = 0;
   if (!Number.isFinite(ttl) || ttl <= 0 || ttl > 15 * 60_000) denied();
-  async function approve(input: string): Promise<string> {
-    if (typeof input !== "string" || !path.isAbsolute(input) || input.startsWith("\\\\") || input.includes("\0") ||
-        input.split(/[\\/]/u).some(part => part === ".." || protectedName.test(part)) || path.parse(input).root === path.resolve(input)) denied();
+  async function identifyRoot(input: string): Promise<ProjectRootIdentity> {
+    const { canonical, fingerprint } = await validateRoot(input);
+    return { root: canonical, fingerprint };
+  }
+  async function approve(input: string, expected?: ProjectRootIdentity): Promise<string> {
     const requestedGeneration = generation;
-    const root = path.resolve(input), stat = await checkedDirectory(root), ancestors = [root];
-    for (let p = path.dirname(root); !ancestors.includes(p); p = path.dirname(p)) ancestors.push(p);
-    await noReparse(ancestors);
-    if (identity(await checkedDirectory(root)) !== identity(stat) || requestedGeneration !== generation) denied();
+    const { root, canonical, fingerprint, stat } = await validateRoot(input);
+    if (requestedGeneration !== generation ||
+        (expected && (!samePath(canonical, expected.root) || expected.fingerprint !== fingerprint))) denied();
     const previous = approved.get(rootKey(root));
     if (previous) previous.active = false;
     approved.set(rootKey(root), { root, identity: identity(stat), generation: randomBytes(32).toString("hex"), expires: now() + ttl, active: true, now });
@@ -213,10 +253,10 @@ export function createProjectAccess(options: { ttlMs?: number; now?: () => numbe
   async function run<T>(input: string, action: () => Promise<T>, selection?: SourceSelection, analysis = false, signal?: AbortSignal): Promise<T> {
     if (typeof input !== "string" || !path.isAbsolute(input) || input.split(/[\\/]/u).some(part => part === "..")) denied();
     const root = path.resolve(input), record = approved.get(rootKey(root));
-    if (!record) denied();
+    if (!record) throw new ProjectAccessError("project_access_grant_required");
     const grant: Approval = record;
     validGrant(grant);
-    if (identity(await checkedDirectory(root)) !== grant.identity) denied();
+    await verifyRoot(root, grant.identity);
     const snapshot: Snapshot = {
       root, approval: grant, invalid: false, id: "", files: new Map(), stats: new Map(), directories: new Map(),
       bytes: 0, deadline: performance.now() + (selection || analysis ? 5500 : 6500), signal,
@@ -360,7 +400,7 @@ export function createProjectAccess(options: { ttlMs?: number; now?: () => numbe
     if (/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(text)) return { state: "detached", oid: text } as const;
     return { state: "unsupported" } as const;
   }
-  return Object.freeze({ approve, revoke, run, remove, isApproved, readGitHead, roots: () => [...approved.values()].map(grant => grant.root) });
+  return Object.freeze({ identifyRoot, approve, revoke, run, remove, isApproved, readGitHead, roots: () => [...approved.values()].map(grant => grant.root) });
 }
 
 // The source port never falls back to native path reads and has no writer.
@@ -386,12 +426,14 @@ const sourceFs = {
       activeSnapshot(snapshot);
       const matches = (value: Stats) => value.isFile() && value.nlink === 1 && identity(value) === identity(stat) &&
         value.size === stat.size && value.mtimeMs === stat.mtimeMs && value.ctimeMs === stat.ctimeMs;
-      if (!matches(await handle.stat())) { snapshot.invalid = true; denied(); }
+      if (!matches(await handle.stat())) invalidate(snapshot, new ProjectAccessError("project_access_source_changed"));
       activeSnapshot(snapshot);
       const bytes = Buffer.alloc(stat.size);
       const read = await handle.read(bytes, 0, bytes.length, 0);
       counts.reads += 1;
-      if (read.bytesRead !== stat.size || !matches(await handle.stat())) { snapshot.invalid = true; denied(); }
+      if (read.bytesRead !== stat.size || !matches(await handle.stat())) {
+        invalidate(snapshot, new ProjectAccessError("project_access_source_changed"));
+      }
       await fileFresh(snapshot, relative);
       for (const ancestor of ancestors) await fileFresh(snapshot, path.relative(snapshot.root, ancestor));
       await fresh(snapshot);

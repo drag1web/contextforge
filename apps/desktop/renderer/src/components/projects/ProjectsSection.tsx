@@ -1,12 +1,13 @@
 import {
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
   type DragEvent as ReactDragEvent,
   type ReactNode,
 } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
@@ -17,8 +18,8 @@ import {
   X
 } from "lucide-react";
 
-import { getRegisteredProjectNames } from "../../api/client";
-import { useOwnedDesktopStatus } from "../../hooks/useOwnedDesktopStatus";
+import type { ProjectRegistrationState } from "../../types/projectRegistrations";
+import { getWorkspaceProjectEntries, ProjectLoadNotice } from "./ProjectReadAccess";
 import type { Project } from "../../types";
 import { WorkspacePageHeader } from "../layout/WorkspacePageHeader";
 import { Button } from "../ui/Button";
@@ -32,6 +33,10 @@ import { hasExternalFileDrag } from "../../utils/dragAndDrop";
 
 interface ProjectsSectionProps {
   projects: Project[];
+  registrations: ProjectRegistrationState;
+  onRestoreProject: (reference: string) => void;
+  onRevokeProjectTrust: (reference: string) => void;
+  onRetryRegistrations: () => void;
   isLoading: boolean;
   onAddProject: () => void;
   onDropProjectFolder: (file: File) => Promise<boolean>;
@@ -240,6 +245,10 @@ function WorkspaceStat({
 
 export function ProjectsSection({
   projects,
+  registrations,
+  onRestoreProject,
+  onRevokeProjectTrust,
+  onRetryRegistrations,
   isLoading,
   onAddProject,
   onDropProjectFolder,
@@ -250,36 +259,16 @@ export function ProjectsSection({
   onQuickPeekProject
 }: ProjectsSectionProps) {
   const { t } = useTranslation();
+  const panelId = useId();
+  const reducedMotion = useReducedMotion();
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [readinessFilter, setReadinessFilter] = useState<ReadinessFilter>("all");
   const [stackFilter, setStackFilter] = useState("all");
   const [packageFilter, setPackageFilter] = useState("all");
   const [sortMode, setSortMode] = useState<SortMode>("lastScan");
-  const status = useOwnedDesktopStatus();
-  const [registered, setRegistered] = useState<{ generation: number; names: string[] }>();
-
-  useEffect(() => {
-    if (status?.profileMode !== "local" || status.state !== "ready") return;
-    let active = true;
-    void getRegisteredProjectNames().then(names => {
-      if (active) setRegistered({ generation: status.generation, names });
-    }).catch(() => { if (active) setRegistered(undefined); });
-    return () => { active = false; };
-  }, [status?.profileMode, status?.state, status?.generation, projects.length]);
-
-  const registeredNames = registered && status?.state === "ready" && registered.generation === status.generation
-    ? registered.names : [];
-  const savedProjects = registeredNames.length > 0 && (
-    <details className="cf-card p-4 text-sm">
-      <summary className="cursor-pointer text-white focus-visible:outline focus-visible:outline-2">
-        {t("projectsPage.registeredMetadata")}
-      </summary>
-      <p className="mt-2 text-neutral-400">{t("projectsPage.registeredMetadataHint")}</p>
-      <ul className="mt-2 list-inside list-disc break-words text-neutral-300">
-        {registeredNames.map((name, index) => <li key={index}>{name}</li>)}
-      </ul>
-    </details>
-  );
+  const entries = useMemo(() => getWorkspaceProjectEntries(projects, registrations), [projects, registrations]);
+  const registeredCount = registrations.status === "ready" ? registrations.data.total : "—";
 
   const readinessOptions = useMemo<ReadinessOption[]>(
     () => [
@@ -311,23 +300,19 @@ export function ProjectsSection({
     () => [
       {
         value: "lastScan",
-        label: t("projectsPage.latestScan"),
-        description: t("projectsPage.latestScanDesc")
+        label: t("projectsPage.latestScan")
       },
       {
         value: "readinessLow",
-        label: t("projectsPage.readinessLowFirst"),
-        description: t("projectsPage.readinessLowFirstDesc")
+        label: t("projectsPage.readinessLowFirst")
       },
       {
         value: "readinessHigh",
-        label: t("projectsPage.readinessHighFirst"),
-        description: t("projectsPage.readinessHighFirstDesc")
+        label: t("projectsPage.readinessHighFirst")
       },
       {
         value: "name",
-        label: t("projectsPage.name"),
-        description: t("projectsPage.nameDesc")
+        label: t("projectsPage.name")
       }
     ],
     [t]
@@ -343,13 +328,11 @@ export function ProjectsSection({
     return [
       {
         value: "all",
-        label: t("projectsPage.allStacks"),
-        description: t("projectsPage.stackDescription")
+        label: t("projectsPage.allStacks")
       },
       ...stacks.map((stack) => ({
         value: stack,
-        label: stack,
-        description: t("projectsPage.detectedStackSignal")
+        label: stack
       }))
     ];
   }, [projects, t]);
@@ -364,13 +347,11 @@ export function ProjectsSection({
     return [
       {
         value: "all",
-        label: t("projectsPage.allPackageManagers"),
-        description: t("projectsPage.packageDescription")
+        label: t("projectsPage.allPackageManagers")
       },
       ...packageManagers.map((manager) => ({
         value: manager,
-        label: manager,
-        description: t("projectsPage.detectedPackageManager")
+        label: manager
       }))
     ];
   }, [projects, t]);
@@ -378,8 +359,13 @@ export function ProjectsSection({
   const filteredProjects = useMemo(() => {
     const normalizedQuery = normalize(query).trim();
 
-    return [...projects]
-      .filter((project) => {
+    return entries
+      .filter(({ project, registration }) => {
+        if (!project) {
+          return readinessFilter === "all" && stackFilter === "all" && packageFilter === "all" &&
+            normalize(registration.name).includes(normalizedQuery);
+        }
+
         const searchableText = [
           project.name,
           project.localPath,
@@ -412,21 +398,20 @@ export function ProjectsSection({
         return matchesQuery && matchesReadiness && matchesStack && matchesPackage;
       })
       .sort((a, b) => {
-        if (sortMode === "readinessLow") {
-          return a.readinessScore - b.readinessScore;
-        }
-
-        if (sortMode === "readinessHigh") {
-          return b.readinessScore - a.readinessScore;
-        }
-
         if (sortMode === "name") {
-          return a.name.localeCompare(b.name);
+          return (a.project?.name ?? a.registration!.name).localeCompare(b.project?.name ?? b.registration!.name);
         }
 
-        return getDateValue(b) - getDateValue(a);
+        if (sortMode === "readinessLow" || sortMode === "readinessHigh") {
+          if (!a.project || !b.project) return Number(Boolean(b.project)) - Number(Boolean(a.project));
+          const difference = a.project.readinessScore - b.project.readinessScore;
+          return sortMode === "readinessLow" ? difference : -difference;
+        }
+
+        const date = (entry: typeof a) => entry.project ? getDateValue(entry.project) : Date.parse(entry.registration!.updatedAt) || 0;
+        return date(b) - date(a);
       });
-  }, [packageFilter, projects, query, readinessFilter, sortMode, stackFilter, t]);
+  }, [entries, packageFilter, query, readinessFilter, sortMode, stackFilter, t]);
 
   const averageReadiness = getAverageReadiness(projects);
   const lowReadinessCount = projects.filter((project) => project.readinessScore < 50).length;
@@ -434,12 +419,13 @@ export function ProjectsSection({
     (option) => option.value === readinessFilter
   );
 
-  const hasActiveFilters =
-    query.trim().length > 0 ||
-    readinessFilter !== "all" ||
-    stackFilter !== "all" ||
-    packageFilter !== "all" ||
-    sortMode !== "lastScan";
+  const activeFilterCount = [
+    readinessFilter !== "all",
+    stackFilter !== "all",
+    packageFilter !== "all",
+    sortMode !== "lastScan",
+  ].filter(Boolean).length;
+  const canResetFilters = query.trim().length > 0 || activeFilterCount > 0;
 
   function clearFilters() {
     setQuery("");
@@ -449,22 +435,21 @@ export function ProjectsSection({
     setSortMode("lastScan");
   }
 
-  if (projects.length === 0) {
+  if (entries.length === 0) {
+    if (registrations.status !== "ready") {
+      return <ProjectLoadNotice registrations={registrations} onRetry={onRetryRegistrations} />;
+    }
     return (
-      <ProjectFolderDropSurface
-        disabled={isLoading}
-        onDropProjectFolder={onDropProjectFolder}
-      >
-      {savedProjects}
+      <ProjectFolderDropSurface disabled={isLoading} onDropProjectFolder={onDropProjectFolder}>
       <section className="cf-card flex min-h-72 flex-col items-center justify-center p-8 text-center">
         <div className="mb-5 flex size-12 items-center justify-center rounded-2xl border border-neutral-800 bg-neutral-950 text-neutral-300">
           <FolderOpen size={22} />
         </div>
 
-        <h5 className="text-base font-medium text-white">{t(registeredNames.length ? "projectsPage.noActiveRead" : "projectsPage.noProjects")}</h5>
+        <h5 className="text-base font-medium text-white">{t("projectsPage.noProjects")}</h5>
 
         <p className="mt-2 max-w-md text-sm leading-6 text-neutral-500">
-          {t(registeredNames.length ? "projectsPage.registeredMetadataHint" : "projectsPage.noProjectsDescription")}
+          {t("projectsPage.noProjectsDescription")}
         </p>
 
         <Button
@@ -497,7 +482,7 @@ export function ProjectsSection({
             <WorkspaceStat
               icon={<FolderOpen size={14} />}
               label={t("projectsPage.projects")}
-              value={projects.length}
+              value={registeredCount}
             />
             <WorkspaceStat
               icon={<Gauge size={14} />}
@@ -513,103 +498,127 @@ export function ProjectsSection({
         }
       />
 
-      {savedProjects}
+      <ProjectLoadNotice registrations={registrations} onRetry={onRetryRegistrations} />
       <div className="cf-card p-4">
-        <div className="mb-3 flex min-h-9 flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2">
-            <SlidersHorizontal size={15} className="text-neutral-500" />
-            <h3 className="text-sm font-semibold text-white">{t("projectsPage.filters")}</h3>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative min-w-0 flex-[1_1_18rem]">
+            <Search
+              size={16}
+              aria-hidden="true"
+              className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-neutral-600"
+            />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={t("projectsPage.searchPlaceholder")}
+              aria-label={t("projectsPage.searchPlaceholder")}
+              className="h-11 w-full rounded-2xl border border-neutral-900 bg-black/45 pl-11 pr-4 text-sm text-white outline-none transition placeholder:text-neutral-700 hover:border-neutral-800 focus:border-white/40 focus:bg-black/70 focus:ring-4 focus:ring-white/5"
+            />
           </div>
 
-          <motion.span
-            key={filteredProjects.length}
-            initial={{ opacity: 0, y: 4 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.16 }}
-            className="cf-badge ml-auto"
-          >
-            {t("projectsPage.results", { count: filteredProjects.length })}
-          </motion.span>
+          <div className="ml-auto flex shrink-0 items-center gap-3">
+            <span role="status" className="cf-badge">
+              {t("projectsPage.results", { count: filteredProjects.length })}
+            </span>
 
-          <button
-            type="button"
-            onClick={clearFilters}
-            disabled={!hasActiveFilters}
-            tabIndex={hasActiveFilters ? 0 : -1}
-            aria-hidden={!hasActiveFilters}
-            className={[
-              "cf-invert-action inline-flex h-8 w-[128px] items-center justify-center gap-1.5 rounded-full px-3 text-xs",
-              "transition duration-200",
-              hasActiveFilters
-                ? "opacity-100"
-                : "pointer-events-none opacity-0"
-            ].join(" ")}
-          >
-            <X size={13} />
-            {t("projectsPage.clearFilters")}
-          </button>
+            <Button
+              type="button"
+              className="h-11 shrink-0 whitespace-nowrap aria-expanded:border-neutral-600"
+              aria-controls={panelId}
+              aria-expanded={filtersOpen}
+              onClick={() => setFiltersOpen((open) => !open)}
+            >
+              <SlidersHorizontal size={15} aria-hidden="true" />
+              {t("projectsPage.filters")}
+              {activeFilterCount > 0 && (
+                <span className="grid size-5 shrink-0 place-items-center rounded-full bg-neutral-200 text-[11px] font-semibold text-black">
+                  {activeFilterCount}
+                </span>
+              )}
+            </Button>
+          </div>
         </div>
 
-        <div className="relative mb-3">
-          <Search
-            size={16}
-            className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-neutral-600"
-          />
+        <AnimatePresence initial={false}>
+          {filtersOpen && (
+            <motion.div
+              id={panelId}
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: "auto", opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: reducedMotion ? 0 : 0.2, ease: [0.16, 1, 0.3, 1] }}
+              className="overflow-hidden"
+            >
+              <div className="mt-3 grid gap-2.5 rounded-2xl border border-neutral-900 bg-black/30 p-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <HorizontalSlidingSelector
+                    items={readinessOptions}
+                    activeIndex={activeReadinessIndex}
+                    getItemKey={(option) => option.value}
+                    onSelect={(option) => setReadinessFilter(option.value)}
+                    ariaLabel={t("projectsPage.readiness")}
+                    className="max-w-lg flex-[1_1_19rem]"
+                    itemClassName="h-10 px-2 text-left"
+                    renderItem={(option, isActive) => (
+                      <div className="min-w-0 px-1">
+                        <p className={[
+                          "truncate text-xs font-semibold",
+                          isActive ? "text-black" : "text-neutral-200"
+                        ].join(" ")}>
+                          {option.label}
+                        </p>
+                        <p className={[
+                          "mt-0.5 truncate text-[10px]",
+                          isActive ? "text-neutral-500" : "text-neutral-700"
+                        ].join(" ")}>
+                          {option.description}
+                        </p>
+                      </div>
+                    )}
+                  />
 
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={t("projectsPage.searchPlaceholder")}
-            className="h-11 w-full rounded-2xl border border-neutral-900 bg-black/45 pl-11 pr-4 text-sm text-white outline-none transition placeholder:text-neutral-700 hover:border-neutral-800 focus:border-white/40 focus:bg-black/70 focus:ring-4 focus:ring-white/5"
-          />
-        </div>
+                  <button
+                    type="button"
+                    onClick={clearFilters}
+                    disabled={!canResetFilters}
+                    className="cf-invert-action ml-auto inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3 text-xs disabled:pointer-events-none disabled:opacity-40"
+                  >
+                    <X size={13} aria-hidden="true" />
+                    {t("projectsPage.clearFilters")}
+                  </button>
+                </div>
 
-        <div className="grid gap-3 xl:grid-cols-[minmax(360px,1.3fr)_repeat(3,minmax(0,1fr))]">
-          <HorizontalSlidingSelector
-            items={readinessOptions}
-            activeIndex={activeReadinessIndex}
-            getItemKey={(option) => option.value}
-            onSelect={(option) => setReadinessFilter(option.value)}
-            ariaLabel={t("projectsPage.filters")}
-            itemClassName="h-12 px-2 text-left"
-            renderItem={(option, isActive) => (
-              <div className="min-w-0 px-1">
-                <p className={[
-                  "truncate text-xs font-semibold",
-                  isActive ? "text-black" : "text-neutral-200"
-                ].join(" ")}>
-                  {option.label}
-                </p>
-                <p className={[
-                  "mt-0.5 truncate text-[10px]",
-                  isActive ? "text-neutral-500" : "text-neutral-700"
-                ].join(" ")}>
-                  {option.description}
-                </p>
+                <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,220px),1fr))] gap-2.5">
+                  <CustomSelect
+                    value={stackFilter}
+                    options={stackOptions}
+                    onChange={setStackFilter}
+                    placeholder={t("projectsPage.selectFilterOption")}
+                  />
+                  <CustomSelect
+                    value={packageFilter}
+                    options={packageOptions}
+                    onChange={setPackageFilter}
+                    placeholder={t("projectsPage.selectFilterOption")}
+                  />
+                  <CustomSelect<SortMode>
+                    value={sortMode}
+                    options={localizedSortOptions}
+                    onChange={setSortMode}
+                    placeholder={t("projectsPage.selectFilterOption")}
+                  />
+                </div>
               </div>
-            )}
-          />
-
-          <CustomSelect
-            value={stackFilter}
-            options={stackOptions}
-            onChange={setStackFilter}
-          />
-
-          <CustomSelect
-            value={packageFilter}
-            options={packageOptions}
-            onChange={setPackageFilter}
-          />
-
-          <CustomSelect
-            value={sortMode}
-            options={localizedSortOptions}
-            onChange={(value) => setSortMode(value as SortMode)}
-          />
-        </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
+      {registrations.status === "ready" && registrations.data.total > entries.length && (
+        <p className="px-1 text-xs text-neutral-500">
+          {t("projectRead.limited", { shown: entries.length, count: registrations.data.total })}
+        </p>
+      )}
       <AnimatePresence mode="wait" initial={false}>
         {filteredProjects.length === 0 ? (
           <motion.div
@@ -646,9 +655,9 @@ export function ProjectsSection({
             exit={{ opacity: 0, y: -8 }}
             transition={PROJECT_CARD_TRANSITION}
           >
-            {filteredProjects.map((project, index) => (
+            {filteredProjects.map(({ project, registration }, index) => (
               <motion.div
-                key={project.id}
+                key={registration?.reference ?? project?.id}
                 initial={{ opacity: 0, y: 12 }}
                 animate={{
                   opacity: 1,
@@ -660,7 +669,7 @@ export function ProjectsSection({
                 }}
                 style={{ willChange: "opacity, transform" }}
               >
-                <ProjectCard
+                {project ? <ProjectCard
                   project={project}
                   isLoading={isLoading}
                   onOpenDetails={() => onOpenProjectDetails(project)}
@@ -668,7 +677,8 @@ export function ProjectsSection({
                   onRescan={() => onRescanProject(project)}
                   onGenerateAgents={() => onGenerateAgents(project)}
                   onCreateTaskPack={() => onCreateTaskPack(project)}
-                />
+                /> : <ProjectCard registration={registration} isLoading={isLoading}
+                  onReconnect={onRestoreProject} onRevoke={onRevokeProjectTrust} />}
               </motion.div>
             ))}
           </motion.div>

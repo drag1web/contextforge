@@ -81,7 +81,12 @@ class OwnedBackend {
       child.on("message", message => {
         if (this.#child !== child || message?.type !== "control-result") return;
         const callback = this.#pending.get(message.requestId);
-        if (callback) { this.#pending.delete(message.requestId); callback(message.ok ? null : new Error(isTaskPackFailure(message.code) ? message.code : "project_access_denied"), message.value); }
+        if (callback) {
+          this.#pending.delete(message.requestId);
+          const code = isTaskPackFailure(message.code) || message.code === "desktop_project_wrong_root"
+            ? message.code : "project_access_denied";
+          callback(message.ok ? null : new Error(code), message.value);
+        }
       });
       this.#set("ready"); return this.status();
     } catch (error) {
@@ -140,7 +145,10 @@ class OwnedBackend {
       child.send({ type, requestId, ...args }, error => { if (error) { const callback=this.#pending.get(requestId);this.#pending.delete(requestId);callback?.(new Error("desktop_disconnected")); } });
     });
   }
-  approveRootFromHost(root) { return this.#control("approve-root", { root }); }
+  prepareProjectFromHost(root, reference) { return this.#control("prepare-project", { root, reference }); }
+  completeProjectFromHost(ticket, remember) { return this.#control("complete-project", { ticket, remember }); }
+  projectTrustNameFromHost(reference) { return this.#control("project-trust-name", { reference }); }
+  revokeProjectTrustFromHost(reference) { return this.#control("revoke-project-trust", { reference }); }
   revokeRoots() { return this.#control("revoke-roots"); }
   diagnosticsFromHost() { return this.#control("diagnostics"); }
   sessionGeneration() {

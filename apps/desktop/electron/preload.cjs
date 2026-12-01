@@ -16,7 +16,9 @@ async function invokeDesktop(name, ...args) {
 }
 
 contextBridge.exposeInMainWorld("contextforge", {
-  selectProjectFolder: () => invokeDesktop("desktop:select-root"),
+  selectProjectFolder: (language) => invokeDesktop("desktop:select-root", language),
+  restoreProjectFolder: (reference, language) => invokeDesktop("desktop:restore-root", reference, language),
+  revokeProjectTrust: (reference, language) => invokeDesktop("desktop:revoke-project-trust", reference, language),
   localTaskPacks: {
     understand: (input) => invokeDesktop("desktop:task-pack-understand", input),
     preview: (input) => invokeDesktop("desktop:task-pack-preview", input),
@@ -81,6 +83,7 @@ contextBridge.exposeInMainWorld("contextforge", {
     minimize: () => ipcRenderer.send("window:minimize"),
     toggleMaximize: () => ipcRenderer.send("window:toggle-maximize"),
     close: () => ipcRenderer.send("window:close"),
-    isMaximized: () => ipcRenderer.invoke("window:is-maximized")
+    isMaximized: () => ipcRenderer.invoke("window:is-maximized"),
+    startupLayoutReady: () => ipcRenderer.invoke("window:startup-layout-ready")
   }
 });

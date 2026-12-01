@@ -1,0 +1,156 @@
+.onboarding-personalization::before {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  content: "";
+  background:
+    radial-gradient(ellipse at 78% 36%, rgb(255 255 255 / .075), transparent 44%),
+    radial-gradient(ellipse at 54% 90%, rgb(255 255 255 / .028), transparent 46%);
+}
+
+.onboarding-personalization-grid {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, .94fr);
+  align-items: center;
+  gap: clamp(2.25rem, 5.5vw, 8rem);
+  padding-block: 1.25rem clamp(1rem, 4vh, 3rem);
+}
+
+.onboarding-personalization-heading {
+  letter-spacing: -.048em;
+  text-wrap: wrap;
+  white-space: pre-line;
+}
+
+.onboarding-personalization-heading:focus {
+  outline: none;
+}
+
+.onboarding-personalization-description {
+  font-size: clamp(1rem, 1.24vw, 1.1875rem);
+  line-height: 1.65;
+}
+
+.onboarding-personalization-panel {
+  justify-self: center;
+  width: min(100%, 42.5rem);
+  padding: clamp(1.25rem, 2.7vw, 2.8125rem);
+  border: 1px solid rgb(255 255 255 / .16);
+  border-radius: 1.75rem;
+  background:
+    linear-gradient(135deg, rgb(255 255 255 / .075), transparent 54%),
+    rgb(12 12 12 / .8);
+  box-shadow: 0 25px 80px rgb(0 0 0 / .58), inset 0 1px 0 rgb(255 255 255 / .08);
+}
+
+.onboarding-personalization-icon {
+  display: grid;
+  flex: none;
+  width: 2.5rem;
+  height: 2.5rem;
+  place-items: center;
+  border: 1px solid rgb(255 255 255 / .09);
+  border-radius: .8rem;
+  background: rgb(255 255 255 / .055);
+  color: #ededed;
+}
+
+.onboarding-personalization-agents {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .625rem;
+}
+
+.onboarding-personalization-agent {
+  position: relative;
+  cursor: pointer;
+}
+
+.onboarding-personalization-agent:last-child {
+  grid-column: 1 / -1;
+}
+
+.onboarding-personalization-agent-option {
+  display: flex;
+  height: 100%;
+  min-height: 3.25rem;
+  align-items: center;
+  gap: .625rem;
+  padding: .4375rem .75rem;
+  border: 1px solid rgb(255 255 255 / .1);
+  border-radius: .875rem;
+  background: rgb(0 0 0 / .32);
+  color: #dedede;
+  font-size: .9375rem;
+  transition: background-color 200ms ease, border-color 200ms ease, color 200ms ease, box-shadow 200ms ease;
+}
+
+.onboarding-personalization-agent-option > :last-child {
+  flex: none;
+  margin-inline-start: auto;
+  opacity: 0;
+  transform: translateX(-3px) scale(.85);
+  transition: opacity 180ms ease, transform 220ms cubic-bezier(.22, 1, .36, 1);
+}
+
+.onboarding-personalization-agent:hover input:enabled + .onboarding-personalization-agent-option {
+  border-color: rgb(255 255 255 / .32);
+  background: rgb(255 255 255 / .075);
+}
+
+.onboarding-personalization-agent input:checked + .onboarding-personalization-agent-option {
+  border-color: rgb(255 255 255 / .4);
+  background: rgb(255 255 255 / .105);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / .07);
+  color: white;
+}
+
+.onboarding-personalization-agent input:checked + .onboarding-personalization-agent-option > :last-child {
+  opacity: 1;
+  transform: none;
+}
+
+.onboarding-personalization-agent input:focus-visible + .onboarding-personalization-agent-option {
+  outline: 2px solid white;
+  outline-offset: 2px;
+}
+
+.onboarding-personalization-agent input:disabled + .onboarding-personalization-agent-option {
+  cursor: not-allowed;
+  opacity: .5;
+}
+
+.onboarding-personalization-actions button {
+  min-height: 2.5rem;
+  padding-inline: .875rem;
+  white-space: nowrap;
+}
+
+@media (max-width: 950px) {
+  .onboarding-personalization-grid {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 38rem;
+    margin-inline: auto;
+  }
+
+  .onboarding-personalization-panel {
+    width: 100%;
+  }
+
+  .onboarding-personalization-header > :last-child {
+    gap: .5rem;
+  }
+
+  .onboarding-personalization-header > :last-child > :first-child > :nth-child(-n + 2) {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .onboarding-personalization button,
+  .onboarding-personalization-agent-option,
+  .onboarding-personalization-agent-option > :last-child {
+    transition-duration: 0s;
+  }
+}

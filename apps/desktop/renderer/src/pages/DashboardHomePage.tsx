@@ -25,6 +25,8 @@ import {
 import type { TFunction } from "i18next";
 
 import { WorkspacePageHeader } from "../components/layout/WorkspacePageHeader";
+import { getWorkspaceProjectEntries, ProjectLoadNotice } from "../components/projects/ProjectReadAccess";
+import type { ProjectRegistrationState } from "../types/projectRegistrations";
 import { ProjectAwarenessSummary } from "../components/projects/ProjectAwarenessPanel";
 import { localizeReadinessIssueTitle } from "../components/projects/projectDetailsI18n";
 import { Button } from "../components/ui/Button";
@@ -46,6 +48,9 @@ import {
 
 interface DashboardHomePageProps {
   projects: Project[];
+  registrations: ProjectRegistrationState;
+  onRetryRegistrations: () => void;
+  onReconnectProject: (reference: string) => void;
   taskPacks: TaskPack[];
   workflowProjection: TaskPackWorkflowProjection;
   freshnessByTaskPackId: ReadonlyMap<number, TaskPackFreshness>;
@@ -549,6 +554,9 @@ function EmptyDashboard({
 
 export function DashboardHomePage({
   projects,
+  registrations,
+  onRetryRegistrations,
+  onReconnectProject,
   taskPacks,
   workflowProjection,
   freshnessByTaskPackId,
@@ -638,15 +646,11 @@ export function DashboardHomePage({
     onOpenContextBuilder();
   }
 
-  if (projects.length === 0) {
-    return (
-      <EmptyDashboard
-        isLoading={isLoading}
-        onAddProject={onAddProject}
-        onOpenSettings={onOpenSettings}
-      />
-    );
+  if (registrations.status === "ready" && registrations.data.total === 0 && !projects.length && !recentTaskPacks.length) {
+    return <EmptyDashboard isLoading={isLoading} onAddProject={onAddProject} onOpenSettings={onOpenSettings} />;
   }
+
+  const recentProjects = getWorkspaceProjectEntries(projects, registrations).slice(0, 5);
 
   const primaryAction = primaryProject
     ? getDashboardProjectAction(primaryProject)
@@ -666,9 +670,9 @@ export function DashboardHomePage({
         headingLevel={1}
         aside={
           <div className="flex w-full min-w-0 flex-wrap items-center justify-start gap-2 xl:max-w-[420px] xl:justify-end">
-            <span className="cf-badge">
-              {t("dashboard.projectCount", { count: projects.length })}
-            </span>
+            {registrations.status === "ready" && (
+              <span className="cf-badge">{t("dashboard.projectCount", { count: registrations.data.total })}</span>
+            )}
             <span className="cf-badge">
               {t("dashboard.lastScan", { time: latestScanLabel })}
             </span>
@@ -676,7 +680,9 @@ export function DashboardHomePage({
         }
       />
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <ProjectLoadNotice registrations={registrations} onRetry={onRetryRegistrations} />
+
+      {projects.length > 0 && <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <AnimatedMetric
           label={t("dashboard.needAttention")}
           value={attentionProjects.length}
@@ -709,7 +715,7 @@ export function DashboardHomePage({
           caption={t("dashboard.readyProjectsCaption")}
           delay={motionDelay(0.15)}
         />
-      </div>
+      </div>}
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1.15fr)_minmax(360px,0.85fr)]">
         <DashboardCard
@@ -799,7 +805,9 @@ export function DashboardHomePage({
                 </button>
               </div>
             </div>
-          ) : null}
+          ) : (
+            <CompactButton onClick={onOpenProjects}>{t("dashboard.viewAllProjects")}</CompactButton>
+          )}
         </DashboardCard>
 
         <DashboardCard
@@ -974,7 +982,7 @@ export function DashboardHomePage({
                     {t("dashboard.workspaceStatus")}
                   </p>
                   <p className="mt-1 line-clamp-1 text-xs leading-5 text-neutral-400">
-                    {statusMessage}
+                    {statusMessage === t("common.statusReady") ? t("projectRead.workspaceReady") : statusMessage}
                   </p>
                 </div>
               </div>
@@ -1080,7 +1088,27 @@ export function DashboardHomePage({
 
       </div>
 
-      <motion.div
+      {recentProjects.length > 0 && (
+        <DashboardCard title={t("projectRead.recent")} delay={motionDelay(0.28)}
+          action={<CompactButton onClick={onOpenProjects}>{t("dashboard.viewAllProjects")}</CompactButton>}>
+          <ul className="divide-y divide-white/[0.055]">
+            {recentProjects.map(({ project, registration }) => (
+              <li key={registration?.reference ?? project?.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-semibold text-white">{project?.name ?? registration?.name}</p>
+                  {!project && <p className="text-xs text-neutral-500">{t("projectRead.required")}</p>}
+                </div>
+                {project ? <CompactButton onClick={() => onOpenProjectDetails(project)}>{t("dashboard.openProject")}</CompactButton>
+                  : <CompactButton disabled={isLoading} onClick={() => onReconnectProject(registration.reference)}>
+                    {t("projectRead.reconnect")}
+                  </CompactButton>}
+              </li>
+            ))}
+          </ul>
+        </DashboardCard>
+      )}
+
+      {projects.length > 0 && <motion.div
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ ...ENTER_TRANSITION, delay: motionDelay(0.3) }}
@@ -1125,7 +1153,7 @@ export function DashboardHomePage({
             ))}
           </div>
         </WorkspaceDisclosure>
-      </motion.div>
+      </motion.div>}
 
       <motion.section
         initial={{ opacity: 0, y: 8 }}

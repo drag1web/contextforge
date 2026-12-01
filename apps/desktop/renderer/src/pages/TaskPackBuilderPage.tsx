@@ -1,3 +1,4 @@
+import { localTaskPackErrorKey } from "../utils/localTaskPackErrors";
 import { LocalTaskPackContext } from "../components/taskPacks/LocalTaskPack";
 import type { LocalTaskPackAuthoring } from "../types/localTaskPacks";
 import {
@@ -3477,11 +3478,8 @@ export function TaskPackBuilderPage({
 
         setIsUnderstandingModalOpen(true);
       } catch (error) {
-        setUnderstandingError(
-          error instanceof Error
-            ? error.message
-            : t("taskUnderstanding.preflightFailed")
-        );
+        const key = localTaskPackErrorKey(error);
+        setUnderstandingError(key ? t("localTaskPack." + key) : t("taskUnderstanding.preflightFailed"));
         setActiveBuilderSection("task");
       } finally {
         setIsUnderstanding(false);

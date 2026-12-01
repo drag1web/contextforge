@@ -1,0 +1,314 @@
+.workflow-demo-main {
+  gap: .85rem;
+  font-size: .85rem;
+}
+
+.workflow-demo-panel {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: .6rem;
+  padding: .8rem;
+  border: 1px solid rgb(255 255 255 / .10);
+  border-radius: .95rem;
+  background: rgb(255 255 255 / .022);
+}
+
+.workflow-demo-panel h3,
+.workflow-demo-document dt {
+  color: #f4f4f4;
+  font-size: .85rem;
+  font-weight: 600;
+}
+
+.workflow-demo-panel-heading,
+.workflow-demo-footer,
+.workflow-demo-file-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .4rem .6rem;
+}
+
+.workflow-demo-two-columns,
+.workflow-demo-agent-rail,
+.workflow-demo-options,
+.workflow-demo-file-list,
+.workflow-demo-status-list {
+  display: grid;
+  min-width: 0;
+  gap: .55rem;
+}
+
+.workflow-demo-two-columns {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.workflow-demo-builder,
+.workflow-demo-packs {
+  grid-template-columns: minmax(0, 1.22fr) minmax(0, .78fr);
+}
+
+.workflow-demo-review {
+  grid-template-columns: minmax(0, 1.32fr) minmax(0, .85fr);
+}
+
+.workflow-demo-agent-rail {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.workflow-demo-choice,
+.workflow-demo-control,
+.workflow-demo-search,
+.workflow-demo-context-note {
+  display: inline-flex;
+  min-width: 0;
+  min-height: 2.1rem;
+  align-items: center;
+  gap: .45rem;
+  padding: .38rem .58rem;
+  border: 1px solid #2a2a2a;
+  border-radius: .65rem;
+  background: #121212;
+  color: #dedede;
+  font-size: .77rem;
+  line-height: 1.3;
+}
+
+.workflow-demo-choice {
+  min-height: 2.6rem;
+  overflow-wrap: anywhere;
+}
+
+.workflow-demo-choice svg,
+.workflow-demo-context-note > svg,
+.workflow-demo-control svg,
+.workflow-demo-search svg,
+.workflow-demo-status-list svg,
+.workflow-demo-file-list svg,
+.workflow-demo-library-title svg {
+  flex-shrink: 0;
+}
+
+.workflow-demo-choice-mark,
+.workflow-demo-context-note > .workflow-demo-note {
+  margin-inline-start: auto;
+}
+
+.workflow-demo-context-note {
+  flex-wrap: wrap;
+}
+
+.workflow-demo-note {
+  color: #bcbcbc;
+  font-size: .77rem;
+  line-height: 1.42;
+}
+
+.workflow-demo-primary,
+.workflow-demo-tabs [data-current="true"] {
+  border-color: #ececec;
+  background: #ececec;
+  color: #141414;
+  font-weight: 600;
+}
+
+.workflow-demo-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem;
+  padding: .25rem;
+  border: 1px solid rgb(255 255 255 / .09);
+  border-radius: .68rem;
+  background: #0b0b0b;
+}
+
+.workflow-demo-tabs > span {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 1.95rem;
+  align-items: center;
+  justify-content: center;
+  gap: .35rem;
+  padding: .3rem .55rem;
+  border-radius: .45rem;
+  color: #bfbfbf;
+  font-size: .77rem;
+}
+
+.workflow-demo-editor-body,
+.workflow-demo-code {
+  min-width: 0;
+  padding: .68rem;
+  border: 1px solid rgb(255 255 255 / .09);
+  border-radius: .65rem;
+  background: #0b0b0b;
+  color: #e1e1e1;
+}
+
+.workflow-demo-typing {
+  display: grid;
+  min-height: 5.45rem;
+  margin-top: .45rem;
+  line-height: 1.55;
+}
+
+.workflow-demo-typing > p {
+  grid-area: 1 / 1;
+}
+
+.workflow-demo-caret {
+  display: inline-block;
+  width: 1px;
+  height: .85em;
+  margin-inline-start: .12rem;
+  background: #e5e5e5;
+}
+
+.workflow-demo-status-list {
+  gap: 0;
+}
+
+.workflow-demo-status-list > div {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .25rem .4rem;
+  padding: .5rem 0;
+  border-top: 1px solid rgb(255 255 255 / .085);
+}
+
+.workflow-demo-status-list dt {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  font-size: .8rem;
+  font-weight: 500;
+}
+
+.workflow-demo-status-list dd {
+  color: #bababa;
+  font-size: .75rem;
+}
+
+.workflow-demo-footer {
+  padding-inline: .2rem;
+}
+
+.workflow-demo-file-list {
+  gap: 0;
+}
+
+.workflow-demo-file-list li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: .5rem;
+  padding: .54rem 0;
+  border-top: 1px solid rgb(255 255 255 / .08);
+}
+
+.workflow-demo-file-list li > svg {
+  margin-top: .21rem;
+}
+
+.workflow-demo-file-heading > code {
+  overflow-wrap: anywhere;
+  color: #f0f0f0;
+  font-size: .75rem;
+}
+
+.workflow-demo-role {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  padding: .2rem .45rem;
+  border: 1px solid rgb(255 255 255 / .12);
+  border-radius: 1rem;
+  color: #cfcfcf;
+  font-size: .69rem;
+  line-height: 1.3;
+}
+
+.workflow-demo-role[data-change="true"] {
+  border-color: rgb(255 255 255 / .32);
+  background: rgb(255 255 255 / .07);
+  color: #fff;
+}
+
+.workflow-demo-code > code {
+  color: #bfbfbf;
+  font-size: .72rem;
+  overflow-wrap: anywhere;
+}
+
+.workflow-demo-code > pre {
+  margin-top: .5rem;
+  padding-top: .5rem;
+  border-top: 1px solid rgb(255 255 255 / .08);
+  color: #e0e0e0;
+  font-size: .76rem;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.workflow-demo-document dl > div {
+  padding: .36rem 0;
+  border-top: 1px solid rgb(255 255 255 / .08);
+}
+
+.workflow-demo-document dd {
+  margin-top: .13rem;
+}
+
+.workflow-demo-actions {
+  display: flex;
+  min-height: 2.1rem;
+  flex-wrap: wrap;
+  gap: .45rem;
+}
+
+.workflow-demo-search {
+  background: #0a0a0a;
+  color: #bcbcbc;
+}
+
+.workflow-demo-library-entry {
+  display: grid;
+  justify-items: start;
+  gap: .6rem;
+  padding: .6rem;
+  border: 1px solid rgb(255 255 255 / .11);
+  border-radius: .73rem;
+  background: #121212;
+}
+
+.workflow-demo-library-title {
+  display: flex;
+  align-items: flex-start;
+  gap: .45rem;
+}
+
+.workflow-demo-library-title > svg {
+  margin-top: .15rem;
+}
+
+@container (max-width: 790px) {
+  .workflow-demo-agent-rail {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 480px) {
+  .workflow-demo-two-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .workflow-demo-agent-rail {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

@@ -3,6 +3,7 @@ import { SqliteStorageError } from "../storage/sqliteWriter.js";
 
 // Only the held Electron child IPC channel initializes this process.
 if (!process.send || !process.connected) throw new Error("desktop_parent_required");
+const validTicket = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
 let initialized = false, closing = false;
 const analyses = new Map<string, AbortController>();
 let server: Awaited<ReturnType<typeof import("./ownedServer.js")["startOwnedServer"]>> | undefined;
@@ -37,7 +38,20 @@ process.on("message", async (message: unknown) => {
       const signal = controller && AbortSignal.any([controller.signal, AbortSignal.timeout(6200)]);
       try {
         let value: unknown;
-        if (input.type === "approve-root" && typeof input.root === "string") value = await server.approve(input.root);
+        if (input.type === "prepare-project" && typeof input.root === "string" &&
+            (input.reference === undefined || validTicket(input.reference))) {
+          value = await server.prepareProject(input.root, input.reference);
+        }
+        else if (input.type === "complete-project" && validTicket(input.ticket) && typeof input.remember === "boolean") {
+          value = await server.completeProject(input.ticket, input.remember);
+        }
+        else if (input.type === "project-trust-name" && validTicket(input.reference)) {
+          value = await server.projectName(input.reference);
+        }
+        else if (input.type === "revoke-project-trust" && validTicket(input.reference)) {
+          await server.revokeProjectTrust(input.reference);
+          for (const controller of analyses.values()) controller.abort();
+        }
         else if (input.type === "revoke-roots") {
           server.revoke();
           for (const controller of analyses.values()) controller.abort();
@@ -56,7 +70,9 @@ process.on("message", async (message: unknown) => {
         if (signal?.aborted) throw new LocalTaskPackError("task_pack_timeout");
         if (process.connected) process.send?.({ type: "control-result", requestId: input.requestId, ok: true, value });
       } catch (error) {
-        const code = error instanceof LocalTaskPackError ? error.code : undefined;
+        const code = error instanceof LocalTaskPackError ? error.code :
+          input.type === "prepare-project" && error instanceof Error && error.message === "desktop_project_wrong_root"
+            ? error.message : undefined;
         if (process.connected) process.send?.({ type: "control-result", requestId: input.requestId, ok: false, code });
       } finally { if (controller) analyses.delete(input.requestId); }
     } else throw new Error("invalid_message");

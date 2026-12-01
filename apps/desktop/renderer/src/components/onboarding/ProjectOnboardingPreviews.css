@@ -1,0 +1,260 @@
+.project-lesson-main {
+  gap: .95rem;
+}
+
+.project-lesson-muted {
+  color: #b5b5b5;
+  font-size: .76rem;
+  line-height: 1.4;
+}
+
+.project-lesson-control,
+.project-lesson-search {
+  display: inline-flex;
+  min-block-size: 2rem;
+  min-width: 0;
+  align-items: center;
+  justify-content: center;
+  gap: .42rem;
+  padding: .35rem .62rem;
+  border: 1px solid rgb(255 255 255 / .11);
+  border-radius: .68rem;
+  background: #121212;
+  color: #e2e2e2;
+  font-size: .77rem;
+  line-height: 1.3;
+}
+
+.project-lesson-primary {
+  border-color: #ececec;
+  background: #ececec;
+  color: #131313;
+  font-weight: 600;
+}
+
+.project-lesson-search {
+  flex: 1 1 12rem;
+  justify-content: flex-start;
+  background: #0a0a0a;
+  color: #b5b5b5;
+}
+
+.project-lesson-filters,
+.project-lesson-project-card,
+.project-lesson-summary-tile,
+.project-lesson-readiness-score,
+.project-lesson-check-list {
+  border: 1px solid rgb(255 255 255 / .1);
+  border-radius: .95rem;
+  background: rgb(255 255 255 / .022);
+}
+
+.project-lesson-filters {
+  display: grid;
+  gap: .65rem;
+  padding: .7rem;
+}
+
+.project-lesson-filter-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .55rem;
+}
+
+.project-lesson-filter-panel {
+  display: grid;
+  gap: .55rem;
+  padding-top: .65rem;
+  border-top: 1px solid rgb(255 255 255 / .085);
+}
+
+.project-lesson-segments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .24rem;
+  padding: .24rem;
+  border: 1px solid rgb(255 255 255 / .085);
+  border-radius: .65rem;
+  background: #0b0b0b;
+}
+
+.project-lesson-segments > span {
+  display: flex;
+  flex: 1 1 auto;
+  justify-content: center;
+  align-items: center;
+  gap: .4rem;
+  padding: .35rem .48rem;
+  border-radius: .42rem;
+  color: #bdbdbd;
+  font-size: .77rem;
+}
+
+.project-lesson-segments > [data-selected="true"] {
+  background: #ebebeb;
+  color: #111;
+  font-weight: 600;
+}
+
+.project-lesson-dropdowns,
+.project-lesson-cards,
+.project-lesson-summary,
+.project-lesson-check-groups {
+  display: grid;
+  gap: .6rem;
+  min-width: 0;
+}
+
+.project-lesson-dropdowns {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.project-lesson-dropdowns > span {
+  justify-content: space-between;
+}
+
+.project-lesson-project-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr) minmax(7rem, auto);
+  min-block-size: 5.25rem;
+  align-items: center;
+  gap: clamp(.6rem, 1.7cqw, 1.05rem);
+  padding: .7rem .8rem;
+  background: linear-gradient(145deg, rgb(255 255 255 / .045), rgb(255 255 255 / .014));
+}
+
+.project-lesson-project-info {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: .6rem;
+}
+
+.project-lesson-project-score,
+.project-lesson-scan-result {
+  font-size: .8rem;
+}
+
+.project-lesson-track {
+  height: .3rem;
+  overflow: hidden;
+  border-radius: 1rem;
+  background: #2c2c2c;
+}
+
+.project-lesson-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #e2e2e2;
+  transform-origin: left;
+}
+
+.project-lesson-project-actions {
+  display: grid;
+  justify-items: end;
+  gap: .3rem;
+}
+
+.project-lesson-scan-result {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  color: #cfcfcf;
+}
+
+.project-lesson-summary {
+  grid-template-columns: minmax(4.4rem, .75fr) minmax(4.4rem, .75fr) minmax(0, 1.5fr);
+}
+
+.project-lesson-summary-tile,
+.project-lesson-readiness-score {
+  padding: .6rem .72rem;
+}
+
+.project-lesson-summary-tile {
+  display: grid;
+  gap: .1rem;
+}
+
+.project-lesson-summary-tile > :last-child,
+.project-lesson-readiness-score [data-demo-score] {
+  font-size: 1.25rem;
+  line-height: 1;
+}
+
+.project-lesson-check-groups {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.project-lesson-check-list {
+  min-width: 0;
+  padding: .62rem .68rem;
+}
+
+.project-lesson-check-list h4 {
+  padding-bottom: .28rem;
+  color: #f0f0f0;
+  font-size: .85rem;
+  font-weight: 600;
+}
+
+.project-lesson-check-list li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: .45rem;
+  padding: .4rem 0;
+  border-top: 1px solid rgb(255 255 255 / .075);
+  color: #e9e9e9;
+  font-size: .79rem;
+  line-height: 1.28;
+}
+
+.project-lesson-check-list li svg {
+  margin-top: .04rem;
+}
+
+.project-lesson-points {
+  color: #b5b5b5;
+  font-size: .74rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.project-lesson-more {
+  padding-inline-start: 1.35rem;
+}
+
+@media (min-width: 1061px) {
+  [data-onboarding-lesson="5"] .onboarding-lesson-heading {
+    width: calc(100% + min(3.5rem, 2.7vw));
+  }
+}
+
+@container (max-width: 570px) {
+  .project-lesson-project-card {
+    grid-template-columns: minmax(0, 1fr) minmax(0, .9fr);
+  }
+
+  .project-lesson-project-actions {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: .45rem;
+  }
+}
+
+@container (max-width: 470px) {
+  .project-lesson-check-groups {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .project-lesson-readiness-score {
+    grid-column: 1 / -1;
+  }
+
+  .project-lesson-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

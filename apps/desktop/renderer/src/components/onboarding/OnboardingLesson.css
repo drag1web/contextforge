@@ -1,0 +1,79 @@
+.onboarding-lesson::before {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  content: "";
+  background: radial-gradient(ellipse at 75% 40%, rgb(255 255 255 / .07), transparent 53%);
+}
+
+.onboarding-lesson-grid {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, .84fr) minmax(0, 1.26fr);
+  align-items: center;
+  gap: clamp(2rem, 4.3vw, 6rem);
+  padding-block: 1rem clamp(1rem, 4vh, 3rem);
+}
+
+.onboarding-lesson-heading {
+  display: flex;
+  align-items: end;
+  min-block-size: 2lh;
+  letter-spacing: -.048em;
+}
+
+.onboarding-lesson-heading:focus {
+  outline: none;
+}
+
+.onboarding-lesson-description {
+  min-block-size: 3lh;
+  font-size: clamp(1rem, 1.24vw, 1.1875rem);
+  line-height: 1.65;
+}
+
+.onboarding-lesson-feature-icon {
+  display: grid;
+  flex: none;
+  width: 2.5rem;
+  height: 2.5rem;
+  place-items: center;
+  border: 1px solid rgb(255 255 255 / .09);
+  border-radius: .8rem;
+  background: rgb(255 255 255 / .055);
+}
+
+.onboarding-lesson-actions button {
+  min-block-size: 2.85rem;
+  padding-inline: clamp(.75rem, 1.12vw, 1.25rem);
+  white-space: nowrap;
+}
+
+@media (max-width: 1060px) {
+  .onboarding-lesson-grid {
+    grid-template-columns: minmax(0, 1fr);
+    width: min(100%, 56rem);
+    margin-inline: auto;
+  }
+
+  .onboarding-lesson-heading,
+  .onboarding-lesson-description {
+    min-block-size: auto;
+  }
+}
+
+@media (max-width: 950px) {
+  .onboarding-lesson-header > :last-child {
+    gap: .5rem;
+  }
+
+  .onboarding-lesson-header > :last-child > :first-child > :nth-child(-n + 2) {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .onboarding-lesson-actions button {
+    transition-duration: 0s;
+  }
+}

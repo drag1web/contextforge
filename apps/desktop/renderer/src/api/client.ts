@@ -49,6 +49,7 @@ import type {
   TaskUnderstandingResponse,
   UpdateAppSettingsInput,
 } from "../types";
+import type { ProjectRegistrations } from "../types/projectRegistrations";
 import { parseTaskPackWorkflowIndex } from "../utils/taskPackWorkflowIndex";
 import { assertTaskPackRevisionReadId, parseTaskPackRevisionHistoryResponse,
   parseTaskPackRevisionDetailResponse } from "../utils/taskPackRevisionHistory";
@@ -172,9 +173,9 @@ export async function getProjects(): Promise<Project[]> {
   return data.projects;
 }
 
-export async function getRegisteredProjectNames(): Promise<string[]> {
-  const data = await request<{ ok: true; projects: string[] }>("/projects/registered");
-  return data.projects;
+export async function getWorkspaceProjects(): Promise<{ projects: Project[]; registrations: ProjectRegistrations }> {
+  const { projects, registrations } = await request<{ ok: true; projects: Project[]; registrations: ProjectRegistrations }>("/projects");
+  return { projects, registrations };
 }
 
 export async function addProject(localPath: string): Promise<Project> {

@@ -17,6 +17,8 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { Project, TaskPack } from "../types";
+import type { ProjectRegistration } from "../types/projectRegistrations";
+import { ProjectAccessSettings } from "../components/projects/ProjectReadAccess";
 import { GitContextCard } from "../components/projects/GitContextCard";
 import { GitDiffSummaryCard } from "../components/projects/GitDiffSummaryCard";
 import {
@@ -35,6 +37,9 @@ import {
 
 interface ProjectDetailsPageProps {
   project: Project;
+  registration?: ProjectRegistration;
+  onReconnect: (reference: string) => void;
+  onRevokeProjectTrust: (reference: string) => void;
   isLoading: boolean;
   onBack: () => void;
   onRescan: (project: Project) => void;
@@ -182,6 +187,9 @@ function ProjectProfile({ project }: { project: Project }) {
 
 export function ProjectDetailsPage({
   project,
+  registration,
+  onReconnect,
+  onRevokeProjectTrust,
   isLoading,
   onBack,
   onRescan,
@@ -435,6 +443,8 @@ export function ProjectDetailsPage({
 
       {activeView === "overview" && (
         <div className="space-y-4">
+          {registration && <ProjectAccessSettings registration={registration} disabled={isLoading}
+            onReconnect={onReconnect} onRevoke={onRevokeProjectTrust} />}
           <div className="grid gap-4 xl:grid-cols-[minmax(0,1.08fr)_minmax(340px,0.92fr)]">
             <section className="rounded-[1.5rem] border border-neutral-900 bg-black/25 p-5">
               <div className="mb-5 flex flex-wrap items-start justify-between gap-3">

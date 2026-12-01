@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Archive, ArchiveRestore, Download } from "lucide-react";
+import { localTaskPackErrorKey } from "../../utils/localTaskPackErrors";
 import { Modal } from "../ui/Modal";
 import { Button } from "../ui/Button";
 import { TaskPackWorkspaceHeader, type TaskPackWorkspaceView } from "./TaskPackWorkspaceHeader";
@@ -16,19 +17,7 @@ import type { LocalSavedDocument, LocalTaskPackAuthoring, LocalTaskPackDocument,
 const maxFiles = 6;
 const maxBytes = 16_384;
 const noCandidates: LocalTaskPackSource[] = [];
-const errorKeys: Record<string, string> = {
-  task_pack_invalid: "invalid",
-  task_pack_source_unavailable: "readUnavailable",
-  task_pack_source_sensitive: "sensitive",
-  task_pack_stale: "stale",
-  task_pack_busy: "busy",
-  task_pack_save_failed: "saveFailed",
-  task_pack_saved_unavailable: "openFailed",
-  task_pack_export_destination: "exportDestination",
-  task_pack_export_failed: "exportFailed",
-};
-const errorKey = (error: unknown, fallback: string) =>
-  error instanceof Error ? errorKeys[error.message] ?? fallback : fallback;
+const errorKey = (error: unknown, fallback: string) => localTaskPackErrorKey(error) ?? fallback;
 
 function ReviewedDocument({ document }: { document: LocalTaskPackDocument }) {
   const { t } = useTranslation();
@@ -77,7 +66,7 @@ export function LocalTaskPackContext({ projectId, title, description, authoring,
       setReview(null);
       setBusy(null);
       onPending(false);
-      setNotice({ key: "readUnavailable", error: true });
+      setNotice({ key: "projectAccessRequired", error: true });
     });
     return () => { revision.current++; pending.current = false; attempted.current = false; detach?.(); };
   }, [onPending]);

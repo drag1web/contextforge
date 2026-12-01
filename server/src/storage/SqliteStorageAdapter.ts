@@ -687,9 +687,10 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   @sqliteOperation
-  async listRegisteredProjectNames(): Promise<string[]> {
-    const rows = await this.getAll<{ name: string }>("SELECT name FROM projects ORDER BY updated_at DESC, id DESC LIMIT 100;");
-    return rows.map(row => row.name.slice(0, 128));
+  async listRegisteredProjects() {
+    return this.getAll<{ id: number; name: string; updatedAt: string; localPath: string }>(
+      "SELECT id, name, updated_at AS updatedAt, local_path AS localPath FROM projects ORDER BY updated_at DESC, id DESC;",
+    );
   }
 
   @sqliteOperation

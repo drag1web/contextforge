@@ -1,6 +1,7 @@
 import express from "express";
 import path from "node:path";
-import { randomInt } from "node:crypto";
+import fs from "node:fs/promises";
+import { createHash, createHmac, randomInt, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { allowedRequest } from "../../../packages/shared/src/desktopTransport.cjs";
 import { scanAdmittedProject, type ProjectScanResult, type ScannedProject } from "../scanner/projectScanner.js";
@@ -19,7 +20,7 @@ import type { AppSettings } from "../settings/settingsService.js";
 import { SqliteStorageAdapter } from "../storage/SqliteStorageAdapter.js";
 import { runSqliteOperation } from "../storage/sqliteOperationQueue.js";
 import { SqliteStorageError } from "../storage/sqliteWriter.js";
-import sourceFs, { createProjectAccess, snapshotFiles, sourceSnapshotIdentity } from "./projectAccess.js";
+import sourceFs, { createProjectAccess, snapshotFiles, sourceSnapshotIdentity, type ProjectRootIdentity } from "./projectAccess.js";
 
 const denied = () => ({ ok: false, code: "desktop_access_denied", message: "Project READ access is unavailable" });
 const unavailable = () => ({ ok: false, code: "desktop_operation_denied", message: "Operation unavailable in the READ development session" });
@@ -50,8 +51,48 @@ interface SessionProject extends ScannedProject {
   id: number;
   createdAt: string;
   updatedAt: string;
-  lastScanAt: string;
+  lastScanAt: string | null;
 }
+
+const projectLimit = 24;
+const trustSettingsKey = "desktop_project_trust_v1";
+const savedTrustRoots = z.array(z.tuple([id, z.object({
+  root: z.string().min(1).max(32_767),
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/u),
+}).strict()])).max(projectLimit);
+const storedTrust = z.object({
+  profile: z.string().regex(/^[a-f0-9]{64}$/u),
+  roots: savedTrustRoots,
+}).strict();
+// Registration keys merge legacy spellings for display and reuse only. READ still
+// requires native consent or a saved decision with a matching physical fingerprint.
+function registrationRootKey(localPath: string) {
+  if (!path.isAbsolute(localPath) || localPath.includes("\0") ||
+      localPath.split(/[\\/]/u).includes("..")) return null;
+  const root = path.resolve(localPath);
+  return process.platform === "win32" ? root.toLowerCase() : root;
+}
+
+type RegisteredProject = Awaited<ReturnType<SqliteStorageAdapter["listRegisteredProjects"]>>[number];
+function groupRegistrations(registrations: RegisteredProject[]) {
+  const groups = new Map<string, RegisteredProject[]>();
+  for (const row of registrations) {
+    const key = registrationRootKey(row.localPath) ?? "registration:" + row.id;
+    const group = groups.get(key);
+    if (group) group.push(row);
+    else groups.set(key, [row]);
+  }
+  return groups;
+}
+
+type PendingProject = {
+  ticket: string;
+  identity: ProjectRootIdentity;
+  storageId?: number;
+  registrationIds: number[];
+  expiresAt: number;
+  generation: number;
+};
 
 // Defaults for the existing shell. Provider credentials and engine authority
 // are never part of the writable preference document.
@@ -112,8 +153,16 @@ export async function startOwnedServer(init: { credential: string; instance: str
     return project && storageId !== undefined ? { name: project.name, localPath: project.localPath, storageId } : undefined;
   }, Date.now, taskAnalysis.selection);
   let generation = 0;
+  let profileIdentity: string;
+  let trusted = new Map<number, ProjectRootIdentity>();
+  let pendingProject: PendingProject | undefined;
+  let changingTrust = false;
+  // Registration references are scoped to this backend, and carry no READ authority.
+  const registrationReference = (storageId: number) => createHmac("sha256", init.credential)
+    .update("project-registration:" + storageId).digest("hex");
   function revoke() {
     generation++;
+    pendingProject = undefined;
     access.revoke();
     projects.clear();
     durableIds.clear();
@@ -125,45 +174,190 @@ export async function startOwnedServer(init: { credential: string; instance: str
     if (!project) throw new Error("desktop_project_denied");
     return project;
   }
-  async function inspect(root: string, previous?: SessionProject, persistMetadata = false) {
+  async function inspect(root: string, previous?: SessionProject, registration?: "new" | number) {
     const epoch = generation;
     const { project } = await access.run<ProjectScanResult>(root, () => scanAdmittedProject(root, sourceFs));
     if (epoch !== generation) throw new Error("desktop_project_denied");
-    let durableId: number | undefined;
-    if (persistMetadata) {
+    let durableId = typeof registration === "number" ? registration : undefined;
+    if (registration === "new") {
       // Only the native host consent operation reaches this write. The renderer
       // still sees a session identifier, and reopening the DB restores no grant.
       durableId = (await db.upsertScannedProject(project)).id;
       if (epoch !== generation) throw new Error("desktop_project_denied");
     }
     const time = new Date().toISOString();
-    let key = previous?.id;
-    if (key === undefined) {
-      do { key = randomInt(1, 2 ** 47); } while (projects.has(key));
-    }
+    const key = previous?.id ?? newSessionId();
     const row = { ...project, id: key, createdAt: previous?.createdAt ?? time, updatedAt: time, lastScanAt: time };
     projects.set(row.id, row);
     if (durableId !== undefined) durableIds.set(key, durableId);
     return row;
   }
-  async function approve(root: string) {
-    const canonical = await access.approve(root);
-    if (init.localProfile) {
-      const storage = storageDirectory.toLowerCase() + path.sep;
-      const project = canonical.toLowerCase().replace(/[\\/]+$/u, "") + path.sep;
-      if (storage.startsWith(project) || project.startsWith(storage)) {
-        access.remove(canonical);
-        throw new Error("desktop_project_denied");
+  function newSessionId() {
+    let key: number;
+    do { key = randomInt(1, 2 ** 47); } while (projects.has(key));
+    return key;
+  }
+
+  function checkStorageOverlap(root: string) {
+    const contains = (parent: string, child: string) => {
+      const relative = path.relative(parent, child);
+      return relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+    };
+    if (contains(root, storageDirectory) || contains(storageDirectory, root)) {
+      throw new Error("desktop_project_denied");
+    }
+  }
+
+  function registrationOf(reference: string, registrations: RegisteredProject[]) {
+    const registration = registrations.find(({ id }) => registrationReference(id) === reference);
+    if (!registration) throw new Error("desktop_project_unavailable");
+    return registration;
+  }
+
+  async function prepareProject(root: string, reference?: string) {
+    pendingProject = undefined;
+    const epoch = generation;
+    const registrations = await db.listRegisteredProjects();
+    const requested = reference ? registrationOf(reference, registrations) : undefined;
+    if (requested && path.relative(requested.localPath, root) !== "") {
+      throw new Error("desktop_project_wrong_root");
+    }
+    checkStorageOverlap(root);
+    const identity = await access.identifyRoot(root);
+    const key = registrationRootKey(identity.root);
+    const sameRoot = key ? groupRegistrations(registrations).get(key) ?? [] : [];
+    const existing = [...projects.values()].find(project => path.relative(project.localPath, identity.root) === "");
+    const activeId = existing && durableIds.get(existing.id);
+    const storageId = activeId ?? requested?.id ?? sameRoot.find(row => trusted.has(row.id))?.id ?? sameRoot[0]?.id;
+    if (epoch !== generation) throw new Error("desktop_project_denied");
+    pendingProject = { ticket: randomBytes(32).toString("hex"), identity, storageId,
+      registrationIds: sameRoot.map(row => row.id), expiresAt: Date.now() + 5 * 60_000, generation: epoch };
+    return pendingProject.ticket;
+  }
+
+  async function changeTrust(next: Map<number, ProjectRootIdentity>) {
+    if (next.size === trusted.size && [...next].every(([id, identity]) => trusted.get(id) === identity)) return;
+    await db.setSettingValue(trustSettingsKey, { profile: profileIdentity, roots: [...next] });
+    trusted = next;
+  }
+
+  async function completeProject(ticket: string, remember: boolean) {
+    const pending = pendingProject;
+    pendingProject = undefined;
+    if (changingTrust || !pending || pending.ticket !== ticket || pending.generation !== generation ||
+        Date.now() >= pending.expiresAt) throw new Error("desktop_project_denied");
+    changingTrust = true;
+    const { identity } = pending;
+    const existing = [...projects.values()].find(project => path.relative(project.localPath, identity.root) === "");
+    let published: SessionProject | undefined;
+    try {
+      if (!existing && projects.size >= projectLimit) throw new Error("desktop_project_limit");
+      const nextTrust = new Map(trusted);
+      for (const id of pending.registrationIds) nextTrust.delete(id);
+      if (remember && nextTrust.size >= projectLimit) {
+        throw new Error("desktop_project_limit");
+      }
+      const root = await access.approve(identity.root, identity);
+      published = await inspect(root, existing, pending.storageId ?? "new");
+      const storageId = durableIds.get(published.id);
+      if (storageId === undefined || pending.generation !== generation) throw new Error("desktop_project_denied");
+      if (remember) nextTrust.set(storageId, identity);
+      await changeTrust(nextTrust);
+      if (pending.generation !== generation) throw new Error("desktop_project_denied");
+      return published;
+    } catch (error) {
+      access.remove(identity.root);
+      const key = published?.id ?? existing?.id;
+      if (key !== undefined) { projects.delete(key); durableIds.delete(key); }
+      throw error;
+    } finally { changingTrust = false; }
+  }
+
+  async function revokeProjectTrust(reference: string) {
+    if (changingTrust) throw new Error("desktop_project_unavailable");
+    changingTrust = true;
+    try {
+      const registrations = await db.listRegisteredProjects();
+      const registration = registrationOf(reference, registrations);
+      const key = registrationRootKey(registration.localPath);
+      const siblings = key ? groupRegistrations(registrations).get(key) ?? [] : [registration];
+      const siblingIds = new Set(siblings.map(row => row.id));
+      const nextTrust = new Map(trusted);
+      for (const row of siblings) nextTrust.delete(row.id);
+      if (nextTrust.size === trusted.size) throw new Error("desktop_project_unavailable");
+
+      generation++;
+      pendingProject = undefined;
+      for (const storageId of siblingIds) {
+        const decision = trusted.get(storageId);
+        if (decision) access.remove(decision.root);
+      }
+      for (const [sessionId, storageId] of durableIds) {
+        if (!siblingIds.has(storageId)) continue;
+        const project = projects.get(sessionId);
+        if (project) access.remove(project.localPath);
+        projects.delete(sessionId);
+        durableIds.delete(sessionId);
+      }
+      taskPacks.clear();
+      taskAnalysis.clear();
+      await changeTrust(nextTrust);
+    } finally { changingTrust = false; }
+  }
+
+  async function restoreTrustedProjects() {
+    const stat = await fs.lstat(storageDirectory, { bigint: true });
+    const directory = process.platform === "win32" ? storageDirectory.toLowerCase() : storageDirectory;
+    profileIdentity = createHash("sha256")
+      .update(JSON.stringify([directory, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)])).digest("hex");
+    const saved = storedTrust.safeParse(await db.getSettingValue<unknown>(trustSettingsKey, null));
+    if (!saved.success || saved.data.profile !== profileIdentity) return;
+    trusted = new Map(saved.data.roots);
+    // Bounded Windows path checks. Saved scan data supplies the card at startup.
+    // No source inventory or file acquisition occurs until a project operation.
+    const groups = [...groupRegistrations(await db.listRegisteredProjects()).values()]
+      .map(rows => rows.filter(row => trusted.has(row.id))).filter(rows => rows.length > 0);
+    async function restoreGroup(rows: RegisteredProject[]) {
+      for (const row of rows) {
+        const identity = trusted.get(row.id);
+        if (!identity || path.relative(row.localPath, identity.root) !== "") continue;
+        let root: string;
+        try {
+          checkStorageOverlap(identity.root);
+          root = await access.approve(identity.root, identity);
+        } catch { continue; }
+        const registration = await db.getProjectById(row.id);
+        if (!registration) { access.remove(root); continue; }
+        const sessionId = newSessionId();
+        projects.set(sessionId, { ...registration, id: sessionId, localPath: root });
+        durableIds.set(sessionId, row.id);
+        return;
       }
     }
-    const existing = [...projects.values()].find(p => p.localPath === canonical);
-    if (!existing && projects.size >= 24) { revoke(); throw new Error("desktop_project_limit"); }
-    try { return await inspect(canonical, existing, true); }
-    catch (error) {
-      access.remove(canonical);
-      if (existing) { projects.delete(existing.id); durableIds.delete(existing.id); }
-      throw error;
+    for (let offset = 0; offset < groups.length; offset += 4) {
+      await Promise.allSettled(groups.slice(offset, offset + 4).map(restoreGroup));
     }
+  }
+
+  async function activeProjects() {
+    const active = await Promise.all([...projects.values()].map(async project =>
+      await access.isApproved(project.localPath) && projects.get(project.id) === project ? project : null));
+    return active.filter(project => project !== null);
+  }
+
+  async function workspaceProjects() {
+    const projects = await activeProjects();
+    const groups = groupRegistrations(await db.listRegisteredProjects());
+    const sessionIds = new Map(projects.map(project => [durableIds.get(project.id), project.id]));
+    const registrations = [...groups.values()].slice(0, 100).map(rows => {
+      const { id, name, updatedAt } = rows.find(row => sessionIds.has(row.id)) ??
+        rows.find(row => trusted.has(row.id)) ?? rows[0]!;
+      return {
+        reference: registrationReference(id), name: name.slice(0, 128), updatedAt,
+        activeProjectId: sessionIds.get(id) ?? null, trusted: rows.some(row => trusted.has(row.id)),
+      };
+    });
+    return { projects, registrations: { total: groups.size, projects: registrations } };
   }
 
   const app = express();
@@ -180,13 +374,11 @@ export async function startOwnedServer(init: { credential: string; instance: str
     next();
   });
   app.get("/api/projects", async (_req, res) => {
-    const visible = await Promise.all([...projects.values()].map(async project =>
-      await access.isApproved(project.localPath) && projects.get(project.id) === project ? project : null));
-    res.json({ ok: true, projects: visible.filter(project => project !== null) });
+    res.json({ ok: true, ...await workspaceProjects() });
   });
   app.get("/api/projects/registered", async (_req, res) => {
-    if (!init.localProfile) return res.status(403).json(unavailable());
-    res.json({ ok: true, projects: await db.listRegisteredProjectNames() });
+    const { registrations } = await workspaceProjects();
+    res.json({ ok: true, ...registrations });
   });
 
   async function readPreferences() {
@@ -412,6 +604,7 @@ export async function startOwnedServer(init: { credential: string; instance: str
     try {
       // No listener or signed readiness exists until lease and migration finish.
       await db.ensureSchema();
+      await restoreTrustedProjects();
       return await new Promise<ReturnType<typeof app.listen>>((resolve, reject) => {
         const candidate = app.listen(0, "127.0.0.1", () => resolve(candidate));
         candidate.once("error", reject);
@@ -432,6 +625,8 @@ export async function startOwnedServer(init: { credential: string; instance: str
     try { await new Promise<void>(resolve => server.close(() => resolve())); }
     finally { await db.close(); }
   }
-  return Object.freeze({ port: address.port, approve, revoke, close, taskPacks, taskAnalysis });
+  return Object.freeze({ port: address.port, prepareProject, completeProject, revokeProjectTrust,
+    projectName: async (reference: string) => registrationOf(reference, await db.listRegisteredProjects()).name.slice(0, 128),
+    revoke, close, taskPacks, taskAnalysis });
 }
 
