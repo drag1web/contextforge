@@ -1,4 +1,5 @@
 import { isSecretLikePath } from "../selection/safetyPolicy.js";
+import { isEnvironmentTemplateName, packageManagerForLockFile } from "../scanner/scannerFileEvidence.js";
 import native from "node:fs/promises";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
@@ -89,6 +90,7 @@ interface Snapshot {
   files: Map<string, Buffer>; bytes: number; deadline: number; signal?: AbortSignal; selected?: ReadonlySet<string>;
   omitted: { protected: number; oversized: number; unsupported: number; traversalBound: boolean };
   stats: Map<string, Stats>; directories: Map<string, Dirent<string>[]>;
+  scannerMetadataCandidates: string[];
 }
 const current = new AsyncLocalStorage<Snapshot>();
 const counts = { inventories: 0, reads: 0, opens: 0 };
@@ -125,8 +127,7 @@ async function context(file: string): Promise<{ snapshot: Snapshot; relative: st
   activeSnapshot(snapshot);
   return { snapshot, relative: relativePath(snapshot.root, file) };
 }
-async function fileFresh(snapshot: Snapshot, relative: string): Promise<void> {
-  const captured = snapshot.stats.get(relative);
+async function fileFresh(snapshot: Snapshot, relative: string, captured = snapshot.stats.get(relative)): Promise<void> {
   if (!captured) denied();
   try {
     const name = path.join(snapshot.root, relative), stat = await native.lstat(name);
@@ -261,6 +262,7 @@ export function createProjectAccess(options: { ttlMs?: number; now?: () => numbe
     await verifyRoot(root, grant.identity);
     const snapshot: Snapshot = {
       root, approval: grant, invalid: false, id: "", files: new Map(), stats: new Map(), directories: new Map(),
+      scannerMetadataCandidates: [],
       bytes: 0, deadline: performance.now() + (selection || analysis ? 5500 : 6500), signal,
       selected: selection && new Set(selection.paths), omitted: { protected: 0, oversized: 0, unsupported: 0, traversalBound: false },
     };
@@ -288,7 +290,11 @@ export function createProjectAccess(options: { ttlMs?: number; now?: () => numbe
           const file = path.join(directory, entry.name), relative = relativePath(root, file);
           if (skip.has(entry.name.toLowerCase()) || protectedName.test(entry.name) || (depth === 0 && entry.name.toLowerCase() === "data") ||
               entry.name.toLowerCase().startsWith(".env") || /(?:secret|credential|private[-_]?key)/iu.test(entry.name) ||
-              isSecretLikePath(relative.split(path.sep).join("/"))) { snapshot.omitted.protected++; continue; }
+              isSecretLikePath(relative.split(path.sep).join("/"))) {
+            if (entry.isFile() && isEnvironmentTemplateName(entry.name)) snapshot.scannerMetadataCandidates.push(relative);
+            snapshot.omitted.protected++;
+            continue;
+          }
           if (entry.isSymbolicLink()) denied();
           if (entry.isDirectory()) {
             if (depth >= 7) { snapshot.omitted.traversalBound = true; continue; }
@@ -296,7 +302,11 @@ export function createProjectAccess(options: { ttlMs?: number; now?: () => numbe
             admitted.push(entry);
             continue;
           }
-          if (!entry.isFile() || !readable.test(entry.name)) { snapshot.omitted.unsupported++; continue; }
+          if (!entry.isFile() || !readable.test(entry.name)) {
+            if (entry.isFile() && packageManagerForLockFile(entry.name)) snapshot.scannerMetadataCandidates.push(relative);
+            snapshot.omitted.unsupported++;
+            continue;
+          }
           const meta = await native.lstat(file);
           if (meta.isSymbolicLink() || !meta.isFile()) denied();
           if (meta.nlink !== 1) { snapshot.omitted.unsupported++; continue; }
@@ -424,6 +434,30 @@ export function createProjectAccess(options: { ttlMs?: number; now?: () => numbe
 
 // The source port never falls back to native path reads and has no writer.
 const sourceFs = {
+  // Only the project scanner consumes this evidence. Keep these paths outside
+  // the source inventory and every port that can return file contents.
+  async scannerMetadata(root: string, inspectedDirectories: readonly string[]): Promise<string[]> {
+    const { snapshot, relative } = await context(root);
+    if (relative !== "") denied();
+    const directories = new Set([".", ...inspectedDirectories]);
+    const verified = new Map<string, Stats>();
+    for (const candidate of snapshot.scannerMetadataCandidates) {
+      activeSnapshot(snapshot);
+      const directory = path.dirname(candidate);
+      if (!directories.has(directory.split(path.sep).join("/"))) continue;
+      await fileFresh(snapshot, directory === "." ? "" : directory);
+      const stat = await native.lstat(path.join(snapshot.root, candidate)).catch(() => undefined);
+      if (stat?.isFile() && !stat.isSymbolicLink() && stat.nlink === 1) verified.set(candidate, stat);
+    }
+    if (!verified.size) return [];
+    await noReparse([...verified.keys()].map(candidate => path.join(snapshot.root, candidate)));
+    for (const [candidate, stat] of verified) {
+      activeSnapshot(snapshot);
+      await fileFresh(snapshot, candidate, stat);
+    }
+    await fresh(snapshot);
+    return [...verified.keys()].map(candidate => candidate.split(path.sep).join("/"));
+  },
   async readFile(file: string, _encoding: "utf-8" | "utf8"): Promise<string> {
     const { snapshot, relative } = await context(file);
     const stat = snapshot.stats.get(relative);

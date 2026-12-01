@@ -26,6 +26,7 @@ declare global {
     contextforge?: {
       selectProjectFolder: (language: "ru" | "en") => Promise<Project | null>;
       restoreProjectFolder: (reference: string, language: "ru" | "en") => Promise<ProjectRestoreResult>;
+      onProjectScanStarted: (listener: () => void) => () => void;
       revokeProjectTrust: (reference: string, language: "ru" | "en") => Promise<boolean>;
       agentsDocument?: {
         save: (projectId: number, markdown: string, language: "en" | "ru") => Promise<boolean>;

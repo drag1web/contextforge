@@ -1417,9 +1417,12 @@ export function DashboardPage() {
       return (
         <ScannersPage
           projects={dashboard.projects}
+          registrations={dashboard.registrations}
           isLoading={dashboard.isLoading}
           onAddProject={dashboard.handleSelectProject}
           onRescanProject={dashboard.handleRescanProject}
+          onReconnectProject={dashboard.handleRestoreProject}
+          onRetryRegistrations={dashboard.retryProjectRegistrations}
           onCreateTaskPack={handleCreateTaskPackDraftWithNavigation}
         />
       );
@@ -1877,11 +1880,17 @@ export function DashboardPage() {
         <LoadingOverlay
           isVisible={
             dashboard.isLoading &&
+            dashboard.projectScanStage !== "select" &&
             !dashboard.isAgentsDocumentLoading &&
             !isWelcomeVisible &&
             !shouldShowFirstRunOnboarding
           }
           message={dashboard.statusMessage}
+          scanStage={
+            dashboard.projectScanStage === "scan" || dashboard.projectScanStage === "refresh"
+              ? dashboard.projectScanStage : null
+          }
+          scanCompleted={dashboard.projectScanStage === "complete"}
         />
 
         <StatusBar

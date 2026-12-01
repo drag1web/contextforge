@@ -68,6 +68,8 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRo
         const trust = await chooseProjectTrust(root, ru, backend.status().profileMode !== "temporary");
         if (!stillCurrent()) return restoring ? { status: "unavailable" } : null;
         if (trust !== "persistent" && trust !== "session") return restoring ? { status: "cancelled" } : null;
+        try { window.webContents.send("desktop:project-scan-started"); }
+        catch { /* non-authoritative UI observer */ }
         project = await backend.completeProjectFromHost(ticket, trust === "persistent");
       } catch (error) {
         if (!restoring) throw error;

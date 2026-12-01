@@ -46,7 +46,9 @@ function awarenessSummaryKey(awareness: ProjectAwareness | null | undefined) {
   if (!awareness) return "projectAwareness.unavailableSummary";
   if (awareness.status === "first_observation") return "projectAwareness.firstSummary";
   if (awareness.status === "comparison_limited") return "projectAwareness.limitedSummary";
-  if (awareness.status === "changed") return "projectAwareness.changedSummary";
+  if (awareness.status === "changed") {
+    return awareness.fileChanges ? "projectAwareness.changedSummary" : "projectAwareness.changedWithoutFileComparison";
+  }
   return "projectAwareness.unchangedSummary";
 }
 
@@ -209,7 +211,7 @@ export function ProjectAwarenessPanel({ project }: { project: Project }) {
         </p>
       ) : null}
 
-      {awareness.fileComparison === "limited" ? (
+      {awareness.previousObservedAt && awareness.fileComparison === "limited" ? (
         <p className="mt-4 rounded-xl border border-amber-300/20 bg-amber-300/[0.04] px-4 py-3 text-xs leading-5 text-amber-100/75">
           {t("projectAwareness.limitedDescription")}
         </p>

@@ -720,50 +720,16 @@ export class SqliteStorageAdapter implements StorageAdapter {
 
   @sqliteOperation
   async upsertScannedProject(project: ScannedProject): Promise<ProjectRecord> {
-    const timestamp = nowIso();
-    const existing = await this.getOne<{ id: number; created_at: string }>(
-      "SELECT id, created_at FROM projects WHERE local_path = ?;",
+    const existing = await this.getOne<{ id: number }>(
+      "SELECT id FROM projects WHERE local_path = ?;",
       [project.localPath]
     );
 
     if (existing) {
-      await this.run(
-        `
-        UPDATE projects
-        SET
-          name = ?,
-          package_manager = ?,
-          detected_stack = ?,
-          scripts = ?,
-          readiness_score = ?,
-          readiness_report = ?,
-          updated_at = ?,
-          last_scan_at = ?
-        WHERE id = ?;
-        `,
-        [
-          project.name,
-          project.packageManager,
-          stringifyJsonValue(project.detectedStack),
-          stringifyJsonValue(project.scripts),
-          project.readinessScore,
-          stringifyJsonValue(project.readinessReport),
-          timestamp,
-          timestamp,
-          existing.id
-        ],
-        true
-      );
-
-      const updatedProject = await this.getProjectById(existing.id);
-
-      if (!updatedProject) {
-        throw new Error("Failed to read updated project from SQLite.");
-      }
-
-      return updatedProject;
+      return this.updateScannedProject(existing.id, project);
     }
 
+    const timestamp = nowIso();
     await this.run(
       `
       INSERT INTO projects (
@@ -805,6 +771,45 @@ export class SqliteStorageAdapter implements StorageAdapter {
     }
 
     return mapProjectRow(createdRow);
+  }
+
+  @sqliteOperation
+  async updateScannedProject(projectId: number, project: ScannedProject): Promise<ProjectRecord> {
+    const existing = await this.getProjectById(projectId);
+    if (!existing) throw new Error("Missing SQLite project registration.");
+
+    const timestamp = nowIso();
+    await this.run(
+      `
+      UPDATE projects
+      SET
+        name = ?,
+        package_manager = ?,
+        detected_stack = ?,
+        scripts = ?,
+        readiness_score = ?,
+        readiness_report = ?,
+        updated_at = ?,
+        last_scan_at = ?
+      WHERE id = ?;
+      `,
+      [
+        project.name,
+        project.packageManager,
+        stringifyJsonValue(project.detectedStack),
+        stringifyJsonValue(project.scripts),
+        project.readinessScore,
+        stringifyJsonValue(project.readinessReport),
+        timestamp,
+        timestamp,
+        projectId
+      ],
+      true
+    );
+    return {
+      ...project, id: projectId, localPath: existing.localPath, createdAt: existing.createdAt,
+      updatedAt: timestamp, lastScanAt: timestamp
+    };
   }
 
   @sqliteOperation

@@ -26,7 +26,9 @@ import {
 } from "lucide-react";
 
 import type { Project, ScannerSignals } from "../types";
+import type { ProjectRegistrationState } from "../types/projectRegistrations";
 import { WorkspacePageHeader } from "../components/layout/WorkspacePageHeader";
+import { getWorkspaceProjectEntries, ProjectLoadNotice } from "../components/projects/ProjectReadAccess";
 import { Button } from "../components/ui/Button";
 import {
   HorizontalSlidingSelector,
@@ -40,9 +42,12 @@ type Translator = TFunction;
 
 interface ScannersPageProps {
   projects: Project[];
+  registrations: ProjectRegistrationState;
   isLoading: boolean;
   onAddProject: () => void;
   onRescanProject: (project: Project) => void;
+  onReconnectProject: (reference: string) => void;
+  onRetryRegistrations: () => void;
   onCreateTaskPack: (project: Project) => void | Promise<void>;
 }
 
@@ -838,9 +843,12 @@ function SignalsPanel({ project, t }: { project: Project; t: Translator }) {
 
 export function ScannersPage({
   projects,
+  registrations,
   isLoading,
   onAddProject,
   onRescanProject,
+  onReconnectProject,
+  onRetryRegistrations,
 }: ScannersPageProps) {
   const { t, i18n } = useTranslation();
   const [query, setQuery] = useState("");
@@ -932,12 +940,40 @@ export function ScannersPage({
 
   const projectsWithSignals = projects.filter((project) => project.readinessReport.signals).length;
   const projectsMissingTests = projects.filter((project) => !hasTestEvidence(project)).length;
+  const disconnectedProjects = getWorkspaceProjectEntries(projects, registrations)
+    .flatMap(entry => entry.project ? [] : [entry.registration]);
+  const reconnectList = disconnectedProjects.length > 0 && (
+    <section aria-label={t("scannersPage.reconnectTitle")} className="rounded-2xl border border-neutral-900 bg-black/30 p-4">
+      <h3 className="text-sm font-semibold text-white">{t("scannersPage.reconnectTitle")}</h3>
+      <p className="mt-1 text-xs leading-5 text-neutral-400">{t("scannersPage.reconnectDescription")}</p>
+      <ul className="mt-3 divide-y divide-white/[0.065]">
+        {disconnectedProjects.map(registration => (
+          <li key={registration.reference} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+            <span className="min-w-0 break-all text-sm text-neutral-200">{registration.name}</span>
+            <Button
+              type="button"
+              disabled={isLoading}
+              aria-label={t("projectRead.reconnectNamed", { name: registration.name })}
+              onClick={() => onReconnectProject(registration.reference)}
+            >
+              <FolderOpen size={15} />
+              {t("projectRead.reconnect")}
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 
-  if (isLoading && projects.length === 0) {
+  if (isLoading && projects.length === 0 && !reconnectList) {
     return <ScannerSkeleton />;
   }
 
-  if (projects.length === 0) {
+  if (projects.length === 0 && registrations.status !== "ready") {
+    return <ProjectLoadNotice registrations={registrations} onRetry={onRetryRegistrations} />;
+  }
+
+  if (projects.length === 0 && !reconnectList) {
     return (
       <EmptyState
         icon={<ScanSearch size={22} />}
@@ -960,7 +996,7 @@ export function ScannersPage({
         eyebrow={t("scannersPage.eyebrow")}
         title={t("scannersPage.title")}
         description={t("scannersPage.description")}
-        aside={
+        aside={projects.length > 0 &&
           <div className="grid w-full grid-cols-3 gap-2 xl:min-w-[380px]">
             <CompactMetric
               label={t("scannersPage.projects")}
@@ -981,7 +1017,10 @@ export function ScannersPage({
         }
       />
 
-      <div className="grid gap-4 xl:grid-cols-[290px_minmax(0,1fr)]">
+      <ProjectLoadNotice registrations={registrations} onRetry={onRetryRegistrations} />
+      {reconnectList}
+
+      {projects.length > 0 && <div className="grid gap-4 xl:grid-cols-[290px_minmax(0,1fr)]">
         <aside className="rounded-[1.5rem] border border-neutral-900 bg-black/25 p-4">
           <div className="mb-4 flex items-start justify-between gap-3">
             <div>
@@ -1012,10 +1051,10 @@ export function ScannersPage({
             onSelect={(option) => setLens(option.value)}
             ariaLabel={t("scannersPage.filterAria")}
             className="mt-3"
-            itemClassName="px-1.5 py-2.5"
+            itemClassName="px-1 py-2.5"
             renderItem={(option) => (
-              <span className="block min-w-0 text-center">
-                <span className="block truncate text-[10px] font-medium">{option.label}</span>
+              <span className="block text-center text-[10px] font-medium leading-tight [overflow-wrap:anywhere]">
+                {option.label}
               </span>
             )}
           />
@@ -1195,7 +1234,7 @@ export function ScannersPage({
             />
           )}
         </main>
-      </div>
+      </div>}
     </section>
   );
 }

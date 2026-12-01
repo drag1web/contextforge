@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveProjectRoot } from "./projectRootResolver.js";
+import { declaredPackageManager, isEnvironmentTemplateName, packageManagerForLockFile } from "./scannerFileEvidence.js";
 
 export interface ReadinessCheck {
   key: string;
@@ -72,6 +73,7 @@ export interface ProjectScanResult {
 
 type PackageJson = {
   name?: string;
+  packageManager?: unknown;
   scripts?: Record<string, string>;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
@@ -121,15 +123,6 @@ const IGNORED_DIRS = new Set([
   "__pycache__"
 ]);
 
-const LOCK_FILES = [
-  "pnpm-lock.yaml",
-  "yarn.lock",
-  "package-lock.json",
-  "bun.lockb",
-  "bun.lock",
-  "npm-shrinkwrap.json"
-];
-
 const DOC_FILE_NAMES = new Set([
   "README.md",
   "readme.md",
@@ -140,15 +133,6 @@ const DOC_FILE_NAMES = new Set([
   "CLAUDE.md",
   "CONTRIBUTING.md",
   "CHANGELOG.md"
-]);
-
-const ENV_EXAMPLE_NAMES = new Set([
-  ".env.example",
-  ".env.sample",
-  ".env.template",
-  ".env.local.example",
-  ".env.development.example",
-  ".env.production.example"
 ]);
 
 const TEST_CONFIG_PATTERNS = [
@@ -198,10 +182,6 @@ function isDocsPath(relativePath: string) {
   return DOC_FILE_NAMES.has(name) || relativePath === "docs" || relativePath.startsWith("docs/");
 }
 
-function isEnvExamplePath(relativePath: string) {
-  return ENV_EXAMPLE_NAMES.has(baseName(relativePath));
-}
-
 function isTestFilePath(relativePath: string) {
   const name = baseName(relativePath);
   const parts = relativePath.split("/");
@@ -237,6 +217,7 @@ type ProjectReadPort = {
   readdir(root: string, options: { withFileTypes: true }): Promise<import("node:fs").Dirent[]>;
   stat(file: string): Promise<import("node:fs").Stats>;
   readFile(file: string, encoding: "utf-8"): Promise<string>;
+  scannerMetadata?(root: string, inspectedDirectories: readonly string[]): Promise<readonly string[]>;
 };
 
 async function collectInventory(projectRoot: string, reader: ProjectReadPort): Promise<ScanInventory> {
@@ -313,6 +294,7 @@ async function readPackageJson(projectRoot: string, relativePath: string, reader
 
     const raw = await reader.readFile(absolutePath, "utf-8");
     const parsed = JSON.parse(raw) as PackageJson;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
 
     return {
       relativePath,
@@ -413,15 +395,18 @@ function detectCommandSignals(scripts: Record<string, string>) {
   };
 }
 
-function detectPackageManager(files: string[]) {
-  const names = files.map((file) => baseName(file));
+function detectPackageManager(lockFiles: string[], packages: PackageInfo[]) {
+  const root = new Set<string>();
+  const nested = new Set<string>();
+  function add(directory: string, manager: string | undefined) {
+    if (manager) (directory ? nested : root).add(manager);
+  }
+  for (const file of lockFiles) add(dirName(file), packageManagerForLockFile(baseName(file)));
+  for (const { directory, packageJson } of packages) add(directory, declaredPackageManager(packageJson.packageManager));
 
-  if (names.includes("pnpm-lock.yaml")) return "pnpm";
-  if (names.includes("yarn.lock")) return "yarn";
-  if (names.includes("package-lock.json")) return "npm";
-  if (names.includes("bun.lockb") || names.includes("bun.lock")) return "bun";
-
-  return null;
+  // At the selected scope, every recognized declaration and lock must agree.
+  const managers = root.size ? root : nested;
+  return managers.size === 1 ? [...managers][0]! : null;
 }
 
 function collectDependencies(packageInfos: PackageInfo[]) {
@@ -489,9 +474,11 @@ function uniqueSorted(values: string[]) {
 function buildSignals(
   inventory: ScanInventory,
   packageInfos: PackageInfo[],
-  scripts: Record<string, string>
+  scripts: Record<string, string>,
+  metadata: readonly string[],
 ): ScannerSignals {
   const files = inventory.files;
+  const evidence = [...files, ...metadata];
   const directories = inventory.directories;
   const commands = detectCommandSignals(scripts);
 
@@ -506,11 +493,11 @@ function buildSignals(
   return {
     packageFiles: uniqueSorted(packageInfos.map((packageInfo) => packageInfo.relativePath)),
     docs,
-    envExamples: uniqueSorted(files.filter(isEnvExamplePath)),
+    envExamples: uniqueSorted(evidence.filter(file => isEnvironmentTemplateName(baseName(file)))),
     testFiles,
     testConfigs,
     ciFiles: uniqueSorted(files.filter(isCiPath)),
-    lockFiles: uniqueSorted(files.filter((file) => LOCK_FILES.includes(baseName(file)))),
+    lockFiles: uniqueSorted(evidence.filter(file => packageManagerForLockFile(baseName(file)) !== undefined)),
     configs: uniqueSorted(files.filter(isConfigPath)),
     directories: uniqueSorted(
       directories
@@ -593,7 +580,7 @@ function buildReadinessReport(signals: ScannerSignals, files: string[], scripts:
       label: "Environment example",
       passed: hasEnvExample,
       points: 10,
-      message: hasEnvExample ? "Project has a safe environment example file." : "Add .env.example with placeholder variable names only."
+      message: hasEnvExample ? "An environment template was detected by filename." : "Add .env.example with placeholder variable names only."
     },
     {
       key: "typescript-config",
@@ -694,14 +681,15 @@ export async function scanAdmittedProject(projectRoot: string, reader: ProjectRe
   const primaryPackage = rootPackage ?? packageInfos[0] ?? null;
   const fallbackName = path.basename(projectRoot);
   const scripts = aggregateScripts(packageInfos);
-  const signals = buildSignals(inventory, packageInfos, scripts);
+  const metadata = await reader.scannerMetadata?.(projectRoot, inventory.directories) ?? [];
+  const signals = buildSignals(inventory, packageInfos, scripts, metadata);
   const readinessReport = buildReadinessReport(signals, inventory.files, scripts);
 
   return {
     project: {
       name: primaryPackage?.packageJson.name || fallbackName,
       localPath: projectRoot,
-      packageManager: detectPackageManager(inventory.files),
+      packageManager: detectPackageManager(signals.lockFiles, packageInfos),
       detectedStack: detectStack(packageInfos, inventory.files, inventory.directories),
       scripts,
       readinessScore: readinessReport.score,

@@ -143,6 +143,7 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
     null,
   );
   const [isLoading, setIsLoading] = useState(false);
+  const [projectScanStage, setProjectScanStage] = useState<"select" | "scan" | "refresh" | "complete" | null>(null);
   const [isAgentsDocumentLoading, setIsAgentsDocumentLoading] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
 
@@ -317,10 +318,16 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
     return i18n.resolvedLanguage?.startsWith("ru") ? ru : en;
   }
 
+  useEffect(() => window.contextforge?.onProjectScanStarted?.(() => {
+    if (selectionPending.current) setProjectScanStage("scan");
+  }), []);
+
   async function selectProject(reference?: string) {
     if (selectionPending.current) return false;
     selectionPending.current = true;
     setIsLoading(true);
+    setProjectScanStage("select");
+    let completed = false;
     try {
       const bridge = window.contextforge;
       if (!bridge) throw new Error("desktop_disconnected");
@@ -342,16 +349,18 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
         setStatusMessage(i18n.t("projectRead.selectionCancelled"));
         return false;
       }
-      const refreshed = await refreshDashboard();
-      if (refreshed) setExpandedProjectId(selected.id);
-      setStatusMessage(i18n.t(!refreshed ? "projectRead.loadFailed" :
+      setProjectScanStage("refresh");
+      completed = await refreshDashboard();
+      if (completed) setExpandedProjectId(selected.id);
+      setStatusMessage(i18n.t(!completed ? "projectRead.loadFailed" :
         reference ? "projectRead.restored" : "common.statusProjectAdded", { name: selected.name }));
-      return refreshed;
+      return completed;
     } catch {
       setStatusMessage(i18n.t("projectRead.projectUnavailable"));
       return false;
     } finally {
       selectionPending.current = false;
+      setProjectScanStage(completed ? "complete" : null);
       setIsLoading(false);
     }
   }
@@ -386,24 +395,28 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
   }
 
   async function handleRescanProject(project: Project) {
+    let completed = false;
     try {
       setIsLoading(true);
+      setProjectScanStage("scan");
       setStatusMessage(
         i18n.t("common.statusRescanningProject", { name: project.name }),
       );
 
       await rescanProject(project.id);
 
-      await refreshDashboard();
-      setExpandedProjectId(project.id);
+      setProjectScanStage("refresh");
+      completed = await refreshDashboard();
+      if (completed) setExpandedProjectId(project.id);
       setStatusMessage(
-        i18n.t("common.statusProjectRescanned", { name: project.name }),
+        i18n.t(completed ? "common.statusProjectRescanned" : "projectRead.loadFailed", { name: project.name }),
       );
     } catch (error) {
       setStatusMessage(
         error instanceof Error ? error.message : i18n.t("common.unknownError"),
       );
     } finally {
+      setProjectScanStage(completed ? "complete" : null);
       setIsLoading(false);
     }
   }
@@ -1068,6 +1081,7 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
     taskPacks,
     expandedProjectId,
     isLoading: isLoading || isAgentsDocumentLoading,
+    projectScanStage,
     isAgentsDocumentLoading,
     statusMessage,
     startup,

@@ -135,3 +135,18 @@ export function getDashboardAwarenessCounts(projects: readonly Project[]) {
 
   return { changed, limited, firstObservation, unavailable };
 }
+
+export function getDashboardChangeMetric(
+  counts: ReturnType<typeof getDashboardAwarenessCounts>,
+  activeCount: number,
+  registrationCount: number | null,
+): { value: number | null; status: "changed" | "partial" | "unchanged" | "noBaseline" | "unavailable" } {
+  const unavailable = registrationCount === null || registrationCount > activeCount ||
+    counts.limited > 0 || counts.unavailable > 0;
+  if (counts.changed > 0) {
+    return { value: counts.changed, status: unavailable || counts.firstObservation > 0 ? "partial" : "changed" };
+  }
+  if (unavailable || activeCount === 0) return { value: null, status: "unavailable" };
+  if (counts.firstObservation > 0) return { value: null, status: "noBaseline" };
+  return { value: 0, status: "unchanged" };
+}

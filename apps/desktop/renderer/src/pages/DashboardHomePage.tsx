@@ -18,6 +18,7 @@ import {
   FileText,
   FolderOpen,
   Gauge,
+  History,
   Settings2,
   Sparkles,
   Zap,
@@ -40,6 +41,7 @@ import {
   getDashboardAttentionProjects,
   getDashboardAwarenessCounts,
   getDashboardAwarenessProjects,
+  getDashboardChangeMetric,
   getDashboardPrimaryProject,
   getDashboardProjectAction,
   getDashboardRecentTaskPacks,
@@ -425,13 +427,15 @@ function AnimatedMetric({
   value,
   caption,
   delay = 0,
+  animateNumber = true,
 }: {
   label: string;
-  value: number;
+  value: number | null;
   caption: string;
   delay?: number;
+  animateNumber?: boolean;
 }) {
-  const animatedValue = useAnimatedNumber(value);
+  const animatedValue = useAnimatedNumber(animateNumber ? value ?? 0 : 0);
 
   return (
     <motion.div
@@ -444,9 +448,9 @@ function AnimatedMetric({
         {label}
       </p>
       <p className="mt-1 text-[27px] font-semibold leading-none tracking-[-0.05em] text-white">
-        {animatedValue}
+        {value === null ? "—" : animateNumber ? animatedValue : value}
       </p>
-      <p className="mt-1 truncate text-xs text-neutral-500">{caption}</p>
+      <p className="mt-1 text-xs text-neutral-500" title={caption}>{caption}</p>
     </motion.div>
   );
 }
@@ -611,6 +615,12 @@ export function DashboardHomePage({
     () => getDashboardAwarenessCounts(projects),
     [projects],
   );
+  const changeMetric = getDashboardChangeMetric(
+    awarenessCounts,
+    projects.length,
+    registrations.status === "ready" ? registrations.data.total : null,
+  );
+  const changeCaption = t(`dashboard.changeMetric.${changeMetric.status}`);
   const awarenessHighlights = useMemo(
     () =>
       awarenessProjects
@@ -695,12 +705,9 @@ export function DashboardHomePage({
         />
         <AnimatedMetric
           label={t("dashboard.changedProjects")}
-          value={awarenessCounts.changed}
-          caption={
-            awarenessCounts.changed > 0
-              ? t("dashboard.changedProjectsCaption")
-              : t("dashboard.noObservedChangesCaption")
-          }
+          value={changeMetric.value}
+          caption={changeCaption}
+          animateNumber={false}
           delay={motionDelay(0.09)}
         />
         <AnimatedMetric
@@ -887,11 +894,13 @@ export function DashboardHomePage({
                 <CheckCircle2 size={17} />
               </div>
               <p className="text-sm font-semibold text-white">
-                {t("dashboard.noAwarenessChanges")}
+                {changeMetric.status === "unchanged" ? t("dashboard.noAwarenessChanges") : changeCaption}
               </p>
-              <p className="mt-1 text-sm leading-6 text-neutral-500">
-                {t("dashboard.noAwarenessChangesDescription")}
-              </p>
+              {changeMetric.status === "unchanged" && (
+                <p className="mt-1 text-sm leading-6 text-neutral-500">
+                  {t("dashboard.noAwarenessChangesDescription")}
+                </p>
+              )}
             </div>
           ) : (
             <div className="divide-y divide-white/[0.055] overflow-hidden rounded-[1.1rem] border border-white/[0.065] bg-black/35">

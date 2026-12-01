@@ -18,6 +18,11 @@ async function invokeDesktop(name, ...args) {
 contextBridge.exposeInMainWorld("contextforge", {
   selectProjectFolder: (language) => invokeDesktop("desktop:select-root", language),
   restoreProjectFolder: (reference, language) => invokeDesktop("desktop:restore-root", reference, language),
+  onProjectScanStarted: (listener) => {
+    const handler = () => listener();
+    ipcRenderer.on("desktop:project-scan-started", handler);
+    return () => ipcRenderer.removeListener("desktop:project-scan-started", handler);
+  },
   revokeProjectTrust: (reference, language) => invokeDesktop("desktop:revoke-project-trust", reference, language),
   agentsDocument: {
     copy: markdown => invokeDesktop("desktop:agents-copy", markdown),

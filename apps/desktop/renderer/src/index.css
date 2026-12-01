@@ -1017,6 +1017,21 @@ pre::-webkit-scrollbar-thumb {
   backface-visibility: hidden;
 }
 
+.cf-scan-progress-segment {
+  transform: translateX(100%);
+}
+
+@media (prefers-reduced-motion: no-preference) and (update: fast) {
+  .cf-scan-progress-segment {
+    animation: cf-scan-progress-sweep 900ms linear -180ms infinite;
+  }
+}
+
+@keyframes cf-scan-progress-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}
+
 .scanner-project-active-pill {
   position: absolute;
   left: 0;

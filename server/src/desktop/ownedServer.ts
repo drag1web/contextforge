@@ -149,6 +149,7 @@ export async function startOwnedServer(init: { credential: string; instance: str
   const access = createProjectAccess();
   const projects = new Map<number, SessionProject>();
   const durableIds = new Map<number, number>();
+  const rescans = new Map<number, AbortController>();
   const taskAnalysis = createDesktopTaskPackAnalysis(access, projectOf, readSettings);
   const taskPacks = createLocalTaskPacks(db, access, key => {
     const project = projects.get(key), storageId = durableIds.get(key);
@@ -170,6 +171,8 @@ export async function startOwnedServer(init: { credential: string; instance: str
     generation++;
     pendingProject = undefined;
     access.revoke();
+    for (const scan of rescans.values()) scan.abort();
+    rescans.clear();
     projects.clear();
     durableIds.clear();
     taskPacks.clear();
@@ -180,23 +183,35 @@ export async function startOwnedServer(init: { credential: string; instance: str
     if (!project) throw new Error("desktop_project_denied");
     return project;
   }
-  async function inspect(root: string, previous?: SessionProject, registration?: "new" | number) {
+  async function inspect(root: string, previous: SessionProject | undefined, registration: "new" | number, rescanSignal?: AbortSignal) {
     const epoch = generation;
-    const { project } = await access.run<ProjectScanResult>(root, () => scanAdmittedProject(root, sourceFs));
-    if (epoch !== generation) throw new Error("desktop_project_denied");
-    let durableId = typeof registration === "number" ? registration : undefined;
-    if (registration === "new") {
-      // Only the native host consent operation reaches this write. The renderer
-      // still sees a session identifier, and reopening the DB restores no grant.
-      durableId = (await db.upsertScannedProject(project)).id;
-      if (epoch !== generation) throw new Error("desktop_project_denied");
-    }
-    const time = new Date().toISOString();
-    const key = previous?.id ?? newSessionId();
-    const row = { ...project, id: key, createdAt: previous?.createdAt ?? time, updatedAt: time, lastScanAt: time };
-    projects.set(row.id, row);
-    if (durableId !== undefined) durableIds.set(key, durableId);
-    return row;
+    const { project } = await access.run<ProjectScanResult>(
+      root, () => scanAdmittedProject(root, sourceFs), undefined, false, rescanSignal,
+    );
+    return runSqliteOperation(db, async () => {
+      if (registration !== "new") {
+        const stored = await db.getProjectById(registration);
+        if (!stored || registrationRootKey(stored.localPath) !== registrationRootKey(root)) {
+          throw new Error("desktop_project_denied");
+        }
+      }
+      // Recheck after waiting for the writer. Closing the request, replacing
+      // its scan or revoking READ must leave the previous durable result intact.
+      if (!await access.isApproved(root) || epoch !== generation || (rescanSignal && (rescanSignal.aborted || changingTrust)) ||
+          (previous && projects.get(previous.id) !== previous)) {
+        throw new Error("desktop_project_denied");
+      }
+      // Only native host consent can create a registration. Rescans update
+      // the existing row by stable ID, regardless of its stored path spelling.
+      const saved = registration === "new"
+        ? await db.upsertScannedProject(project)
+        : await db.updateScannedProject(registration, project);
+      const key = previous?.id ?? newSessionId();
+      const row = { ...saved, id: key, localPath: root };
+      projects.set(key, row);
+      durableIds.set(key, saved.id);
+      return row;
+    });
   }
   function newSessionId() {
     let key: number;
@@ -255,6 +270,7 @@ export async function startOwnedServer(init: { credential: string; instance: str
     changingTrust = true;
     const { identity } = pending;
     const existing = [...projects.values()].find(project => path.relative(project.localPath, identity.root) === "");
+    if (existing) rescans.get(existing.id)?.abort();
     let published: SessionProject | undefined;
     try {
       if (!existing && projects.size >= projectLimit) throw new Error("desktop_project_limit");
@@ -302,6 +318,7 @@ export async function startOwnedServer(init: { credential: string; instance: str
         if (!siblingIds.has(storageId)) continue;
         const project = projects.get(sessionId);
         if (project) access.remove(project.localPath);
+        rescans.get(sessionId)?.abort();
         projects.delete(sessionId);
         durableIds.delete(sessionId);
       }
@@ -495,7 +512,20 @@ export async function startOwnedServer(init: { credential: string; instance: str
   app.post("/api/projects/:id/rescan", async (req, res) => {
     z.object({}).strict().parse(req.body);
     const project = projectOf(Number(req.params.id));
-    res.json({ ok: true, project: await inspect(project.localPath, project) });
+    const registration = durableIds.get(project.id);
+    if (registration === undefined || changingTrust || res.destroyed) throw new Error("desktop_project_denied");
+    const scan = new AbortController();
+    rescans.get(project.id)?.abort();
+    rescans.set(project.id, scan);
+    const cancel = () => scan.abort();
+    res.once("close", cancel);
+    try {
+      const updated = await inspect(project.localPath, project, registration, scan.signal);
+      res.json({ ok: true, project: updated });
+    } finally {
+      res.off("close", cancel);
+      if (rescans.get(project.id) === scan) rescans.delete(project.id);
+    }
   });
 
   const contextFile = async (root: string, fileName: string) => {

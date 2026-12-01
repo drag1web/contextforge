@@ -430,6 +430,17 @@ const resources = {
         generatingTaskPack: "Generating Task Pack",
         ollamaGenerating: "Ollama is generating",
         working: "Working",
+        scanning: {
+          title: "Project scan",
+          scan: {
+            label: "Scanning the project",
+            detail: "Inspecting the project structure and checking readiness.",
+          },
+          refresh: {
+            label: "Updating the workspace",
+            detail: "The scan is complete. Loading the latest project results.",
+          },
+        },
         localModelNote:
           "Local models can take 30–120 seconds on CPU. ContextForge keeps the interface responsive while preparing the prompt.",
         stages: {
@@ -1318,8 +1329,13 @@ const resources = {
         attentionActionableCaption: "projects with context or scan issues",
         attentionClearCaption: "no current project issues",
         changedProjects: "Changed",
-        changedProjectsCaption: "since the previous observed scan",
-        noObservedChangesCaption: "no observed project changes",
+        changeMetric: {
+          changed: "Since the previous scan",
+          partial: "Found in available comparisons",
+          unchanged: "Comparison found no changes",
+          noBaseline: "No baseline snapshot yet",
+          unavailable: "Comparison data unavailable",
+        },
         avgReadiness: "Avg readiness",
         projectReadiness: "Project readiness",
         workspaceScore: "workspace score",
@@ -1421,6 +1437,8 @@ const resources = {
         createPack: "Create pack",
       },
       scannersPage: {
+        reconnectTitle: "Projects to reconnect",
+        reconnectDescription: "Reconnect a saved project to scan it again.",
         eyebrow: "Scanner workspace",
         title: "Project scanning",
         description:
@@ -1647,7 +1665,7 @@ const resources = {
           buildScript: { passed: "A project build command was detected.", missing: "Add or document a project build command." },
           devScript: { passed: "A local development command was detected.", missing: "Add or document a local development command." },
           testScript: { passed: "A test command was detected.", missing: "Add a test command or document manual verification in README or AGENTS.md." },
-          environmentExample: { passed: "A safe environment example file was detected.", missing: "Add a safe .env.example file without secrets." },
+          environmentExample: { passed: "An environment template was detected by filename.", missing: "Add a safe .env.example file without secrets." },
           typescriptConfig: { passed: "TypeScript configuration was detected.", missing: "Add TypeScript configuration when the project uses TypeScript." },
           testsStructure: { passed: "Test files or test configuration were detected.", missing: "Add tests, test configuration, or document the manual testing strategy." },
           documentation: { passed: "Documentation or project context files were detected.", missing: "Add project documentation or context files." },
@@ -2107,10 +2125,10 @@ const resources = {
       },
       projectAwareness: {
         title: "What Changed?",
-        unavailableSummary: "Change baseline is not established yet.",
+        unavailableSummary: "Comparison data is unavailable.",
         unavailableDescription:
-          "Rescan this project to record its first ContextForge-observed state. Change history becomes available after a later scan.",
-        firstSummary: "This is the first known project state.",
+          "There is no comparison result for this project.",
+        firstSummary: "No baseline snapshot yet.",
         firstDescription:
           "There is no previous ContextForge-observed scan to compare yet. Change history will appear after the next scan.",
         limitedSummary: "File comparison is limited by the bounded scan.",
@@ -2118,6 +2136,7 @@ const resources = {
           "At least one compared inventory was truncated, so ContextForge does not claim that its file list is complete.",
         changedSummary:
           "The known project state changed. Files: +{{added}} · −{{removed}}.",
+        changedWithoutFileComparison: "The project changed. File comparison data is unavailable.",
         unchangedSummary:
           "Known file composition and readiness are unchanged since the previous scan.",
         knownFiles_one: "{{count}} known file",
@@ -2356,7 +2375,7 @@ const resources = {
           },
           "env-example": {
             "label": "Environment example",
-            "passed": "Project has a safe environment example file.",
+            "passed": "An environment template was detected by filename.",
             "missing": "Add .env.example with placeholder variable names only.",
             "issue": "No .env.example file was found. Environment setup may be unclear."
           },
@@ -6497,6 +6516,17 @@ const resources = {
         generatingTaskPack: "Создание пакета задачи",
         ollamaGenerating: "Ollama выполняет генерацию",
         working: "Выполняется",
+        scanning: {
+          title: "Сканирование проекта",
+          scan: {
+            label: "Идёт сканирование",
+            detail: "Изучаем структуру проекта и проверяем его готовность.",
+          },
+          refresh: {
+            label: "Обновление рабочего пространства",
+            detail: "Сканирование завершено. Загружаем актуальные результаты проекта.",
+          },
+        },
         localModelNote:
           "Локальной модели может потребоваться 30–120 секунд на CPU. ContextForge сохраняет отзывчивость интерфейса во время подготовки промпта.",
         stages: {
@@ -7382,8 +7412,13 @@ const resources = {
         attentionActionableCaption: "проекты с проблемами контекста или скана",
         attentionClearCaption: "текущих проблем проектов нет",
         changedProjects: "Изменились",
-        changedProjectsCaption: "с прошлого наблюдаемого сканирования",
-        noObservedChangesCaption: "наблюдаемых изменений нет",
+        changeMetric: {
+          changed: "С прошлого сканирования",
+          partial: "По доступным сравнениям",
+          unchanged: "Сравнение не выявило изменений",
+          noBaseline: "Базового снимка пока нет",
+          unavailable: "Данные для сравнения недоступны",
+        },
         avgReadiness: "Средняя готовность",
         projectReadiness: "Готовность проекта",
         workspaceScore: "оценка рабочего пространства",
@@ -7489,6 +7524,8 @@ const resources = {
         createPack: "Создать пакет",
       },
       scannersPage: {
+        reconnectTitle: "Проекты без доступа",
+        reconnectDescription: "Восстановите доступ к сохранённому проекту для повторного сканирования.",
         eyebrow: "Рабочая область сканера",
         title: "Сканирование проектов",
         description:
@@ -7714,7 +7751,7 @@ const resources = {
           buildScript: { passed: "Обнаружена команда сборки проекта.", missing: "Добавьте или опишите команду сборки проекта." },
           devScript: { passed: "Обнаружена команда локальной разработки.", missing: "Добавьте или опишите команду локального запуска проекта." },
           testScript: { passed: "Обнаружена команда тестирования.", missing: "Добавьте команду тестирования или опишите ручную проверку в README либо AGENTS.md." },
-          environmentExample: { passed: "Обнаружен безопасный пример файла окружения.", missing: "Добавьте безопасный файл .env.example без секретов." },
+          environmentExample: { passed: "Шаблон окружения обнаружен по имени файла.", missing: "Добавьте безопасный файл .env.example без секретов." },
           typescriptConfig: { passed: "Обнаружена конфигурация TypeScript.", missing: "Добавьте конфигурацию TypeScript, если проект использует TypeScript." },
           testsStructure: { passed: "Обнаружены тесты или их конфигурация.", missing: "Добавьте тесты, конфигурацию тестов или опишите стратегию ручной проверки." },
           documentation: { passed: "Обнаружены документация или файлы контекста проекта.", missing: "Добавьте документацию или файлы контекста проекта." },
@@ -8191,10 +8228,10 @@ const resources = {
       },
       projectAwareness: {
         title: "Что изменилось?",
-        unavailableSummary: "Базовое состояние изменений ещё не создано.",
+        unavailableSummary: "Данные для сравнения недоступны.",
         unavailableDescription:
-          "Пересканируйте проект, чтобы сохранить первое состояние, известное ContextForge. История изменений появится после следующего сканирования.",
-        firstSummary: "Это первое известное состояние проекта.",
+          "Для этого проекта нет результата сравнения.",
+        firstSummary: "Базового снимка пока нет.",
         firstDescription:
           "Предыдущего сканирования ContextForge для сравнения пока нет. История изменений появится после следующего сканирования.",
         limitedSummary: "Сравнение файлов ограничено рамками сканирования.",
@@ -8202,6 +8239,7 @@ const resources = {
           "Хотя бы один из сравниваемых результатов сканирования был сокращён, поэтому ContextForge не утверждает, что список файлов полный.",
         changedSummary:
           "Известное состояние проекта изменилось. Файлы: +{{added}} · −{{removed}}.",
+        changedWithoutFileComparison: "Проект изменился. Данные для сравнения файлов недоступны.",
         unchangedSummary:
           "Известный состав файлов и готовность не изменились с прошлого сканирования.",
         knownFiles_one: "{{count}} известный файл",
@@ -8474,7 +8512,7 @@ const resources = {
           },
           "env-example": {
             "label": "Пример окружения",
-            "passed": "В проекте есть безопасный пример переменных окружения.",
+            "passed": "Шаблон окружения обнаружен по имени файла.",
             "missing": "Добавьте .env.example только с именами переменных и безопасными заглушками.",
             "issue": "Файл .env.example не найден. Настройка окружения может быть непонятной."
           },
