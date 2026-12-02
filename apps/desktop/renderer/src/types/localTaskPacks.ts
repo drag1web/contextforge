@@ -59,6 +59,8 @@ export interface LocalSavedDocument extends LocalTaskPackDocument {
     acceptanceCriteria: string[];
   } | null;
 }
+export type LocalTaskPackFormat = "md" | "txt";
+
 export interface LocalTaskPackBridge {
   understand(input: LocalTaskPackAnalysisInput): Promise<TaskUnderstandingResponse>;
   preview(input: LocalTaskPackAnalysisInput): Promise<ContextComposerPreview>;
@@ -68,6 +70,6 @@ export interface LocalTaskPackBridge {
   prepareRevision(input: { packId: number; baseRevisionId: number; markdown: string }): Promise<LocalTaskPackDocument & { draftId: string; expiresAt: number }>;
   save(draftId: string, documentSha256: string, language: string): Promise<{ id: number; title: string; alreadySaved: boolean } | null>;
   open(packId: number, revisionId?: number): Promise<LocalSavedDocument>;
-  copy(packId: number, revisionId?: number): Promise<true>;
-  export(packId: number, language: string, format?: "md" | "txt", revisionId?: number): Promise<boolean>;
+  copy(packId: number, revisionId?: number, format?: LocalTaskPackFormat): Promise<true>;
+  export(packId: number, language: string, format?: LocalTaskPackFormat, revisionId?: number): Promise<boolean>;
 }

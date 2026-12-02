@@ -2,7 +2,8 @@ import { useState, type ReactNode } from "react";
 import { motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import { Bot, ChevronDown, ChevronUp, Clipboard, Clock3, Edit3, ExternalLink, FileText, Github, ListChecks, ShieldCheck, Sparkles, Target, Wrench } from "lucide-react";
-import type { TaskPack } from "../../types";
+import type { TaskPack, TaskPackGenerationRecipe } from "../../types";
+import type { LocalSavedDocument } from "../../types/localTaskPacks";
 import type { TaskPackFreshness } from "../../utils/taskPackFreshness";
 import { AiToolLogo } from "../ai/AiToolLogo";
 import { TaskPackFreshnessNotice } from "./TaskPackFreshness";
@@ -10,15 +11,17 @@ import { TaskPackFreshnessNotice } from "./TaskPackFreshness";
 interface Props {
   taskPack: TaskPack;
   freshness: TaskPackFreshness;
-  onReviewProject: () => void;
-  onEditOriginal: () => void;
-  onOpenGitHubUrl: (url: string) => void;
-  canEdit: boolean;
-  editExplanation: string;
+  onReviewProject?: () => void;
+  onEditOriginal?: () => void;
+  onOpenGitHubUrl?: (url: string) => void;
+  canEdit?: boolean;
+  editExplanation?: string;
+  savedDocument?: LocalSavedDocument;
 }
 
 /** Secondary information has one scroll owner; cards do not scroll independently. */
-export function TaskPackDetailsView({ taskPack, freshness, onReviewProject, onEditOriginal, onOpenGitHubUrl, canEdit, editExplanation }: Props) {
+export function TaskPackDetailsView({ taskPack, freshness, onReviewProject, onEditOriginal, onOpenGitHubUrl, canEdit = false, editExplanation = "", savedDocument }: Props) {
+  const { t } = useTranslation();
   return <div className="h-full min-h-0 min-w-0 overflow-y-auto pr-1" data-task-pack-view="details">
     <div className="mx-auto max-w-6xl space-y-6 px-2 pb-6 sm:px-4">
       <div className="grid items-start gap-6 lg:grid-cols-2" data-details-summary>
@@ -29,8 +32,13 @@ export function TaskPackDetailsView({ taskPack, freshness, onReviewProject, onEd
         </div>
       </div>
       <div data-details-contract>
-        <GenerationContractCard taskPack={taskPack} onOpenGitHubUrl={onOpenGitHubUrl} />
+        <GenerationContractCard recipe={savedDocument ? savedDocument.authoring : taskPack.generationRecipe} onOpenGitHubUrl={onOpenGitHubUrl} />
       </div>
+      {savedDocument && <section className="rounded-2xl bg-white/[0.025] p-5 sm:p-6">
+        <h3 className="text-sm font-semibold text-white">{t("localTaskPack.revision", { id: savedDocument.revisionId })}</h3>
+        <p className="mt-3 break-all font-mono text-xs leading-5 text-neutral-400">SHA-256 Markdown {savedDocument.documentSha256}</p>
+        <p className="break-all font-mono text-xs leading-5 text-neutral-400">SHA-256 TXT {savedDocument.textSha256}</p>
+      </section>}
     </div>
   </div>;
 }
@@ -233,7 +241,7 @@ function OriginalTaskCard({
   editExplanation,
 }: {
   taskPack: TaskPack;
-  onEdit: () => void;
+  onEdit?: () => void;
   canEdit: boolean;
   editExplanation: string;
 }) {
@@ -256,7 +264,7 @@ function OriginalTaskCard({
           </div>
         </div>
 
-        <button
+        {onEdit && <button
           type="button"
           onClick={onEdit}
           disabled={!canEdit}
@@ -265,21 +273,23 @@ function OriginalTaskCard({
           aria-label={t("taskPackResult.editOriginalTask")}
         >
           <Edit3 size={13} />
-        </button>
+        </button>}
       </div>
 
       <p className="mt-5 whitespace-pre-wrap break-words text-sm leading-6 text-neutral-300">
         {taskPack.rawTask || t("taskPackResult.originalTaskEmpty")}
       </p>
-      {!canEdit ? <p className="mt-2 text-xs leading-5 text-neutral-400">{editExplanation}</p> : null}
+      {onEdit && !canEdit && <p className="mt-2 text-xs leading-5 text-neutral-400">{editExplanation}</p>}
     </section>
   );
 }
 
-function GenerationContractCard({ taskPack, onOpenGitHubUrl }: { taskPack: TaskPack; onOpenGitHubUrl: (url: string) => void }) {
+function GenerationContractCard({ recipe, onOpenGitHubUrl }: {
+  recipe: TaskPackGenerationRecipe | LocalSavedDocument["authoring"] | undefined;
+  onOpenGitHubUrl?: (url: string) => void;
+}) {
   const { t } = useTranslation();
   const [isExpanded, setIsExpanded] = useState(false);
-  const recipe = taskPack.generationRecipe;
 
   if (!recipe) {
     return (
@@ -304,21 +314,25 @@ function GenerationContractCard({ taskPack, onOpenGitHubUrl }: { taskPack: TaskP
     );
   }
 
-  const templateCaption = recipe.template
-    ? `${getTargetLabel(recipe.template.targetTool)} · ${getTaskTypeLabel(recipe.template.taskType, t)} · ${
-        recipe.template.isBuiltin
+  const legacyRecipe = "counts" in recipe ? recipe : null;
+  const templateCaption = legacyRecipe?.template
+    ? `${getTargetLabel(legacyRecipe.template.targetTool)} · ${getTaskTypeLabel(legacyRecipe.template.taskType, t)} · ${
+        legacyRecipe.template.isBuiltin
           ? t("taskPackResult.builtIn")
           : t("taskPackResult.custom")
       }`
-    : t("taskPackResult.templateMissing");
+    : recipe.template ? undefined : t("taskPackResult.templateMissing");
 
-  const profileCaption = recipe.ruleProfile
-    ? `${getTaskTypeLabel(recipe.ruleProfile.taskType, t)} · ${
-        recipe.ruleProfile.isBuiltin
+  const profileCaption = legacyRecipe?.ruleProfile
+    ? `${getTaskTypeLabel(legacyRecipe.ruleProfile.taskType, t)} · ${
+        legacyRecipe.ruleProfile.isBuiltin
           ? t("taskPackResult.builtIn")
           : t("taskPackResult.custom")
       }`
-    : t("taskPackResult.profileMissing");
+    : recipe.ruleProfile ? undefined : t("taskPackResult.profileMissing");
+  const clarifications = legacyRecipe?.taskClarifications ?? [];
+  const githubIssue = legacyRecipe?.githubIssue;
+  const githubCreatedIssue = legacyRecipe?.githubCreatedIssue;
 
   return (
     <section className="min-w-0 rounded-2xl bg-white/[0.025] p-5 sm:p-6">
@@ -375,14 +389,14 @@ function GenerationContractCard({ taskPack, onOpenGitHubUrl }: { taskPack: TaskP
           animate={{ opacity: 1, y: 0 }}
           transition={PAGE_TRANSITION}
         >
-          {recipe.taskClarifications && recipe.taskClarifications.length > 0 && (
+          {clarifications.length > 0 && (
             <div className="min-w-0">
               <p className="mb-2 flex items-center gap-2 text-xs font-semibold text-white">
                 <Sparkles size={13} />
                 {t("taskPackResult.userClarifications")}
               </p>
               <div className="space-y-4">
-                {recipe.taskClarifications.map((item, index) => (
+                {clarifications.map((item, index) => (
                   <div
                     key={`${item.question}-${index}`}
                     className="min-w-0 break-words"
@@ -399,10 +413,10 @@ function GenerationContractCard({ taskPack, onOpenGitHubUrl }: { taskPack: TaskP
             </div>
           )}
 
-          {recipe.githubIssue && (
+          {githubIssue && onOpenGitHubUrl && (
             <button
               type="button"
-              onClick={() => onOpenGitHubUrl(recipe.githubIssue!.issueUrl)}
+              onClick={() => onOpenGitHubUrl(githubIssue.issueUrl)}
               className="w-full rounded-2xl border border-neutral-900 bg-black/30 p-3 text-left transition hover:border-white/15"
             >
               <p className="flex items-center gap-2 text-xs font-semibold text-white">
@@ -410,18 +424,18 @@ function GenerationContractCard({ taskPack, onOpenGitHubUrl }: { taskPack: TaskP
                 {t("taskPackResult.sourceIssue")}
               </p>
               <p className="mt-2 truncate text-xs text-neutral-400">
-                #{recipe.githubIssue.issueNumber} · {recipe.githubIssue.issueTitle}
+                #{githubIssue.issueNumber} · {githubIssue.issueTitle}
               </p>
               <p className="mt-1 truncate text-[10px] text-neutral-600">
-                {recipe.githubIssue.fullName}
+                {githubIssue.fullName}
               </p>
             </button>
           )}
 
-          {recipe.githubCreatedIssue && (
+          {githubCreatedIssue && onOpenGitHubUrl && (
             <button
               type="button"
-              onClick={() => onOpenGitHubUrl(recipe.githubCreatedIssue!.issueUrl)}
+              onClick={() => onOpenGitHubUrl(githubCreatedIssue.issueUrl)}
               className="w-full rounded-2xl border border-emerald-400/15 bg-emerald-400/[0.055] p-3 text-left transition hover:border-emerald-300/25"
             >
               <p className="flex items-center gap-2 text-xs font-semibold text-emerald-100">
@@ -429,10 +443,10 @@ function GenerationContractCard({ taskPack, onOpenGitHubUrl }: { taskPack: TaskP
                 {t("taskPackResult.createdIssue")}
               </p>
               <p className="mt-2 truncate text-xs text-white">
-                #{recipe.githubCreatedIssue.issueNumber} · {recipe.githubCreatedIssue.issueTitle}
+                #{githubCreatedIssue.issueNumber} · {githubCreatedIssue.issueTitle}
               </p>
               <p className="mt-1 truncate text-[10px] text-emerald-100/60">
-                {recipe.githubCreatedIssue.fullName}
+                {githubCreatedIssue.fullName}
               </p>
             </button>
           )}
@@ -443,9 +457,9 @@ function GenerationContractCard({ taskPack, onOpenGitHubUrl }: { taskPack: TaskP
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
               {recipe.enabledRules.length > 0 ? (
-                recipe.enabledRules.map((rule) => (
+                recipe.enabledRules.map((rule, index) => (
                   <span
-                    key={rule.id}
+                    key={`${rule.title}-${index}`}
                     className="min-w-0 break-words rounded-lg bg-white/[0.05] px-2.5 py-1 text-xs text-neutral-300"
                   >
                     {rule.title}

@@ -10,9 +10,10 @@ import { getTaskPackWorkflow, transitionTaskPackLifecycle } from "../../api/clie
 import { useTaskPackRevisionHistory } from "../../hooks/useTaskPackRevisionHistory";
 import { createTaskPackEditorSession, type TaskPackEditorSession } from "../../utils/taskPackEditorSession";
 import { TaskPackDocumentView, type PromptViewMode } from "./TaskPackDocumentView";
+import { TaskPackDetailsView } from "./TaskPackDetailsView";
 import type { TaskPack, TaskPackWorkflowState } from "../../types";
 import type { TaskPackFreshness } from "../../utils/taskPackFreshness";
-import type { LocalSavedDocument, LocalTaskPackAuthoring, LocalTaskPackDocument, LocalTaskPackDraft, LocalTaskPackSource } from "../../types/localTaskPacks";
+import type { LocalSavedDocument, LocalTaskPackAuthoring, LocalTaskPackDocument, LocalTaskPackDraft, LocalTaskPackFormat, LocalTaskPackSource } from "../../types/localTaskPacks";
 
 const maxFiles = 6;
 const maxBytes = 16_384;
@@ -246,9 +247,9 @@ export function LocalSavedTaskPack({ taskPack, freshness, onClose, onTaskPackUpd
   const [editor, setEditor] = useState<TaskPackEditorSession | null>(null);
   const [document, setDocument] = useState<LocalSavedDocument | null>(null);
   const [workspaceView, setWorkspaceView] = useState<TaskPackWorkspaceView>("document");
-  const [viewMode, setViewMode] = useState<PromptViewMode>("raw");
-  const [format, setFormat] = useState<"md" | "txt">("md");
-  const [copied, setCopied] = useState(false);
+  const [viewMode, setViewMode] = useState<PromptViewMode>("preview");
+  const [format, setFormat] = useState<LocalTaskPackFormat>("md");
+  const [copied, setCopied] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ key: string; error?: boolean } | null>(null);
   const [exporting, setExporting] = useState(false);
   const requestGeneration = useRef(0);
@@ -283,10 +284,16 @@ export function LocalSavedTaskPack({ taskPack, freshness, onClose, onTaskPackUpd
       if (current === requestGeneration.current) setExporting(false);
     }
   }
-  async function copyPrompt(revisionId?: number) {
+  async function copyPrompt(revisionId: number) {
     if (!bridge || !document) return;
-    try { setCopied(await bridge.copy(packId, revisionId ?? document.revisionId)); }
-    catch { setNotice({ key: "openFailed", error: true }); }
+    const current = requestGeneration.current;
+    try {
+      if (await bridge.copy(packId, revisionId, format) && current === requestGeneration.current) {
+        setCopied(`${packId}:${revisionId}:${format}`);
+      }
+    } catch (error) {
+      if (current === requestGeneration.current) setNotice({ key: errorKey(error, "openFailed"), error: true });
+    }
   }
   async function saveRevision(input: { expectedCurrentRevisionId: number; generatedPrompt?: string }) {
     const current = requestGeneration.current;
@@ -340,17 +347,31 @@ export function LocalSavedTaskPack({ taskPack, freshness, onClose, onTaskPackUpd
       ? void changeArchiveState("unarchive", workflow.lifecycleVersion)
       : setArchiveConfirmation(workflow.lifecycleVersion),
   }] : [];
+  const historicalRevision = revisionHistory.detail?.revision;
+  const copyRevisionId = workspaceView === "review" && revisionHistory.comparison.active
+    ? undefined
+    : workspaceView === "review" && revisionHistory.selectedRevisionId !== null
+      ? historicalRevision?.id
+      : document?.revisionId;
+  const isCopied = copyRevisionId !== undefined && copied === `${packId}:${copyRevisionId}:${format}`;
+  const copyFormatLabel = format === "md" ? "Markdown" : "TXT";
+  const formatButtons = <div role="group" aria-label={t("localTaskPack.outputFormat")} className="flex flex-wrap items-center gap-2">
+    <span className="mr-1 text-xs text-neutral-400" aria-hidden="true">{t("localTaskPack.outputFormat")}</span>
+    <Button type="button" variant={format === "md" ? "primary" : "secondary"} aria-pressed={format === "md"} onClick={() => setFormat("md")}>.md</Button>
+    <Button type="button" variant={format === "txt" ? "primary" : "secondary"} aria-pressed={format === "txt"} onClick={() => setFormat("txt")}>.txt</Button>
+  </div>;
   const actions = document ? <div className="flex flex-wrap items-center gap-2">
-    <Button type="button" aria-pressed={format === "md"} onClick={() => setFormat("md")}>Markdown</Button>
-    <Button type="button" aria-pressed={format === "txt"} onClick={() => { setFormat("txt"); setViewMode("raw"); }}>TXT</Button>
-    <Button type="button" variant="primary" disabled={exporting} onClick={() => void exportDocument()}>
+    {formatButtons}
+    <Button type="button" disabled={exporting} onClick={() => void exportDocument()}>
       <Download size={15} />{format === "md" ? t("localTaskPack.export") : t("localTaskPack.exportText")}
     </Button>
   </div> : null;
   return (
     <section className="grid h-[calc(100vh-96px)] min-h-0 grid-rows-[auto_auto_minmax(0,1fr)] gap-4 overflow-hidden pr-1">
       <TaskPackWorkspaceHeader taskPack={taskPack} workflow={workflow} view={workspaceView} onViewChange={setWorkspaceView}
-        views={["document", "review", "details"]} onBack={onClose} onCopy={() => void copyPrompt()} isCopied={copied}
+        views={["document", "review", "details"]} onBack={onClose}
+        onCopy={copyRevisionId === undefined ? undefined : () => void copyPrompt(copyRevisionId)}
+        copyFormatLabel={copyRevisionId === undefined ? undefined : copyFormatLabel} isCopied={isCopied}
         actions={archiveActions} editorOpenError="" />
       {archiveConfirmation !== null && <Modal maxWidth="max-w-md" title={t("taskPackWorkflow.confirm.archive.title")}
         onClose={() => setArchiveConfirmation(null)} footer={<div className="flex justify-end gap-2">
@@ -364,50 +385,41 @@ export function LocalSavedTaskPack({ taskPack, freshness, onClose, onTaskPackUpd
         {notice && <p role={notice.error ? "alert" : "status"} className="text-sm text-neutral-200">{t("localTaskPack." + notice.key)}</p>}
         {exporting && <p role="status" className="text-sm text-neutral-300">{t("localTaskPack.exportPending")}</p>}
       </div>
-      {document && workspaceView === "document" && <TaskPackDocumentView
-        taskPack={{ ...taskPack, generatedPrompt: format === "md" ? document.markdown : document.text }}
-        freshness={freshness} onReviewProject={() => {}} viewMode={format === "txt" ? "raw" : viewMode}
-        onViewModeChange={setViewMode} onEdit={() => setEditor(createTaskPackEditorSession({
-          ...taskPack, currentRevisionId: document.revisionId, generatedPrompt: document.markdown,
-        }, "prompt"))} canEdit={format === "md" && Boolean(bridge?.prepareRevision) && workflow?.lifecycle.state === "active"}
-        editExplanation={t("localTaskPack.savedLabel")} managedActions={actions} />}
-      {document && workspaceView === "review" && <div className="min-h-0 overflow-auto">
-        <TaskPackRevisionHistoryPanel {...revisionHistory} onRefresh={revisionHistory.refresh}
-          onRetryHistory={revisionHistory.retryHistory} onSelectRevision={revisionHistory.selectRevision}
-          onRetryDetail={revisionHistory.retryDetail} onStartComparison={revisionHistory.startComparison}
-          onChooseComparisonRevision={revisionHistory.chooseComparisonRevision}
-          onCompareSelectedRevisions={revisionHistory.compareSelectedRevisions}
-          onSwapComparisonSides={revisionHistory.swapComparisonSides} onClearComparison={revisionHistory.clearComparison}
-          onRetryComparison={revisionHistory.retryComparison}
-          revisionActions={revisionHistory.detail && <div className="flex flex-wrap gap-2">
-            <Button type="button" onClick={() => void copyPrompt(revisionHistory.detail!.revision.id)}>
-              {t("taskPacksPage.copyPrompt")}
-            </Button>
-            <Button type="button" disabled={exporting} onClick={() => void exportDocument(revisionHistory.detail!.revision.id)}>
-              {t(format === "md" ? "localTaskPack.export" : "localTaskPack.exportText")}
-            </Button>
-          </div>} />
-      </div>}
+      {document && <>
+        <div hidden={workspaceView !== "document"} className="h-full min-h-0 min-w-0">
+          <TaskPackDocumentView taskPack={{ ...taskPack, generatedPrompt: document.markdown }} localDocument plainText={document.text}
+            freshness={freshness} viewMode={viewMode}
+            onViewModeChange={setViewMode} onEdit={() => setEditor(createTaskPackEditorSession({
+              ...taskPack, currentRevisionId: document.revisionId, generatedPrompt: document.markdown,
+            }, "prompt"))} canEdit={Boolean(bridge?.prepareRevision) && workflow?.lifecycle.state === "active"}
+            editExplanation={t("localTaskPack.savedLabel")} managedActions={actions} />
+        </div>
+        <div hidden={workspaceView !== "review"} className="h-full min-h-0 min-w-0 overflow-y-auto pr-1"
+          data-task-pack-view="review" aria-label={t("taskPackWorkspace.review")}>
+          <div className="mx-auto max-w-6xl px-2 pb-6 sm:px-4">
+            <TaskPackRevisionHistoryPanel {...revisionHistory} onRefresh={revisionHistory.refresh}
+              onRetryHistory={revisionHistory.retryHistory} onSelectRevision={revisionHistory.selectRevision}
+              onRetryDetail={revisionHistory.retryDetail} onStartComparison={revisionHistory.startComparison}
+              onChooseComparisonRevision={revisionHistory.chooseComparisonRevision}
+              onCompareSelectedRevisions={revisionHistory.compareSelectedRevisions}
+              onSwapComparisonSides={revisionHistory.swapComparisonSides} onClearComparison={revisionHistory.clearComparison}
+              onRetryComparison={revisionHistory.retryComparison}
+              revisionActions={historicalRevision && <div className="flex flex-wrap gap-2">
+                {formatButtons}
+                <Button type="button" onClick={() => void copyPrompt(historicalRevision.id)}>
+                  {t(isCopied ? "taskPacksPage.copied" : "taskPacksPage.copyPrompt")} · {copyFormatLabel}
+                </Button>
+                <Button type="button" disabled={exporting} onClick={() => void exportDocument(historicalRevision.id)}>
+                  {t(format === "md" ? "localTaskPack.export" : "localTaskPack.exportText")}
+                </Button>
+              </div>} />
+          </div>
+        </div>
+        <div hidden={workspaceView !== "details"} className="h-full min-h-0 min-w-0">
+          <TaskPackDetailsView taskPack={taskPack} freshness={freshness} savedDocument={document} />
+        </div>
+      </>}
       {editor && renderEditor(editor, saveRevision, () => setEditor(null))}
-      {document && workspaceView === "details" && <section className="space-y-2 p-4 text-sm">
-        <h2>{t("taskPackWorkspace.details")}</h2>
-        <p>{taskPack.taskType} · {taskPack.targetTool}</p>
-        <p>{taskPack.createdAt} · {t("localTaskPack.revision", { id: taskPack.currentRevisionId })}</p>
-        {document.authoring && <>
-          <p>{t("taskPackBuilder.workspace.sections.recipe")} · {document.authoring.template.name}</p>
-          <p>{t("taskPackBuilder.workspace.sections.rules")} · {document.authoring.ruleProfile?.name ?? "—"}</p>
-          <ul className="list-disc pl-4">
-            {[...document.authoring.enabledRules.map(rule => rule.title), ...document.authoring.customRules]
-              .map((rule, index) => <li key={index}>{rule}</li>)}
-          </ul>
-          <p>{t("taskPackBuilder.workspace.sections.acceptance")}</p>
-          <ul className="list-disc pl-4">
-            {document.authoring.acceptanceCriteria.map((criterion, index) => <li key={index}>{criterion}</li>)}
-          </ul>
-        </>}
-        <p className="font-mono break-all">SHA-256 Markdown {document.documentSha256}</p>
-        <p className="font-mono break-all">SHA-256 TXT {document.textSha256}</p>
-      </section>}
       {!document && !notice && <p role="status">{t("localTaskPack.openPending")}</p>}
     </section>
   );

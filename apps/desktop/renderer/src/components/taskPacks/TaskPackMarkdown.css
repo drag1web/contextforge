@@ -1,0 +1,136 @@
+.cf-task-pack-markdown {
+  color: rgb(212 212 212);
+  font-size: 0.875rem;
+  line-height: 1.75;
+}
+
+.cf-task-pack-markdown > :first-child {
+  margin-top: 0;
+}
+
+.cf-task-pack-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.cf-task-pack-markdown h1 {
+  margin: 0 0 1.25rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid rgb(38 38 38);
+  color: white;
+  font-size: 1.5rem;
+  line-height: 2rem;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+}
+
+.cf-task-pack-markdown h2 {
+  margin: 2rem 0 0.75rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid rgb(23 23 23);
+  color: white;
+  font-size: 1.125rem;
+  line-height: 1.75rem;
+  font-weight: 650;
+}
+
+.cf-task-pack-markdown h3 {
+  margin: 1.5rem 0 0.5rem;
+  color: rgb(245 245 245);
+  font-size: 1rem;
+  line-height: 1.5rem;
+  font-weight: 650;
+}
+
+.cf-task-pack-markdown p {
+  margin: 0.75rem 0;
+  color: rgb(212 212 212);
+}
+
+.cf-task-pack-markdown strong {
+  color: white;
+  font-weight: 650;
+}
+
+.cf-task-pack-markdown ul,
+.cf-task-pack-markdown ol {
+  margin: 0.75rem 0;
+  padding-left: 1.5rem;
+}
+
+.cf-task-pack-markdown ul {
+  list-style: disc;
+}
+
+.cf-task-pack-markdown ol {
+  list-style: decimal;
+}
+
+.cf-task-pack-markdown li {
+  margin: 0.35rem 0;
+  padding-left: 0.25rem;
+}
+
+.cf-task-pack-markdown code {
+  border: 1px solid rgb(38 38 38);
+  border-radius: 0.45rem;
+  background: rgb(10 10 10);
+  color: rgb(245 245 245);
+  padding: 0.12rem 0.35rem;
+  font-size: 0.92em;
+}
+
+.cf-task-pack-markdown pre {
+  margin: 1rem 0;
+  overflow: auto;
+  border: 1px solid rgb(23 23 23);
+  border-radius: 1rem;
+  background: rgba(0, 0, 0, 0.72);
+  padding: 1rem;
+  color: rgb(229 229 229);
+  font-size: 0.8125rem;
+  line-height: 1.55;
+}
+
+.cf-task-pack-markdown pre code {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  font-size: inherit;
+}
+
+.cf-task-pack-markdown blockquote {
+  margin: 1rem 0;
+  border-left: 2px solid rgb(82 82 82);
+  padding-left: 1rem;
+  color: rgb(163 163 163);
+}
+
+.cf-task-pack-markdown table {
+  width: 100%;
+  margin: 1rem 0;
+  border-collapse: collapse;
+  overflow: hidden;
+  border: 1px solid rgb(38 38 38);
+  border-radius: 0.75rem;
+}
+
+.cf-task-pack-markdown th,
+.cf-task-pack-markdown td {
+  border: 1px solid rgb(38 38 38);
+  padding: 0.65rem 0.75rem;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.cf-task-pack-markdown th {
+  background: rgb(10 10 10);
+  color: white;
+}
+
+.cf-task-pack-markdown hr {
+  margin: 2rem 0;
+  border: 0;
+  border-top: 1px solid rgb(38 38 38);
+}

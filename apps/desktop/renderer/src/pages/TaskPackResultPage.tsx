@@ -2,8 +2,6 @@ import { LocalSavedTaskPack } from "../components/taskPacks/LocalTaskPack";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import {
   Activity,
   AlertTriangle,
@@ -33,6 +31,7 @@ import { TaskPackRevisionHistoryPanel } from "../components/taskPacks/TaskPackRe
 import { TaskPackWorkspaceHeader, type TaskPackWorkspaceView } from "../components/taskPacks/TaskPackWorkspaceHeader";
 import { TaskPackDocumentView, type PromptViewMode } from "../components/taskPacks/TaskPackDocumentView";
 import { TaskPackDetailsView } from "../components/taskPacks/TaskPackDetailsView";
+import { TaskPackMarkdown } from "../components/taskPacks/TaskPackMarkdown";
 import { useTaskPackWorkflow } from "../hooks/useTaskPackWorkflow";
 import { useTaskPackRevisionHistory } from "../hooks/useTaskPackRevisionHistory";
 import { refreshTaskPackWorkflowProjectionAfterActivity } from "../utils/taskPackWorkflowIndex";
@@ -64,144 +63,6 @@ interface TaskPackResultPageProps {
   freshness: TaskPackFreshness;
   onReviewProject: (projectId: number) => void;
 }
-
-const MARKDOWN_PREVIEW_STYLES = `
-.cf-markdown-preview {
-  color: rgb(212 212 212);
-  font-size: 0.875rem;
-  line-height: 1.75;
-}
-
-.cf-markdown-preview > :first-child {
-  margin-top: 0;
-}
-
-.cf-markdown-preview > :last-child {
-  margin-bottom: 0;
-}
-
-.cf-markdown-preview h1 {
-  margin: 0 0 1.25rem;
-  padding-bottom: 1rem;
-  border-bottom: 1px solid rgb(38 38 38);
-  color: white;
-  font-size: 1.5rem;
-  line-height: 2rem;
-  font-weight: 650;
-  letter-spacing: -0.025em;
-}
-
-.cf-markdown-preview h2 {
-  margin: 2rem 0 0.75rem;
-  padding-bottom: 0.5rem;
-  border-bottom: 1px solid rgb(23 23 23);
-  color: white;
-  font-size: 1.125rem;
-  line-height: 1.75rem;
-  font-weight: 650;
-}
-
-.cf-markdown-preview h3 {
-  margin: 1.5rem 0 0.5rem;
-  color: rgb(245 245 245);
-  font-size: 1rem;
-  line-height: 1.5rem;
-  font-weight: 650;
-}
-
-.cf-markdown-preview p {
-  margin: 0.75rem 0;
-  color: rgb(212 212 212);
-}
-
-.cf-markdown-preview strong {
-  color: white;
-  font-weight: 650;
-}
-
-.cf-markdown-preview ul,
-.cf-markdown-preview ol {
-  margin: 0.75rem 0;
-  padding-left: 1.5rem;
-}
-
-.cf-markdown-preview ul {
-  list-style: disc;
-}
-
-.cf-markdown-preview ol {
-  list-style: decimal;
-}
-
-.cf-markdown-preview li {
-  margin: 0.35rem 0;
-  padding-left: 0.25rem;
-}
-
-.cf-markdown-preview code {
-  border: 1px solid rgb(38 38 38);
-  border-radius: 0.45rem;
-  background: rgb(10 10 10);
-  color: rgb(245 245 245);
-  padding: 0.12rem 0.35rem;
-  font-size: 0.92em;
-}
-
-.cf-markdown-preview pre {
-  margin: 1rem 0;
-  overflow: auto;
-  border: 1px solid rgb(23 23 23);
-  border-radius: 1rem;
-  background: rgba(0, 0, 0, 0.72);
-  padding: 1rem;
-  color: rgb(229 229 229);
-  font-size: 0.8125rem;
-  line-height: 1.55;
-}
-
-.cf-markdown-preview pre code {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: inherit;
-  padding: 0;
-  font-size: inherit;
-}
-
-.cf-markdown-preview blockquote {
-  margin: 1rem 0;
-  border-left: 2px solid rgb(82 82 82);
-  padding-left: 1rem;
-  color: rgb(163 163 163);
-}
-
-.cf-markdown-preview table {
-  width: 100%;
-  margin: 1rem 0;
-  border-collapse: collapse;
-  overflow: hidden;
-  border: 1px solid rgb(38 38 38);
-  border-radius: 0.75rem;
-}
-
-.cf-markdown-preview th,
-.cf-markdown-preview td {
-  border: 1px solid rgb(38 38 38);
-  padding: 0.65rem 0.75rem;
-  text-align: left;
-}
-
-.cf-markdown-preview th {
-  background: rgb(10 10 10);
-  color: white;
-}
-
-.cf-markdown-preview hr {
-  margin: 2rem 0;
-  border: 0;
-  border-top: 1px solid rgb(38 38 38);
-}
-`;
 
 const PAGE_TRANSITION = {
   duration: 0.2,
@@ -509,10 +370,12 @@ function TaskPackEditorDrawer({
   onOpenInBuilder,
   canEdit,
   editExplanation,
+  localDocument = false,
 }: {
   session: TaskPackEditorSession;
   canEdit: boolean;
   editExplanation: string;
+  localDocument?: boolean;
   onClose: () => void;
   onSave: (input: {
     expectedCurrentRevisionId: number;
@@ -776,11 +639,7 @@ function TaskPackEditorDrawer({
                   transition={PAGE_TRANSITION}
                   className="min-h-[560px] rounded-[1.5rem] border border-neutral-900 bg-neutral-950/45 px-7 py-6"
                 >
-                  <div className="cf-markdown-preview mx-auto max-w-4xl">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                      {value}
-                    </ReactMarkdown>
-                  </div>
+                  <TaskPackMarkdown markdown={value} localDocument={localDocument} className="mx-auto max-w-4xl" />
                 </motion.article>
               )}
             </AnimatePresence>
@@ -840,9 +699,9 @@ function TaskPackEditorDrawer({
 
 export function TaskPackResultPage(props: TaskPackResultPageProps) {
   return window.contextforge?.localTaskPacks?.open
-    ? <LocalSavedTaskPack taskPack={props.taskPack} freshness={props.freshness} onClose={props.onClose}
+    ? <LocalSavedTaskPack key={props.taskPack.id} taskPack={props.taskPack} freshness={props.freshness} onClose={props.onClose}
         onTaskPackUpdated={props.onTaskPackUpdated} onWorkflowActivity={props.onWorkflowActivity} renderEditor={(session, onSave, onClose) =>
-          <TaskPackEditorDrawer key={session.expectedCurrentRevisionId} session={session} canEdit
+          <TaskPackEditorDrawer key={session.expectedCurrentRevisionId} session={session} canEdit localDocument
             editExplanation="" onSave={onSave} onClose={onClose} />} />
     : <LegacyTaskPackResultPage {...props} />;
 }
@@ -1071,7 +930,6 @@ function LegacyTaskPackResultPage({
 
   return (
     <section className="grid h-[calc(100vh-96px)] min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-4 overflow-hidden pr-1">
-      <style>{MARKDOWN_PREVIEW_STYLES}</style>
 
       <TaskPackWorkspaceHeader taskPack={currentTaskPack}
         workflow={workflowController.blocked ? null : workflow}

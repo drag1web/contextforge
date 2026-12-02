@@ -37,7 +37,7 @@ contextBridge.exposeInMainWorld("contextforge", {
     prepareRevision: (input) => invokeDesktop("desktop:task-pack-prepare-revision", input),
     save: (draftId, documentSha256, language) => invokeDesktop("desktop:task-pack-save", draftId, documentSha256, language),
     open: (packId, revisionId) => invokeDesktop("desktop:task-pack-saved", packId, revisionId),
-    copy: (packId, revisionId) => invokeDesktop("desktop:task-pack-copy", packId, revisionId),
+    copy: (packId, revisionId, format = "md") => invokeDesktop("desktop:task-pack-copy", packId, revisionId, format),
     export: (packId, language, format = "md", revisionId) => invokeDesktop("desktop:task-pack-export", packId, language, format, revisionId)
   },
   readonlyBackend: {

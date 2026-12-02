@@ -1432,8 +1432,11 @@ export function DashboardPage() {
       return (
         <ContextBuilderPage
           projects={dashboard.projects}
+          registrations={dashboard.registrations}
           isLoading={dashboard.isLoading}
           onAddProject={dashboard.handleSelectProject}
+          onReconnectProject={dashboard.handleRestoreProject}
+          onRetryRegistrations={dashboard.retryProjectRegistrations}
           onGenerateAgents={dashboard.handleGenerateAgentsPreview}
           onOpenContextFile={dashboard.handleOpenProjectContextFile}
           onCreateTaskPack={handleCreateTaskPackDraftWithNavigation}

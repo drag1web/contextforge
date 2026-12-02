@@ -184,12 +184,12 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRo
     verifySession(event, generation);
     return result;
   });
-  handle("desktop:task-pack-copy", async (event, packId, revisionId) => {
-    if (!validId(packId) || (revisionId !== undefined && !validId(revisionId))) invalid();
+  handle("desktop:task-pack-copy", async (event, packId, revisionId, format = "md") => {
+    if (!validId(packId) || (revisionId !== undefined && !validId(revisionId)) || !["md", "txt"].includes(format)) invalid();
     const generation = backend.sessionGeneration();
     const pack = await backend.readSavedTaskPack(packId, revisionId);
     verifySession(event, generation);
-    copyTaskPackText(pack.markdown);
+    copyTaskPackText(format === "txt" ? pack.text : pack.markdown);
     return true;
   });
   handle("desktop:agents-copy", (_event, markdown) => {

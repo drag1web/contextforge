@@ -16,7 +16,8 @@ interface Props {
   view: TaskPackWorkspaceView;
   onViewChange: (view: TaskPackWorkspaceView) => void;
   onBack: () => void;
-  onCopy: () => void;
+  onCopy?: () => void;
+  copyFormatLabel?: string;
   isCopied: boolean;
   actions: Array<{ id: string; label: string; icon: ReactNode; onClick: () => void }>;
   editorOpenError: string;
@@ -24,7 +25,7 @@ interface Props {
 }
 
 /** Quiet workspace chrome: secondary capabilities stay in the shared, viewport-clamped menu. */
-export function TaskPackWorkspaceHeader({ taskPack, workflow, view, onViewChange, onBack, onCopy, isCopied, actions, editorOpenError, views = TASK_PACK_WORKSPACE_VIEWS }: Props) {
+export function TaskPackWorkspaceHeader({ taskPack, workflow, view, onViewChange, onBack, onCopy, copyFormatLabel, isCopied, actions, editorOpenError, views = TASK_PACK_WORKSPACE_VIEWS }: Props) {
   const { t } = useTranslation();
   return <header className="relative z-30 min-w-0 shrink-0 border-b border-white/[0.06]">
     <div className="flex min-w-0 flex-wrap items-start justify-between gap-4 px-2 pb-4 pt-1 sm:px-4">
@@ -37,9 +38,10 @@ export function TaskPackWorkspaceHeader({ taskPack, workflow, view, onViewChange
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="secondary" onClick={onBack}><ArrowLeft size={15} />{t("taskPackResult.back")}</Button>
-        <Button variant="primary" onClick={onCopy}>
+        <Button variant="primary" onClick={onCopy} disabled={!onCopy}>
           {isCopied ? <Check size={15} /> : <Copy size={15} />}
           {t(isCopied ? "taskPackResult.copied" : "taskPackResult.copyPrompt")}
+          {copyFormatLabel && <span className="text-[11px] opacity-70">· {copyFormatLabel}</span>}
         </Button>
         <DropdownMenu size="wide" ariaLabel={t("taskPackResult.moreActions")}
           triggerLabel={t("taskPackWorkspace.more")}

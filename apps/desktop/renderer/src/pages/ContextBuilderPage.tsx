@@ -27,6 +27,7 @@ import {
   updateProjectMemory,
 } from "../api/client";
 import { ProjectMemoryWorkspace } from "../components/projects/ProjectMemoryWorkspace";
+import { getWorkspaceProjectEntries, ProjectLoadNotice } from "../components/projects/ProjectReadAccess";
 import { WorkspacePageHeader } from "../components/layout/WorkspacePageHeader";
 import { Button } from "../components/ui/Button";
 import {
@@ -39,11 +40,15 @@ import type {
   ProjectMemory,
   ProjectMemoryInput,
 } from "../types";
+import type { ProjectRegistrationState } from "../types/projectRegistrations";
 
 interface ContextBuilderPageProps {
   projects: Project[];
+  registrations: ProjectRegistrationState;
   isLoading: boolean;
   onAddProject: () => void;
+  onReconnectProject: (reference: string) => void;
+  onRetryRegistrations: () => void;
   onGenerateAgents: (project: Project) => void;
   onOpenContextFile: (
     project: Project,
@@ -308,8 +313,11 @@ function ContextHistoryWorkspace({
 
 export function ContextBuilderPage({
   projects,
+  registrations,
   isLoading,
   onAddProject,
+  onReconnectProject,
+  onRetryRegistrations,
   onGenerateAgents,
   onOpenContextFile,
   onCreateTaskPack,
@@ -324,9 +332,15 @@ export function ContextBuilderPage({
   const [isContextHistoryLoading, setIsContextHistoryLoading] = useState(false);
   const [projectMemories, setProjectMemories] = useState<ProjectMemory[]>([]);
   const [isProjectMemoryLoading, setIsProjectMemoryLoading] = useState(false);
+  const disconnectedProjects = useMemo(
+    () => getWorkspaceProjectEntries(projects, registrations).flatMap(entry => entry.project ? [] : [entry.registration]),
+    [projects, registrations],
+  );
+  const normalizedQuery = normalize(query).trim();
+  const filteredDisconnected = disconnectedProjects.filter(registration =>
+    normalize(registration.name).includes(normalizedQuery));
 
   const filteredProjects = useMemo(() => {
-    const normalizedQuery = normalize(query).trim();
     if (!normalizedQuery) return projects;
 
     return projects.filter((project) =>
@@ -341,7 +355,7 @@ export function ContextBuilderPage({
         .join(" ")
         .includes(normalizedQuery),
     );
-  }, [projects, query]);
+  }, [projects, normalizedQuery]);
 
   const selectedProject = useMemo(
     () =>
@@ -434,7 +448,11 @@ export function ContextBuilderPage({
     }
   }
 
-  if (projects.length === 0) {
+  if (projects.length === 0 && registrations.status !== "ready") {
+    return <ProjectLoadNotice registrations={registrations} onRetry={onRetryRegistrations} />;
+  }
+
+  if (projects.length === 0 && disconnectedProjects.length === 0) {
     return (
       <motion.section
         initial={{ opacity: 0, y: 8 }}
@@ -507,7 +525,7 @@ export function ContextBuilderPage({
                 {t("contextBuilder.selectContextSource")}
               </h3>
             </div>
-            <span className="cf-badge">{projects.length}</span>
+            <span className="cf-badge">{projects.length + disconnectedProjects.length}</span>
           </div>
 
           <div className="relative mt-4">
@@ -543,11 +561,27 @@ export function ContextBuilderPage({
                 indicatorClassName="shadow-[0_12px_34px_rgba(255,255,255,0.10)]"
                 ariaLabel={t("contextBuilder.selectContextSource")}
               />
-            ) : (
+            ) : filteredDisconnected.length === 0 ? (
               <div className="rounded-2xl border border-neutral-900 bg-black/30 p-5 text-center">
                 <p className="text-sm font-medium text-white">{t("contextBuilder.noMatchingProjects")}</p>
                 <p className="mt-1 text-sm text-neutral-500">{t("contextBuilder.tryAnotherProject")}</p>
               </div>
+            ) : null}
+            {filteredDisconnected.length > 0 && (
+              <ul className={`space-y-2 ${filteredProjects.length > 0 ? "mt-2" : ""}`}>
+                {filteredDisconnected.map(registration => (
+                  <li key={registration.reference} className="rounded-2xl border border-neutral-900 bg-black/35 px-3 py-2.5">
+                    <p className="break-words text-sm font-semibold text-neutral-200">{registration.name}</p>
+                    <p className="mt-1 text-xs text-neutral-400">{t("projectRead.required")}</p>
+                    <Button type="button" className="mt-2" disabled={isLoading}
+                      aria-label={t("projectRead.reconnectNamed", { name: registration.name })}
+                      onClick={() => onReconnectProject(registration.reference)}>
+                      <FolderOpen size={15} />
+                      {t("projectRead.reconnect")}
+                    </Button>
+                  </li>
+                ))}
+              </ul>
             )}
           </div>
         </aside>
