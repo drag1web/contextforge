@@ -5,6 +5,7 @@ import { createHash, createHmac, randomInt, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { allowedRequest } from "../../../packages/shared/src/desktopTransport.cjs";
 import { scanAdmittedProject, type ProjectScanResult, type ScannedProject } from "../scanner/projectScanner.js";
+import { readProjectAwareness, type ProjectAwarenessView } from "../projects/projectAwareness.js";
 import { buildAgentsMarkdown } from "../context/agentsBuilder.js";
 import { createLocalAgentsDocument } from "./localAgentsDocument.js";
 import { registerLocalDrafts } from "./localDrafts.js";
@@ -15,7 +16,7 @@ import { registerTaskPackWorkflowRoutes } from "../routes/taskPackWorkflowRoutes
 import { createTaskPackApplicationService, TaskPackWorkflowApplicationError } from "../taskPacks/taskPackApplicationService.js";
 import { createTaskPackRevisionHistoryApplicationService } from "../taskPacks/taskPackRevisionHistoryApplicationService.js";
 import { registerTaskPackRevisionHistoryRoutes } from "../routes/taskPackRevisionHistoryRoutes.js";
-import { createLocalTaskPacks, isLocalTaskPack, isReviewedRevision } from "./localTaskPacks.js";
+import { createLocalTaskPacks, isLocalTaskPack, isReviewedRevision, reviewedTaskPackSourcePaths } from "./localTaskPacks.js";
 import { composeRulesAndTemplatesCatalog, createTemplate, updateTemplate, deleteTemplate, RulesServiceError } from "../rules/rulesService.js";
 import { createDesktopTaskPackAnalysis } from "./taskPackAnalysis.js";
 import type { AppSettings } from "../settings/settingsService.js";
@@ -23,6 +24,7 @@ import { SqliteStorageAdapter } from "../storage/SqliteStorageAdapter.js";
 import { runSqliteOperation } from "../storage/sqliteOperationQueue.js";
 import { SqliteStorageError } from "../storage/sqliteWriter.js";
 import sourceFs, { createProjectAccess, snapshotFiles, sourceSnapshotIdentity, type ProjectRootIdentity } from "./projectAccess.js";
+import type { DesktopGitResult } from "./gitReadService.js";
 
 const denied = () => ({ ok: false, code: "desktop_access_denied", message: "Project READ access is unavailable" });
 const unavailable = () => ({ ok: false, code: "desktop_operation_denied", message: "Operation unavailable in the READ development session" });
@@ -54,6 +56,7 @@ interface SessionProject extends ScannedProject {
   createdAt: string;
   updatedAt: string;
   lastScanAt: string | null;
+  awareness: ProjectAwarenessView | null;
 }
 
 const projectLimit = 24;
@@ -185,7 +188,7 @@ export async function startOwnedServer(init: { credential: string; instance: str
   }
   async function inspect(root: string, previous: SessionProject | undefined, registration: "new" | number, rescanSignal?: AbortSignal) {
     const epoch = generation;
-    const { project } = await access.run<ProjectScanResult>(
+    const result = await access.run<ProjectScanResult>(
       root, () => scanAdmittedProject(root, sourceFs), undefined, false, rescanSignal,
     );
     return runSqliteOperation(db, async () => {
@@ -195,17 +198,17 @@ export async function startOwnedServer(init: { credential: string; instance: str
           throw new Error("desktop_project_denied");
         }
       }
-      // Recheck after waiting for the writer. Closing the request, replacing
-      // its scan or revoking READ must leave the previous durable result intact.
-      if (!await access.isApproved(root) || epoch !== generation || (rescanSignal && (rescanSignal.aborted || changingTrust)) ||
-          (previous && projects.get(previous.id) !== previous)) {
-        throw new Error("desktop_project_denied");
-      }
       // Only native host consent can create a registration. Rescans update
       // the existing row by stable ID, regardless of its stored path spelling.
-      const saved = registration === "new"
-        ? await db.upsertScannedProject(project)
-        : await db.updateScannedProject(registration, project);
+      const saved = await db.publishProjectScan(registration, result, async () => {
+        // Check at the writer and again before commit. Both records roll back
+        // when access, the request or the current scan is no longer valid.
+        if (!await access.isApproved(root) || epoch !== generation ||
+            (rescanSignal && (rescanSignal.aborted || changingTrust)) ||
+            (previous && projects.get(previous.id) !== previous)) {
+          throw new Error("desktop_project_denied");
+        }
+      });
       const key = previous?.id ?? newSessionId();
       const row = { ...saved, id: key, localPath: root };
       projects.set(key, row);
@@ -349,7 +352,12 @@ export async function startOwnedServer(init: { credential: string; instance: str
           checkStorageOverlap(identity.root);
           root = await access.approve(identity.root, identity);
         } catch { continue; }
-        const registration = await db.getProjectById(row.id);
+        const registration = await runSqliteOperation(db, async () => {
+          const project = await db.getProjectById(row.id);
+          if (!project) return null;
+          const awareness = await readProjectAwareness(db, row.id, "desktop-read");
+          return { ...project, awareness: awareness?.lastObservedAt === project.lastScanAt ? awareness : null };
+        });
         if (!registration) { access.remove(root); continue; }
         const sessionId = newSessionId();
         projects.set(sessionId, { ...registration, id: sessionId, localPath: root });
@@ -541,6 +549,40 @@ export async function startOwnedServer(init: { credential: string; instance: str
     const head = await access.readGitHead(project.localPath);
     if (projects.get(project.id) !== project) throw new Error("desktop_project_denied");
     res.json({ ok: true, head });
+  });
+  const gitReads = new Map<number, Promise<DesktopGitResult>>();
+  app.get("/api/projects/:id/git-worktree", async (req, res) => {
+    const project = projectOf(Number(req.params.id));
+    if (!await access.isApproved(project.localPath)) throw new Error("desktop_project_denied");
+    let active = gitReads.get(project.id);
+    if (!active && gitReads.size < 2) {
+      active = access.readProjectGit(project.localPath).finally(() => gitReads.delete(project.id));
+      gitReads.set(project.id, active);
+    }
+    const result = active ? await active : { kind: "limited" };
+    if (projects.get(project.id) !== project || !await access.isApproved(project.localPath)) throw new Error("desktop_project_denied");
+    res.json({ ok: true, result });
+  });
+  app.get("/api/projects/:id/git-task-pack-scope", async (req, res) => {
+    const project = projectOf(Number(req.params.id));
+    const epoch = generation;
+    const registration = await draftProject(project.id);
+    if (!registration) throw new Error("desktop_project_denied");
+    const scope = await runSqliteOperation(db, async () => {
+      const pack = (await db.listTaskPackCurrentRecords())
+        .filter(row => row.projectId === registration.storageId && isLocalTaskPack(row))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id - a.id)[0];
+      if (!pack) return { kind: "missing" };
+      const revision = await db.getTaskPackRevisionById(pack.id, pack.currentRevisionId);
+      const paths = revision?.generatedPrompt === pack.generatedPrompt
+        ? reviewedTaskPackSourcePaths(revision)
+        : null;
+      return paths ? { kind: "known", title: pack.title, paths } : { kind: "unknown", title: pack.title };
+    });
+    if (!await access.isApproved(project.localPath) || epoch !== generation || projects.get(project.id) !== project) {
+      throw new Error("desktop_project_denied");
+    }
+    res.json({ ok: true, scope });
   });
   async function withProjectNotes<T>(key: string, operation: (storageId: number) => Promise<T>) {
     const project = projectOf(Number(key));

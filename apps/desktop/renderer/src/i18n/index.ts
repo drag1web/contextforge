@@ -1380,7 +1380,7 @@ const resources = {
         viewProjects: "View projects",
         noAwarenessChanges: "No observed changes",
         noAwarenessChangesDescription:
-          "Projects with a comparison baseline have the same known file composition and readiness state.",
+          "The scans show the same known paths, readiness, and project structure. File contents were not compared.",
         limitedAwarenessCount:
           "Limited comparisons: {{count}}. Exact file totals are intentionally not shown.",
         recentWork: "Recent work",
@@ -2130,15 +2130,16 @@ const resources = {
           "There is no comparison result for this project.",
         firstSummary: "No baseline snapshot yet.",
         firstDescription:
-          "There is no previous ContextForge-observed scan to compare yet. Change history will appear after the next scan.",
+          "The next successful scan will be compared with this one.",
         limitedSummary: "File comparison is limited by the bounded scan.",
         limitedDescription:
           "At least one compared inventory was truncated, so ContextForge does not claim that its file list is complete.",
         changedSummary:
           "The known project state changed. Files: +{{added}} · −{{removed}}.",
         changedWithoutFileComparison: "The project changed. File comparison data is unavailable.",
+        changedWithoutPathChanges: "The scan found readiness or structural changes. Known paths are unchanged.",
         unchangedSummary:
-          "Known file composition and readiness are unchanged since the previous scan.",
+          "No changes in the known inventory, readiness, or project structure.",
         knownFiles_one: "{{count}} known file",
         knownFiles_other: "{{count}} known files",
         lastObserved: "Last observed",
@@ -2153,6 +2154,7 @@ const resources = {
         details: "Observed changes",
         detailsSummary:
           "{{files}} file change records · {{checks}} readiness check changes",
+        detailsLimitedSummary: "File comparison limited · {{checks}} readiness check changes",
         added_one: "Added · {{count}}",
         added_other: "Added · {{count}}",
         removed_one: "Removed · {{count}}",
@@ -2161,13 +2163,20 @@ const resources = {
         noneRemoved: "No removed paths.",
         noFileCompositionChanges: "The observed file composition did not change.",
         readinessChecks: "Readiness check changes",
+        structure: {
+          title: "Structural changes",
+          packageManager: "Package manager changed",
+          technologies: "Detected technologies changed",
+          commands: "Project commands changed",
+          evidence: "Scanner evidence changed",
+        },
         checkTransition: "{{previous}} → {{current}}",
         checkPointsTransition: "Points: {{previous}} → {{current}}",
         passed: "passed",
         failed: "failed",
         notObserved: "not observed",
         scopeNote:
-          "This local comparison tracks exact repository-relative file paths and existing readiness results. File-content modifications are not available in this baseline.",
+          "The comparison uses known project paths, readiness, and scanner metadata. File contents are not compared.",
       },
       taskPackFreshness: {
         status: {
@@ -2298,7 +2307,13 @@ const resources = {
         },
         "localChanges": {
           "title": "Local development state",
-          "description": "Inspect the local working tree and compare the current diff with the latest saved Task Pack. Nothing is committed or pushed from this page."
+          "description": "Inspect the local working tree and compare the current diff with the latest saved Task Pack. Nothing is committed or pushed from this page.",
+          "draftTask": "Describe what you want to do next with these changes.",
+          "draftMetadata": "Local changes for reference. Review which files to include as context.",
+          "draftOmitted_one": "…and {{count}} more changed file.",
+          "draftOmitted_other": "…and {{count}} more changed files.",
+          "draftClean": "There are no local changes to create a draft from.",
+          "draftNoGit": "This project has no Git repository to create a draft from."
         },
         "aria": {
           "detailsView": "Project details view",
@@ -2409,12 +2424,19 @@ const resources = {
         },
         "gitStatus": {
           "title": "Repository status",
-          "description": "Branch, latest commit, and local file state. No commits or pushes are performed here.",
+          "description": "Branch, latest commit, and changes within the available project scope.",
           "noRepo": "No Git repo",
           "cleanWorkingTree": "Clean working tree",
           "readingStatus": "Reading status",
           "notLoaded": "Not loaded",
           "readError": "Failed to read Git status",
+          "readRequired": "Reconnect the project to read its Git status.",
+          "failure": {
+            "unavailable": "Git is unavailable on this computer.",
+            "unsupported": "This repository layout is unsupported by Desktop Git reading.",
+            "read_error": "Git metadata could not be read consistently. Refresh to try again.",
+            "limited": "The project exceeds the limits for local Git reading."
+          },
           "unavailable": "Git status unavailable",
           "readingLocal": "Reading local Git status…",
           "openToLoad": "Open this section to load local Git status.",
@@ -2450,9 +2472,9 @@ const resources = {
           "metrics": {
             "files": "Files",
             "added": "Added",
-            "addedDesc": "tracked line additions",
+            "addedDesc": "index + working tree",
             "deleted": "Deleted",
-            "deletedDesc": "tracked line deletions",
+            "deletedDesc": "index + working tree",
             "binary": "Binary",
             "binaryDesc": "binary file changes"
           },
@@ -2481,33 +2503,38 @@ const resources = {
           },
           "lineStats": {
             "binary": "binary",
-            "notMeasured": "not measured"
+            "notMeasured": "not measured",
+            "hint": "Each path is listed once. Line totals sum the index and working-tree changes and exclude untracked, binary, and conflicting entries."
           },
           "alignment": {
             "title": "Task Pack alignment",
-            "description": "Compares this local diff with the latest saved Task Pack context. Metadata only; it does not judge code quality.",
+            "description": "Compares changed paths with the context of the latest saved Task Pack revision. Context membership grants no permission to edit files.",
             "checking": "Checking alignment",
             "checkingDesc": "Reading the latest saved Task Pack for this project.",
             "noTaskPack": "No Task Pack yet",
             "noTaskPackDesc": "Generate a Task Pack to compare planned context with local changes.",
-            "noContext": "No selected context",
-            "noContextDesc": "The latest Task Pack has no parsed file candidates to compare.",
+            "noContext": "Scope unknown",
+            "noContextDesc": "The current revision has no verified list of context files.",
             "aligned": "Aligned",
             "alignedDesc": "Changed files match the latest Task Pack context.",
             "partial": "Partially aligned",
             "partialDesc": "Some local changes are outside the latest Task Pack context.",
             "outside": "Outside context",
             "outsideDesc": "Local changes do not overlap with the latest Task Pack context.",
+            "incomplete": "Scope partly unknown",
+            "incompleteDesc": "Some changed files could not be matched to the saved context.",
             "clean": "No local diff",
             "cleanDesc": "There are no local changed files to compare.",
             "unavailable": "Alignment unavailable",
             "unavailableDesc": "Task Pack history could not be loaded for comparison.",
-            "overlap": "Overlap",
+            "overlap": "In scope",
             "outsideCount": "Outside",
-            "context": "Context"
+            "unknown": "Unknown",
+            "omitted_one": "{{count}} path is outside the Git summary limit and counts as unknown.",
+            "omitted_other": "{{count}} paths are outside the Git summary limit and count as unknown.",
+            "file": { "inside": "In saved context", "outside": "Outside saved context", "unknown": "Scope unknown" }
           },
           "latestTaskPack": "Latest: {{title}}",
-          "outsideLatestContext": "Outside latest context: {{files}}",
           "reviewSignals": "Review signals",
           "hideReview": "Hide review",
           "reviewChanges": "Review changes",
@@ -2723,6 +2750,8 @@ const resources = {
         healthHelp: "Review the selected evidence and exact document in Context. Automated quality and edit-scope checks are unavailable.",
         sourcesTitle: "Select project sources",
         sourcesHelp: "READ is required. Select up to 6 supported text files, 4,096 bytes each and 16,384 bytes total. Secret and configuration files are excluded.",
+        changesSuggestions: "Files from local changes are suggested below. Choose which ones to include.",
+        changesSuggestion: "From local changes",
         reload: "Reload sources",
         selected: "{{count}} of 6 selected · {{bytes}} / 16,384 bytes",
         bytes: "{{count}} bytes",
@@ -7466,7 +7495,7 @@ const resources = {
         viewProjects: "Проекты",
         noAwarenessChanges: "Наблюдаемых изменений нет",
         noAwarenessChangesDescription:
-          "У проектов с базой сравнения не изменились известный состав файлов и состояние готовности.",
+          "Сканирование не выявило изменений в известных путях, готовности и структуре проектов. Содержимое файлов не сравнивалось.",
         limitedAwarenessCount:
           "Ограниченных сравнений: {{count}}. Точные итоги по файлам намеренно не показаны.",
         recentWork: "Недавняя работа",
@@ -8236,15 +8265,16 @@ const resources = {
           "Для этого проекта нет результата сравнения.",
         firstSummary: "Базового снимка пока нет.",
         firstDescription:
-          "Предыдущего сканирования ContextForge для сравнения пока нет. История изменений появится после следующего сканирования.",
+          "Следующее успешное сканирование будет сравнено с этим.",
         limitedSummary: "Сравнение файлов ограничено рамками сканирования.",
         limitedDescription:
           "Хотя бы один из сравниваемых результатов сканирования был сокращён, поэтому ContextForge не утверждает, что список файлов полный.",
         changedSummary:
           "Известное состояние проекта изменилось. Файлы: +{{added}} · −{{removed}}.",
         changedWithoutFileComparison: "Проект изменился. Данные для сравнения файлов недоступны.",
+        changedWithoutPathChanges: "Изменилась готовность или структура проекта. Известные пути остались прежними.",
         unchangedSummary:
-          "Известный состав файлов и готовность не изменились с прошлого сканирования.",
+          "Изменений в известных путях, готовности и структуре проекта не обнаружено.",
         knownFiles_one: "{{count}} известный файл",
         knownFiles_few: "{{count}} известных файла",
         knownFiles_many: "{{count}} известных файлов",
@@ -8260,7 +8290,8 @@ const resources = {
         },
         details: "Наблюдаемые изменения",
         detailsSummary:
-          "Изменений файлов: {{files}} · изменений проверок готовности: {{checks}}",
+          "Изменений в списке файлов: {{files}} · в проверках готовности: {{checks}}",
+        detailsLimitedSummary: "Сравнение файлов ограничено · изменений в проверках готовности: {{checks}}",
         added_one: "Добавлен · {{count}}",
         added_few: "Добавлено · {{count}}",
         added_many: "Добавлено · {{count}}",
@@ -8273,13 +8304,20 @@ const resources = {
         noneRemoved: "Удалённых путей нет.",
         noFileCompositionChanges: "Наблюдаемый состав файлов не изменился.",
         readinessChecks: "Изменения проверок готовности",
+        structure: {
+          title: "Изменения структуры",
+          packageManager: "Изменился менеджер пакетов",
+          technologies: "Изменился обнаруженный стек",
+          commands: "Изменились команды проекта",
+          evidence: "Изменились признаки, обнаруженные сканером",
+        },
         checkTransition: "{{previous}} → {{current}}",
         checkPointsTransition: "Баллы: {{previous}} → {{current}}",
         passed: "пройдена",
         failed: "не пройдена",
         notObserved: "не наблюдалась",
         scopeNote:
-          "Это локальное сравнение учитывает точные относительные пути репозитория и существующие результаты готовности. Изменения содержимого файлов в текущем базовом состоянии недоступны.",
+          "Сравниваются известные пути проекта, готовность и метаданные сканирования. Содержимое файлов не сравнивается.",
       },
       taskPackFreshness: {
         status: {
@@ -8438,7 +8476,15 @@ const resources = {
         },
         "localChanges": {
           "title": "Состояние локальной разработки",
-          "description": "Проверьте рабочее дерево и сравните текущий diff с последним сохранённым пакетом задачи. На этой странице ничего не коммитится и не отправляется."
+          "description": "Проверьте рабочее дерево и сравните текущий diff с последним сохранённым пакетом задачи. На этой странице ничего не коммитится и не отправляется.",
+          "draftTask": "Опишите, что нужно сделать дальше с этими изменениями.",
+          "draftMetadata": "Локальные изменения для справки. Проверьте, какие файлы нужны в контексте.",
+          "draftOmitted_one": "…и ещё {{count}} изменённый файл.",
+          "draftOmitted_few": "…и ещё {{count}} изменённых файла.",
+          "draftOmitted_many": "…и ещё {{count}} изменённых файлов.",
+          "draftOmitted_other": "…и ещё {{count}} изменённых файлов.",
+          "draftClean": "Нет локальных изменений, из которых можно создать черновик.",
+          "draftNoGit": "В проекте нет Git-репозитория, из которого можно создать черновик."
         },
         "aria": {
           "detailsView": "Режим деталей проекта",
@@ -8549,12 +8595,19 @@ const resources = {
         },
         "gitStatus": {
           "title": "Состояние репозитория",
-          "description": "Ветка, последний коммит и состояние локальных файлов. Коммиты и push здесь не выполняются.",
+          "description": "Ветка, последний коммит и изменения в доступной области проекта.",
           "noRepo": "Git-репозиторий не найден",
           "cleanWorkingTree": "Рабочее дерево чистое",
           "readingStatus": "Читаем состояние",
           "notLoaded": "Не загружено",
           "readError": "Не удалось прочитать состояние Git",
+          "readRequired": "Восстановите доступ к проекту, чтобы прочитать состояние Git.",
+          "failure": {
+            "unavailable": "Git недоступен на этом компьютере.",
+            "unsupported": "Desktop не поддерживает чтение Git для такой структуры репозитория.",
+            "read_error": "Не удалось получить согласованные метаданные Git. Обновите сводку и попробуйте снова.",
+            "limited": "Проект превышает ограничения локального чтения Git."
+          },
           "unavailable": "Состояние Git недоступно",
           "readingLocal": "Читаем локальное состояние Git…",
           "openToLoad": "Откройте этот раздел, чтобы загрузить локальное состояние Git.",
@@ -8590,9 +8643,9 @@ const resources = {
           "metrics": {
             "files": "Файлы",
             "added": "Добавлено",
-            "addedDesc": "добавленные отслеживаемые строки",
+            "addedDesc": "индекс и рабочее дерево",
             "deleted": "Удалено",
-            "deletedDesc": "удалённые отслеживаемые строки",
+            "deletedDesc": "индекс и рабочее дерево",
             "binary": "Бинарные",
             "binaryDesc": "изменения бинарных файлов"
           },
@@ -8627,33 +8680,37 @@ const resources = {
           },
           "lineStats": {
             "binary": "бинарный",
-            "notMeasured": "не измерено"
+            "notMeasured": "не измерено",
+            "hint": "Каждый путь показан один раз. Строки суммируются по индексу и рабочему дереву. Неотслеживаемые, бинарные и конфликтные записи в сумму строк не входят."
           },
           "alignment": {
             "title": "Соответствие пакету задачи",
-            "description": "Сравнивает локальный diff с контекстом последнего сохранённого пакета задачи. Используются только метаданные; качество кода не оценивается.",
+            "description": "Сравнивает изменённые пути с контекстом последней сохранённой ревизии пакета задачи. Наличие файла в контексте не разрешает его менять.",
             "checking": "Проверяем соответствие",
             "checkingDesc": "Читаем последний сохранённый пакет задачи для этого проекта.",
             "noTaskPack": "Пакета задачи пока нет",
             "noTaskPackDesc": "Создайте пакет задачи, чтобы сравнить запланированный контекст с локальными изменениями.",
-            "noContext": "Выбранный контекст отсутствует",
-            "noContextDesc": "В последнем пакете задачи нет распознанных файлов-кандидатов для сравнения.",
+            "noContext": "Область неизвестна",
+            "noContextDesc": "У текущей ревизии нет подтверждённого списка файлов контекста.",
             "aligned": "Соответствует",
             "alignedDesc": "Изменённые файлы совпадают с контекстом последнего пакета задачи.",
             "partial": "Частичное соответствие",
             "partialDesc": "Часть локальных изменений находится вне контекста последнего пакета задачи.",
             "outside": "Вне контекста",
             "outsideDesc": "Локальные изменения не пересекаются с контекстом последнего пакета задачи.",
+            "incomplete": "Область определена частично",
+            "incompleteDesc": "Часть изменённых файлов не удалось сопоставить с сохранённым контекстом.",
             "clean": "Локальных изменений нет",
             "cleanDesc": "Нет локально изменённых файлов для сравнения.",
             "unavailable": "Соответствие недоступно",
             "unavailableDesc": "Не удалось загрузить историю пакетов задач для сравнения.",
-            "overlap": "Пересечение",
+            "overlap": "В области",
             "outsideCount": "Вне контекста",
-            "context": "Контекст"
+            "unknown": "Неизвестно",
+            "omitted": "За пределами лимита сводки Git: {{count}}. Область этих путей неизвестна.",
+            "file": { "inside": "В сохранённом контексте", "outside": "Вне сохранённого контекста", "unknown": "Область неизвестна" }
           },
           "latestTaskPack": "Последний: {{title}}",
-          "outsideLatestContext": "Вне последнего контекста: {{files}}",
           "reviewSignals": "Сигналы проверки",
           "hideReview": "Скрыть проверку",
           "reviewChanges": "Проверить изменения",
@@ -8872,6 +8929,8 @@ const resources = {
         healthHelp: "Проверьте источники и точный текст во вкладке «Контекст». Автоматическая оценка и определение области правок недоступны.",
         sourcesTitle: "Выбор источников проекта",
         sourcesHelp: "Требуется READ. До 6 текстовых файлов, до 4 096 байт на файл и 16 384 байт суммарно. Секреты и файлы конфигурации исключены.",
+        changesSuggestions: "Ниже предложены файлы из локальных изменений. Выберите, какие из них добавить.",
+        changesSuggestion: "Из локальных изменений",
         reload: "Обновить источники",
         selected: "Выбрано {{count}} из 6 · {{bytes}} / 16 384 байт",
         bytes: "{{count}} байт",

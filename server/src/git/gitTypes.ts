@@ -54,6 +54,7 @@ export interface GitDiffFileSummary {
   originalPath?: string | null;
   status: GitFileChangeKind;
   scope: GitDiffScope;
+  scopes?: GitDiffScope[];
   additions: number | null;
   deletions: number | null;
   binary: boolean;

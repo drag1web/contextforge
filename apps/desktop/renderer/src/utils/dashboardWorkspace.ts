@@ -122,14 +122,14 @@ export function getDashboardAwarenessCounts(projects: readonly Project[]) {
   let unavailable = 0;
 
   for (const project of projects) {
-    if (!project.awareness) {
+    const awareness = project.awareness;
+    if (!awareness) {
       unavailable += 1;
-    } else if (project.awareness.status === "changed") {
-      changed += 1;
-    } else if (project.awareness.status === "comparison_limited") {
-      limited += 1;
-    } else if (project.awareness.status === "first_observation") {
+    } else if (awareness.status === "first_observation") {
       firstObservation += 1;
+    } else {
+      if (awareness.status === "changed") changed += 1;
+      if (awareness.fileComparison === "limited") limited += 1;
     }
   }
 

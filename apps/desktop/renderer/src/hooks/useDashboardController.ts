@@ -12,6 +12,7 @@ import {
   getAppSettings,
   getProjectContextFile,
   getProjectGitStatus,
+  getDesktopGitWorktree,
   getWorkspaceProjects,
   getTaskPacks,
   rescanProject,
@@ -30,7 +31,7 @@ import type {
 } from "../types";
 import type { ProjectRegistrationState } from "../types/projectRegistrations";
 import i18n from "../i18n";
-import { buildChangesDraftTask } from "../utils/localChangesNote";
+import { buildChangesDraftTask, buildDesktopChangesDraftTask } from "../utils/localChangesNote";
 import { localTaskPackErrorKey } from "../utils/localTaskPackErrors";
 import {
   applyTaskPackDraftOperationResult,
@@ -718,8 +719,57 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
 
   async function handleCreateTaskPackDraftFromChanges(project: Project) {
     if (window.contextforge?.readonlyBackend) {
-      setStatusMessage(desktopNotice("Создание пакетов задач недоступно в сеансе чтения.", "Task Pack creation is unavailable in the READ session."));
-      return;
+      const authoring = window.contextforge.localTaskPacks;
+      if (!authoring) {
+        setStatusMessage(i18n.t("common.statusLocalChangesReadFailed"));
+        return;
+      }
+      if (!projects.some(active => active.id === project.id)) {
+        setStatusMessage(i18n.t("projectDetailsPage.gitStatus.readRequired"));
+        return;
+      }
+      try {
+        setIsLoading(true);
+        setStatusMessage(i18n.t("common.statusReadingLocalChanges", { name: project.name }));
+        const [settings, { diffSummary }] = await Promise.all([
+          getAppSettings().catch(() => null),
+          getDesktopGitWorktree(project.id),
+        ]);
+        if (!diffSummary.isGitRepo || !diffSummary.dirty) {
+          setStatusMessage(i18n.t(diffSummary.isGitRepo
+            ? "projectDetailsPage.localChanges.draftClean"
+            : "projectDetailsPage.localChanges.draftNoGit"));
+          return;
+        }
+
+        const readable = new Set((await authoring.candidates(project.id)).map(file => file.path));
+        const paths = diffSummary.files
+          .filter(file => file.status !== "deleted" && !file.binary && readable.has(file.path))
+          .map(file => file.path);
+        const session = startTransientDraft({
+          projectId: project.id,
+          projectName: project.name,
+          rawTask: buildDesktopChangesDraftTask(diffSummary, i18n.t),
+          taskType: settings?.defaultTaskType ?? "general",
+          targetTool: settings?.defaultTargetTool ?? "codex",
+          enabledRuleIds: [],
+          customRulesText: "",
+          acceptanceCriteriaText: "",
+          ...(paths.length && { desktopSuggestedSourcePaths: paths }),
+        });
+        setStatusMessage(i18n.t("common.statusTaskDraftOpenedFromChanges", { name: project.name }));
+        return session;
+      } catch (error) {
+        const localKey = localTaskPackErrorKey(error);
+        setStatusMessage(localKey
+          ? i18n.t(`localTaskPack.${localKey}`)
+          : error instanceof ApiRequestError
+            ? error.message
+            : i18n.t("common.statusLocalChangesReadFailed"));
+        return;
+      } finally {
+        setIsLoading(false);
+      }
     }
     try {
       setIsLoading(true);

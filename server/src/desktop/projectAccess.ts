@@ -8,6 +8,8 @@ import { createInterface } from "node:readline";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Stats, BigIntStats, Dirent } from "node:fs";
 import type { AgentsRootPin } from "./windowsAgentsDocument.js";
+import { GitReadError, withGitReadSnapshot } from "./gitReadSnapshot.js";
+import { collectDesktopGit, type DesktopGitResult } from "./gitReadService.js";
 
 export class ProjectAccessError extends Error {
   constructor(readonly code = "project_access_denied") { super(code); this.name = "ProjectAccessError"; }
@@ -20,6 +22,14 @@ const hash = (b: Uint8Array | string) => createHash("sha256").update(b).digest("
 const skip = new Set([".git", "node_modules", "dist", "build", "coverage", ".next", ".cache", ".env", ".ssh", ".aws", ".azure"]);
 const protectedName = /benchmark|blind[-_ ]?evaluation|real\w*pilot|^\.contextforge-validation$|^\.contextforge$|^\.codex$/iu;
 const readable = /\.(?:[cm]?[jt]sx?|json|md|txt|html|css|scss|yaml|yml|toml)$/iu;
+function protectedEntry(name: string, relative: string, rootLevel: boolean) {
+  const lower = name.toLowerCase();
+  return skip.has(lower) || protectedName.test(name) || (rootLevel && lower === "data") ||
+    lower.startsWith(".env") || /(?:secret|credential|private[-_]?key)/iu.test(name) || isSecretLikePath(relative);
+}
+export function isProtectedProjectPath(relative: string) {
+  return relative.split("/").some((name, index) => protectedEntry(name, relative, index === 0));
+}
 function relativePath(root: string, file: string): string {
   if (file.includes("\0") || file.split(/[\\/]/u).some(part => part === "..")) denied();
   const relative = path.relative(root, path.resolve(file));
@@ -288,9 +298,7 @@ export function createProjectAccess(options: { ttlMs?: number; now?: () => numbe
           activeSnapshot(snapshot);
           if (++entries > 2400) { snapshot.omitted.traversalBound = true; break; }
           const file = path.join(directory, entry.name), relative = relativePath(root, file);
-          if (skip.has(entry.name.toLowerCase()) || protectedName.test(entry.name) || (depth === 0 && entry.name.toLowerCase() === "data") ||
-              entry.name.toLowerCase().startsWith(".env") || /(?:secret|credential|private[-_]?key)/iu.test(entry.name) ||
-              isSecretLikePath(relative.split(path.sep).join("/"))) {
+          if (protectedEntry(entry.name, relative.split(path.sep).join("/"), depth === 0)) {
             if (entry.isFile() && isEnvironmentTemplateName(entry.name)) snapshot.scannerMetadataCandidates.push(relative);
             snapshot.omitted.protected++;
             continue;
@@ -429,11 +437,45 @@ export function createProjectAccess(options: { ttlMs?: number; now?: () => numbe
     if (/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(text)) return { state: "detached", oid: text } as const;
     return { state: "unsupported" } as const;
   }
-  return Object.freeze({ identifyRoot, approve, revoke, run, remove, isApproved, agentsRootPin, readGitHead, roots: () => [...approved.values()].map(grant => grant.root) });
+  async function readProjectGit(root: string): Promise<DesktopGitResult> {
+    const record = approved.get(rootKey(root));
+    if (!record || !samePath(root, record.root)) denied();
+    const grant: Approval = record;
+    const assertActive = () => validGrant(grant);
+    async function checkRoot() {
+      assertActive();
+      await verifyRoot(root, grant.identity);
+      assertActive();
+    }
+    await checkRoot();
+    try {
+      const head = await readGitHead(root);
+      assertActive();
+      if (head.state !== "branch" && head.state !== "detached") return { kind: head.state };
+      const result = await withGitReadSnapshot(root, head, {
+        assertActive, verifyRoot: checkRoot, verifyReparse: noReparse,
+        isProtected: isProtectedProjectPath,
+      }, snapshot => collectDesktopGit(head, snapshot));
+      const latest = await readGitHead(root);
+      assertActive();
+      if (JSON.stringify(latest) !== JSON.stringify(head)) return { kind: "read_error" };
+      return result;
+    } catch (error) {
+      await checkRoot();
+      return { kind: error instanceof GitReadError ? error.code : "read_error" };
+    }
+  }
+  return Object.freeze({ identifyRoot, approve, revoke, run, remove, isApproved, agentsRootPin, readGitHead, readProjectGit,
+    roots: () => [...approved.values()].map(grant => grant.root) });
 }
 
 // The source port never falls back to native path reads and has no writer.
 const sourceFs = {
+  async scannerInventoryLimited(root: string): Promise<boolean> {
+    const { snapshot, relative } = await context(root);
+    if (relative !== "") denied();
+    return snapshot.omitted.traversalBound;
+  },
   // Only the project scanner consumes this evidence. Keep these paths outside
   // the source inventory and every port that can return file contents.
   async scannerMetadata(root: string, inspectedDirectories: readonly string[]): Promise<string[]> {

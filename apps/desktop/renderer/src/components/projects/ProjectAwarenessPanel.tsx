@@ -47,7 +47,10 @@ function awarenessSummaryKey(awareness: ProjectAwareness | null | undefined) {
   if (awareness.status === "first_observation") return "projectAwareness.firstSummary";
   if (awareness.status === "comparison_limited") return "projectAwareness.limitedSummary";
   if (awareness.status === "changed") {
-    return awareness.fileChanges ? "projectAwareness.changedSummary" : "projectAwareness.changedWithoutFileComparison";
+    if (!awareness.fileChanges) return "projectAwareness.changedWithoutFileComparison";
+    return awareness.fileChanges.added.length || awareness.fileChanges.removed.length
+      ? "projectAwareness.changedSummary"
+      : "projectAwareness.changedWithoutPathChanges";
   }
   return "projectAwareness.unchangedSummary";
 }
@@ -132,6 +135,8 @@ export function ProjectAwarenessPanel({ project }: { project: Project }) {
   const added = awareness.fileChanges?.added ?? [];
   const removed = awareness.fileChanges?.removed ?? [];
   const changedFiles = added.length + removed.length;
+  const changedStructure = Object.entries(awareness.structureChanges ?? {})
+    .filter(([, changed]) => changed).map(([key]) => key);
   const readiness = awareness.readinessChange;
   const currentChecks = new Map(
     project.readinessReport.checks.map((check) => [check.key, check]),
@@ -220,7 +225,7 @@ export function ProjectAwarenessPanel({ project }: { project: Project }) {
       {awareness.previousObservedAt ? (
         <WorkspaceDisclosure
           title={t("projectAwareness.details")}
-          summary={t("projectAwareness.detailsSummary", {
+          summary={t(awareness.fileChanges ? "projectAwareness.detailsSummary" : "projectAwareness.detailsLimitedSummary", {
             files: changedFiles,
             checks: awareness.readinessCheckChanges.length,
           })}
@@ -265,6 +270,21 @@ export function ProjectAwarenessPanel({ project }: { project: Project }) {
                 </p>
               )
             ) : null}
+
+            {changedStructure.length > 0 && (
+              <div>
+                <p className="mb-2 text-xs font-semibold text-neutral-300">
+                  {t("projectAwareness.structure.title")}
+                </p>
+                <ul className="space-y-1.5">
+                  {changedStructure.map(key => (
+                    <li key={key} className="rounded-xl border border-neutral-900 bg-black/35 px-3 py-2 text-xs text-neutral-300">
+                      {t(`projectAwareness.structure.${key}`)}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             {awareness.readinessCheckChanges.length > 0 ? (
               <div>

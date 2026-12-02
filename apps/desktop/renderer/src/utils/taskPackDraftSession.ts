@@ -29,6 +29,7 @@ function copyContent(
     performanceSessionId: content.performanceSessionId ?? null,
     understandingSnapshotId: content.understandingSnapshotId ?? null,
     reviewedUnderstandingSnapshotId: content.reviewedUnderstandingSnapshotId ?? null,
+    ...(content.desktopSuggestedSourcePaths && { desktopSuggestedSourcePaths: [...content.desktopSuggestedSourcePaths] }),
   };
 }
 
@@ -58,6 +59,7 @@ export function deserializeTaskPackDraftContent(
     performanceSessionId: content.performanceSessionId ?? undefined,
     understandingSnapshotId: content.understandingSnapshotId ?? undefined,
     reviewedUnderstandingSnapshotId: content.reviewedUnderstandingSnapshotId ?? undefined,
+    ...(content.desktopSuggestedSourcePaths && { desktopSuggestedSourcePaths: [...content.desktopSuggestedSourcePaths] }),
   };
 }
 
@@ -66,6 +68,7 @@ function copyEditableDraft(draft: TaskPackDraft): TaskPackDraft {
     ...draft,
     enabledRuleIds: draft.enabledRuleIds?.slice(),
     clarifications: draft.clarifications?.map(({ question, answer }) => ({ question, answer })),
+    ...(draft.desktopSuggestedSourcePaths && { desktopSuggestedSourcePaths: [...draft.desktopSuggestedSourcePaths] }),
   };
 }
 

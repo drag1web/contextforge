@@ -5,7 +5,8 @@ import type { Database, SqlJsStatic, SqlValue } from "sql.js";
 import { runSqliteOperation, sqliteOperation } from "./sqliteOperationQueue.js";
 import { SqliteStorageError, SqliteWriter, type SqlitePublicationHook } from "./sqliteWriter.js";
 
-import type { ScannedProject } from "../scanner/projectScanner.js";
+import type { ProjectScanResult, ScannedProject } from "../scanner/projectScanner.js";
+import { recordProjectAwareness } from "../projects/projectAwareness.js";
 import type { RulesAndTemplatesStore } from "../rules/types.js";
 import {
   assertTaskPackAggregateLifecycleEvent,
@@ -720,13 +721,17 @@ export class SqliteStorageAdapter implements StorageAdapter {
 
   @sqliteOperation
   async upsertScannedProject(project: ScannedProject): Promise<ProjectRecord> {
+    return this.upsertProjectScan(project, true);
+  }
+
+  private async upsertProjectScan(project: ScannedProject, persist: boolean): Promise<ProjectRecord> {
     const existing = await this.getOne<{ id: number }>(
       "SELECT id FROM projects WHERE local_path = ?;",
       [project.localPath]
     );
 
     if (existing) {
-      return this.updateScannedProject(existing.id, project);
+      return this.updateProjectScan(existing.id, project, persist);
     }
 
     const timestamp = nowIso();
@@ -758,7 +763,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
         timestamp,
         timestamp
       ],
-      true
+      persist
     );
 
     const createdRow = await this.getOne<ProjectRow>(
@@ -775,6 +780,10 @@ export class SqliteStorageAdapter implements StorageAdapter {
 
   @sqliteOperation
   async updateScannedProject(projectId: number, project: ScannedProject): Promise<ProjectRecord> {
+    return this.updateProjectScan(projectId, project, true);
+  }
+
+  private async updateProjectScan(projectId: number, project: ScannedProject, persist: boolean): Promise<ProjectRecord> {
     const existing = await this.getProjectById(projectId);
     if (!existing) throw new Error("Missing SQLite project registration.");
 
@@ -804,12 +813,32 @@ export class SqliteStorageAdapter implements StorageAdapter {
         timestamp,
         projectId
       ],
-      true
+      persist
     );
     return {
       ...project, id: projectId, localPath: existing.localPath, createdAt: existing.createdAt,
       updatedAt: timestamp, lastScanAt: timestamp
     };
+  }
+
+  @sqliteOperation
+  async publishProjectScan(
+    registration: "new" | number,
+    result: ProjectScanResult,
+    assertCurrent: () => Promise<void>,
+  ) {
+    return this.withTransaction(async () => {
+      await assertCurrent();
+      const saved = registration === "new"
+        ? await this.upsertProjectScan(result.project, false)
+        : await this.updateProjectScan(registration, result.project, false);
+      const awareness = await recordProjectAwareness({
+        getSettingValue: (key, fallback) => this.getSettingValue(key, fallback),
+        setSettingValue: (key, value) => this.writeSettingValue(key, value, false),
+      }, saved, result.observation, "desktop-read");
+      await assertCurrent();
+      return { ...saved, awareness };
+    });
   }
 
   @sqliteOperation
@@ -2192,6 +2221,10 @@ export class SqliteStorageAdapter implements StorageAdapter {
 
   @sqliteOperation
   async setSettingValue(key: string, value: unknown): Promise<void> {
+    return this.writeSettingValue(key, value, true);
+  }
+
+  private async writeSettingValue(key: string, value: unknown, persist: boolean): Promise<void> {
     await this.run(
       `
       INSERT INTO app_settings (key, value, updated_at)
@@ -2202,7 +2235,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
         updated_at = excluded.updated_at;
       `,
       [key, stringifyJsonValue(value), nowIso()],
-      true
+      persist
     );
   }
 

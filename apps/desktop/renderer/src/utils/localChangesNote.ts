@@ -1,4 +1,5 @@
-import type { GitChangedFile, GitStatusResult } from "../types";
+import type { TFunction } from "i18next";
+import type { GitChangedFile, GitDiffSummaryResult, GitStatusResult } from "../types";
 
 export const LOCAL_CHANGES_NOTE_HEADING = "Current local changes for awareness only";
 
@@ -107,4 +108,25 @@ export function buildChangesDraftTask(status: GitStatusResult) {
     ].join(" "),
     note
   );
+}
+
+export function buildDesktopChangesDraftTask(diff: GitDiffSummaryResult, t: TFunction) {
+  const lines = [
+    t("projectDetailsPage.localChanges.draftTask"),
+    "",
+    t("projectDetailsPage.localChanges.draftMetadata"),
+  ];
+  let shown = 0;
+  for (const file of diff.files.slice(0, 14)) {
+    const status = t(`projectDetailsPage.diff.status.${file.status === "untracked" ? "new" : file.status === "unknown" ? "changed" : file.status}`);
+    const current = JSON.stringify(file.path);
+    const names = file.originalPath ? `${JSON.stringify(file.originalPath)} → ${current}` : current;
+    const line = `- ${status} · ${names}`;
+    if (lines.join("\n").length + line.length > 5800) break;
+    lines.push(line);
+    shown++;
+  }
+  const omitted = diff.totals.filesChanged - shown;
+  if (omitted > 0) lines.push(t("projectDetailsPage.localChanges.draftOmitted", { count: omitted }));
+  return lines.join("\n");
 }

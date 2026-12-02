@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 
 import type { ProjectScanObservation } from "../scanner/projectScanner.js";
@@ -5,6 +6,13 @@ import type { ProjectRecord, StorageAdapter } from "../storage/types.js";
 
 const PROJECT_AWARENESS_VERSION = 1 as const;
 const MAX_OBSERVED_FILES = 6500;
+const metadataDigest = z.string().regex(/^[a-f0-9]{64}$/u);
+const structureSchema = z.object({
+  packageManager: z.string().max(80).nullable(),
+  technologies: z.array(z.string().min(1).max(80)).max(80),
+  commands: metadataDigest,
+  evidence: metadataDigest.nullable(),
+}).strict();
 
 const readinessCheckSnapshotSchema = z
   .object({
@@ -21,7 +29,8 @@ const projectAwarenessSnapshotSchema = z
     readinessScore: z.number().int().min(0).max(100),
     readinessChecks: z.array(readinessCheckSnapshotSchema).max(100),
     filePaths: z.array(z.string().min(1).max(1024)).max(MAX_OBSERVED_FILES),
-    inventoryTruncated: z.boolean()
+    inventoryTruncated: z.boolean(),
+    structure: structureSchema.optional(),
   })
   .strict();
 
@@ -68,6 +77,12 @@ export interface ProjectAwarenessView {
   } | null;
   readinessChange: ProjectAwarenessReadinessChange | null;
   readinessCheckChanges: ProjectAwarenessReadinessCheckChange[];
+  structureChanges?: {
+    packageManager: boolean;
+    technologies: boolean;
+    commands: boolean;
+    evidence: boolean;
+  };
 }
 
 export type ProjectAwarenessSnapshot = z.infer<
@@ -75,8 +90,13 @@ export type ProjectAwarenessSnapshot = z.infer<
 >;
 export type ProjectAwarenessState = z.infer<typeof projectAwarenessStateSchema>;
 
-function awarenessSettingKey(projectId: number) {
-  return `project-awareness.v${PROJECT_AWARENESS_VERSION}.${projectId}`;
+type AwarenessSource = "legacy" | "desktop-read";
+type AwarenessStorage = Pick<StorageAdapter, "getSettingValue" | "setSettingValue">;
+
+function awarenessSettingKey(projectId: number, source: AwarenessSource) {
+  // Desktop observations contain only the inventory admitted by Project READ.
+  const namespace = source === "desktop-read" ? "desktop-read." : "";
+  return `project-awareness.v${PROJECT_AWARENESS_VERSION}.${namespace}${projectId}`;
 }
 
 function compareText(left: string, right: string) {
@@ -117,6 +137,25 @@ function normalizeReadinessChecks(project: ProjectRecord) {
     .sort((left, right) => compareText(left.key, right.key));
 }
 
+function snapshotStructure(project: ProjectRecord) {
+  const signals = project.readinessReport.signals;
+  // Fingerprint existing scanner metadata, without reopening files or storing
+  // historical command bodies in the comparison.
+  const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  return {
+    packageManager: project.packageManager,
+    technologies: [...new Set(project.detectedStack)].sort(compareText),
+    commands: digest([
+      Object.entries(project.scripts).sort(([a], [b]) => compareText(a, b)),
+      signals?.commands ?? null,
+    ]),
+    evidence: signals ? digest([
+      signals.packageFiles, signals.docs, signals.envExamples, signals.testFiles,
+      signals.testConfigs, signals.ciFiles, signals.lockFiles, signals.configs, signals.directories,
+    ]) : null,
+  };
+}
+
 export function parseProjectAwarenessState(value: unknown): ProjectAwarenessState | null {
   const parsed = projectAwarenessStateSchema.safeParse(value);
 
@@ -145,14 +184,17 @@ export function createProjectAwarenessSnapshot(
   observation: ProjectScanObservation
 ): ProjectAwarenessSnapshot {
   const observedAt = new Date(project.lastScanAt ?? project.updatedAt).toISOString();
+  const paths = normalizeObservedPaths(observation.filePaths);
+  const filePaths = paths.filter(file => file.length <= 1024).slice(0, MAX_OBSERVED_FILES);
 
   return {
     version: PROJECT_AWARENESS_VERSION,
     observedAt,
     readinessScore: project.readinessScore,
     readinessChecks: normalizeReadinessChecks(project),
-    filePaths: normalizeObservedPaths(observation.filePaths),
-    inventoryTruncated: observation.inventoryTruncated
+    filePaths,
+    inventoryTruncated: observation.inventoryTruncated || filePaths.length !== paths.length,
+    structure: snapshotStructure(project),
   };
 }
 
@@ -235,6 +277,14 @@ export function buildProjectAwarenessView(
 
   const readinessChange = compareReadiness(previous, current);
   const readinessCheckChanges = compareReadinessChecks(previous, current);
+  const before = previous.structure;
+  const after = current.structure;
+  const structureChanges = before && after ? {
+    packageManager: before.packageManager !== after.packageManager,
+    technologies: JSON.stringify(before.technologies) !== JSON.stringify(after.technologies),
+    commands: before.commands !== after.commands,
+    evidence: before.evidence !== null && after.evidence !== null && before.evidence !== after.evidence,
+  } : undefined;
   const fileComparison =
     previous.inventoryTruncated || current.inventoryTruncated ? "limited" : "available";
   let fileChanges: ProjectAwarenessView["fileChanges"] = null;
@@ -251,6 +301,7 @@ export function buildProjectAwarenessView(
   const hasKnownChange =
     readinessChange.direction !== "unchanged" ||
     readinessCheckChanges.length > 0 ||
+    (structureChanges && Object.values(structureChanges).some(Boolean)) ||
     Boolean(fileChanges && (fileChanges.added.length > 0 || fileChanges.removed.length > 0));
 
   return {
@@ -266,25 +317,28 @@ export function buildProjectAwarenessView(
     fileComparison,
     fileChanges,
     readinessChange,
-    readinessCheckChanges
+    readinessCheckChanges,
+    ...(structureChanges && { structureChanges }),
   };
 }
 
 export async function readProjectAwareness(
-  storage: StorageAdapter,
-  projectId: number
+  storage: Pick<AwarenessStorage, "getSettingValue">,
+  projectId: number,
+  source: AwarenessSource = "legacy",
 ): Promise<ProjectAwarenessView | null> {
-  const rawState = await storage.getSettingValue<unknown>(awarenessSettingKey(projectId), null);
+  const rawState = await storage.getSettingValue<unknown>(awarenessSettingKey(projectId, source), null);
   const state = parseProjectAwarenessState(rawState);
   return state ? buildProjectAwarenessView(state) : null;
 }
 
 export async function recordProjectAwareness(
-  storage: StorageAdapter,
+  storage: AwarenessStorage,
   project: ProjectRecord,
-  observation: ProjectScanObservation
+  observation: ProjectScanObservation,
+  source: AwarenessSource = "legacy",
 ): Promise<ProjectAwarenessView> {
-  const key = awarenessSettingKey(project.id);
+  const key = awarenessSettingKey(project.id, source);
   const rawState = await storage.getSettingValue<unknown>(key, null);
   const existing = parseProjectAwarenessState(rawState);
   const current = createProjectAwarenessSnapshot(project, observation);

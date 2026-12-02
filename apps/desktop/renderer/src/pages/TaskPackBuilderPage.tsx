@@ -2957,7 +2957,7 @@ export function TaskPackBuilderPage({
   useLayoutEffect(() => { latestDraft.current = draft; }, [draft]);
   const firstTaskLine = (draft.rawTask.trim().split(/\r?\n/u, 1)[0] ?? "").replace(/\t+/gu, " ");
   const localTitle = firstTaskLine.length > 80 ? firstTaskLine.slice(0, 77).replace(/[\uD800-\uDBFF]$/u, "") + "..." : firstTaskLine;
-  const [manualContext, setManualContext] = useState(false);
+  const [manualContext, setManualContext] = useState(Boolean(draft.desktopSuggestedSourcePaths?.length));
 
   const [localPending, setLocalPending] = useState(false);
   const splitLines = (text?: string) => (text ?? "").split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
@@ -4676,6 +4676,7 @@ export function TaskPackBuilderPage({
                         )}
                         <LocalTaskPackContext projectId={draft.projectId} title={localTitle} description={draft.rawTask}
                           authoring={authoring} formVersion={localVersion} selectedContext={draft.desktopContextSelection}
+                          suggestedPaths={draft.desktopSuggestedSourcePaths}
                           active={activeBuilderSection === "context" && (manualContext || Boolean(draft.desktopContextSelection))}
                           onSaved={localTaskPackSaved} onPending={setLocalPending} />
                       </div>

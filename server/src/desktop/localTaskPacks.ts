@@ -6,7 +6,8 @@ import { isSecretLikeSemanticLiteral } from "../contextEngineV2/domain/semanticL
 import type { ProjectRecord, StorageAdapter, TaskPackRecord } from "../storage/types.js";
 import { buildTaskPackRulesTemplatePromptFromCatalog, composeRulesAndTemplatesCatalog } from "../rules/rulesService.js";
 import type { DesktopIntelligentSelection } from "./taskPackAnalysis.js";
-import sourceFs, { ProjectAccessError, taskPackSnapshot, type createProjectAccess } from "./projectAccess.js";
+import sourceFs, { isProtectedProjectPath, ProjectAccessError, taskPackSnapshot, type createProjectAccess } from "./projectAccess.js";
+import { validGitPath } from "./gitReadSnapshot.js";
 
 const maxFiles = 6;
 const maxFileBytes = 4096;
@@ -46,6 +47,9 @@ const saveInput = draftInput.extend({ documentSha256: hex }).strict();
 const savedInput = z.object({ packId: id, revisionId: id.optional() }).strict();
 const revisedInput = z.object({ packId: id, baseRevisionId: id, markdown: z.string().min(3).max(maxMarkdownBytes) }).strict();
 const storedIdentity = z.object({ format: z.literal(packFormat), documentSha256: hex });
+const storedScope = z.object({
+  sources: z.array(z.object({ path: z.string(), bytes: z.number().int().positive(), sha256: hex })).min(1).max(12),
+});
 const storedAuthoring = z.object({
   template: z.object({ name: z.string() }),
   ruleProfile: z.object({ name: z.string() }).nullable(),
@@ -155,6 +159,15 @@ export function isReviewedRevision(record: Pick<TaskPackRecord, "generationRecip
 }
 
 export function isLocalTaskPack(record: TaskPackRecord) { return isReviewedRevision(record); }
+
+export function reviewedTaskPackSourcePaths(revision: Pick<TaskPackRecord, "generationRecipe" | "generatedPrompt">) {
+  if (!isReviewedRevision(revision)) return null;
+  const parsed = storedScope.safeParse(revision.generationRecipe);
+  if (!parsed.success) return null;
+  const paths = parsed.data.sources.map(source => source.path);
+  if (paths.some(file => !validGitPath(file) || isProtectedProjectPath(file))) return null;
+  return [...new Set(paths)];
+}
 
 export function createLocalTaskPacks(
   storage: StorageAdapter,

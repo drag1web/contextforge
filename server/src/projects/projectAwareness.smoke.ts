@@ -142,6 +142,26 @@ scenario("truncated inventory never claims a complete file comparison", () => {
   assert.equal(view.fileChanges, null);
 });
 
+scenario("a command changed under the same name changes the observed structure", () => {
+  const first = project("2026-09-08T08:00:00.000Z", 60);
+  first.scripts = { test: "node --test" };
+  const second = project("2026-09-08T09:00:00.000Z", 60);
+  second.scripts = { test: "node --test tests" };
+  second.detectedStack.push("React");
+  second.packageManager = "pnpm";
+  const inventory = { filePaths: ["package.json"], inventoryTruncated: false };
+  const state = advanceProjectAwarenessState(
+    advanceProjectAwarenessState(null, createProjectAwarenessSnapshot(first, inventory)),
+    createProjectAwarenessSnapshot(second, inventory),
+  );
+  assert.deepEqual(parseProjectAwarenessState(state), state);
+  const view = buildProjectAwarenessView(state);
+  assert.equal(view.status, "changed");
+  assert.deepEqual(view.fileChanges, { added: [], removed: [] });
+  assert.deepEqual(view.structureChanges, { packageManager: true, technologies: true, commands: true, evidence: false });
+  assert.ok(!JSON.stringify(state).includes(first.scripts.test));
+});
+
 scenario("malformed historical state is rejected", () => {
   assert.equal(
     parseProjectAwarenessState({

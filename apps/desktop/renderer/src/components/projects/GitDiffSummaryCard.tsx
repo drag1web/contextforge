@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import {
@@ -14,8 +14,8 @@ import {
   ShieldCheck
 } from "lucide-react";
 
-import { getProjectGitDiffSummary, getTaskPacks } from "../../api/client";
-import type { GitDiffFileSummary, GitDiffSummaryResult, TaskPack } from "../../types";
+import { getDesktopTaskPackScope, getProjectGitDiffSummary, type SavedTaskPackScope } from "../../api/client";
+import type { GitDiffFileSummary, GitDiffSummaryResult } from "../../types";
 import { Button } from "../ui/Button";
 
 interface GitDiffSummaryCardProps {
@@ -27,7 +27,7 @@ const DIFF_PREVIEW_LIMIT = 8;
 
 type DiffBadgeTone = "success" | "warning" | "danger" | "muted";
 type ReviewVerdict = "none" | "looks-good" | "needs-changes" | "blocked";
-type AlignmentStatus = "loading" | "no-task-pack" | "no-context" | "aligned" | "partial" | "outside" | "clean" | "unavailable";
+type AlignmentStatus = "loading" | "no-task-pack" | "no-context" | "aligned" | "partial" | "outside" | "incomplete" | "clean" | "unavailable";
 
 interface DiffReviewSignal {
   id: string;
@@ -36,14 +36,15 @@ interface DiffReviewSignal {
   tone: DiffBadgeTone;
 }
 
+type ScopeMatch = "inside" | "outside" | "unknown";
+
 interface TaskPackDiffAlignment {
   status: AlignmentStatus;
-  taskPack: TaskPack | null;
-  selectedPaths: string[];
-  changedPaths: string[];
-  overlapPaths: string[];
-  outsidePaths: string[];
-  selectedOnlyCount: number;
+  matches: Map<string, ScopeMatch>;
+  inside: number;
+  outside: number;
+  unknown: number;
+  omitted: number;
 }
 
 const SCOPE_LABEL_KEYS: Record<GitDiffFileSummary["scope"], string> = {
@@ -134,129 +135,43 @@ function buildScopeSummary(diffSummary: GitDiffSummaryResult, t: TFunction) {
   return parts.join(" · ");
 }
 
-function normalizeDisplayPath(path: string) {
-  return path.replace(/\\/g, "/").replace(/^\.\//, "").trim();
-}
-
-function normalizeComparablePath(path: string) {
-  return normalizeDisplayPath(path).toLowerCase();
-}
-
 function truncateText(value: string, maxLength = 72) {
   return value.length > maxLength ? `${value.slice(0, maxLength - 1)}…` : value;
 }
 
-function parseRelevantFileCandidates(markdown: string) {
-  const sectionMatch = markdown.match(/## Relevant File Candidates\n([\s\S]*?)(?=\n## |$)/i);
-
-  if (!sectionMatch) {
-    return [];
-  }
-
-  return sectionMatch[1]
-    .split(/\r?\n/)
-    .map((line) => line.match(/^-\s+(.+)$/)?.[1]?.trim() ?? "")
-    .filter((value) => value && !value.toLowerCase().startsWith("no relevant"))
-    .map((value) => normalizeDisplayPath(value))
-    .filter((value) => value && !value.includes(":"))
-    .filter((value, index, array) => array.findIndex((item) => normalizeComparablePath(item) === normalizeComparablePath(value)) === index);
-}
-
-function getLatestProjectTaskPack(taskPacks: TaskPack[], projectId: number) {
-  return taskPacks
-    .filter((taskPack) => taskPack.projectId === projectId)
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0] ?? null;
-}
-
 function buildTaskPackAlignment(
-  diffSummary: GitDiffSummaryResult | null,
-  taskPacks: TaskPack[] | null,
-  projectId: number,
-  isLoadingTaskPacks: boolean,
-  taskPackError: string | null
+  diff: GitDiffSummaryResult | null,
+  scope: SavedTaskPackScope | null,
+  failed: boolean
 ): TaskPackDiffAlignment {
-  if (taskPackError) {
-    return {
-      status: "unavailable",
-      taskPack: null,
-      selectedPaths: [],
-      changedPaths: [],
-      overlapPaths: [],
-      outsidePaths: [],
-      selectedOnlyCount: 0
-    };
+  const matches = new Map<string, ScopeMatch>();
+  const selected = new Set(scope?.kind === "known" ? scope.paths : []);
+  for (const file of diff?.files ?? []) {
+    const renamed = file.status === "renamed";
+    if (selected.has(file.path) || (renamed && file.originalPath && selected.has(file.originalPath))) {
+      matches.set(file.path, "inside");
+    } else if (scope?.kind !== "known" || file.status === "unknown" || (renamed && !file.originalPath)) {
+      matches.set(file.path, "unknown");
+    } else {
+      matches.set(file.path, "outside");
+    }
   }
 
-  if (isLoadingTaskPacks || taskPacks === null) {
-    return {
-      status: "loading",
-      taskPack: null,
-      selectedPaths: [],
-      changedPaths: [],
-      overlapPaths: [],
-      outsidePaths: [],
-      selectedOnlyCount: 0
-    };
-  }
-
-  const latestTaskPack = getLatestProjectTaskPack(taskPacks, projectId);
-
-  if (!latestTaskPack) {
-    return {
-      status: "no-task-pack",
-      taskPack: null,
-      selectedPaths: [],
-      changedPaths: [],
-      overlapPaths: [],
-      outsidePaths: [],
-      selectedOnlyCount: 0
-    };
-  }
-
-  const selectedPaths = parseRelevantFileCandidates(latestTaskPack.generatedPrompt);
-  const changedPaths = diffSummary?.isGitRepo
-    ? diffSummary.files.map((file) => normalizeDisplayPath(file.path))
-    : [];
-
-  if (changedPaths.length === 0) {
-    return {
-      status: "clean",
-      taskPack: latestTaskPack,
-      selectedPaths,
-      changedPaths,
-      overlapPaths: [],
-      outsidePaths: [],
-      selectedOnlyCount: selectedPaths.length
-    };
-  }
-
-  if (selectedPaths.length === 0) {
-    return {
-      status: "no-context",
-      taskPack: latestTaskPack,
-      selectedPaths,
-      changedPaths,
-      overlapPaths: [],
-      outsidePaths: changedPaths,
-      selectedOnlyCount: 0
-    };
-  }
-
-  const selectedSet = new Set(selectedPaths.map(normalizeComparablePath));
-  const changedSet = new Set(changedPaths.map(normalizeComparablePath));
-  const overlapPaths = changedPaths.filter((filePath) => selectedSet.has(normalizeComparablePath(filePath)));
-  const outsidePaths = changedPaths.filter((filePath) => !selectedSet.has(normalizeComparablePath(filePath)));
-  const selectedOnlyCount = selectedPaths.filter((filePath) => !changedSet.has(normalizeComparablePath(filePath))).length;
-
-  return {
-    status: overlapPaths.length === changedPaths.length ? "aligned" : overlapPaths.length > 0 ? "partial" : "outside",
-    taskPack: latestTaskPack,
-    selectedPaths,
-    changedPaths,
-    overlapPaths,
-    outsidePaths,
-    selectedOnlyCount
-  };
+  const values = [...matches.values()];
+  const inside = values.filter(match => match === "inside").length;
+  const outside = values.filter(match => match === "outside").length;
+  const omitted = Math.max(0, (diff?.totals.filesChanged ?? 0) - matches.size);
+  const unknown = values.length - inside - outside + omitted;
+  let status: AlignmentStatus;
+  if (failed) status = "unavailable";
+  else if (!scope) status = "loading";
+  else if (scope.kind === "missing") status = "no-task-pack";
+  else if (scope.kind === "unknown") status = "no-context";
+  else if (!diff?.dirty) status = "clean";
+  else if (unknown || diff.totals.isTruncated) status = "incomplete";
+  else if (!outside) status = "aligned";
+  else status = inside ? "partial" : "outside";
+  return { status, matches, inside, outside, unknown, omitted };
 }
 
 function getAlignmentCopy(alignment: TaskPackDiffAlignment, t: TFunction): { label: string; caption: string; tone: DiffBadgeTone } {
@@ -267,6 +182,8 @@ function getAlignmentCopy(alignment: TaskPackDiffAlignment, t: TFunction): { lab
       return { label: t("projectDetailsPage.diff.alignment.noTaskPack"), caption: t("projectDetailsPage.diff.alignment.noTaskPackDesc"), tone: "muted" };
     case "no-context":
       return { label: t("projectDetailsPage.diff.alignment.noContext"), caption: t("projectDetailsPage.diff.alignment.noContextDesc"), tone: "warning" };
+    case "incomplete":
+      return { label: t("projectDetailsPage.diff.alignment.incomplete"), caption: t("projectDetailsPage.diff.alignment.incompleteDesc"), tone: "warning" };
     case "aligned":
       return { label: t("projectDetailsPage.diff.alignment.aligned"), caption: t("projectDetailsPage.diff.alignment.alignedDesc"), tone: "success" };
     case "partial":
@@ -490,53 +407,38 @@ export function GitDiffSummaryCard({ projectId, enabled }: GitDiffSummaryCardPro
   const [hasRequested, setHasRequested] = useState(false);
   const [isReviewOpen, setIsReviewOpen] = useState(false);
   const [reviewVerdict, setReviewVerdict] = useState<ReviewVerdict>("none");
-  const [taskPacks, setTaskPacks] = useState<TaskPack[] | null>(null);
-  const [taskPackError, setTaskPackError] = useState<string | null>(null);
-  const [isLoadingTaskPacks, setIsLoadingTaskPacks] = useState(false);
+  const [scope, setScope] = useState<SavedTaskPackScope | null>(null);
+  const [scopeError, setScopeError] = useState(false);
+  const loadVersion = useRef(0);
 
   const loadDiffSummary = useCallback(async () => {
     if (!enabled) return;
-
+    const version = ++loadVersion.current;
     setIsLoading(true);
-    setIsLoadingTaskPacks(true);
     setError(null);
-    setTaskPackError(null);
+    setScope(null);
+    setScopeError(false);
 
     try {
-      const [nextDiffSummary, nextTaskPacksResult] = await Promise.all([
+      const [nextDiff, nextScope] = await Promise.all([
         getProjectGitDiffSummary(projectId),
-        getTaskPacks()
-          .then((items) => ({ ok: true as const, items }))
-          .catch((requestError) => ({
-            ok: false as const,
-            message: requestError instanceof Error ? requestError.message : t("projectDetailsPage.diff.taskPackHistoryError")
-          }))
+        getDesktopTaskPackScope(projectId).catch(() => null),
       ]);
-
-      setDiffSummary(nextDiffSummary);
-
-      if ("items" in nextTaskPacksResult) {
-        setTaskPacks(nextTaskPacksResult.items);
-        setTaskPackError(null);
-      } else {
-        setTaskPacks([]);
-        setTaskPackError(nextTaskPacksResult.message);
-      }
-
-      setHasRequested(true);
+      if (loadVersion.current !== version) return;
+      setDiffSummary(nextDiff);
+      setScope(nextScope);
+      setScopeError(nextScope === null);
     } catch (requestError) {
+      if (loadVersion.current !== version) return;
+      setDiffSummary(null);
       setError(requestError instanceof Error ? requestError.message : t("projectDetailsPage.diff.readError"));
-      setHasRequested(true);
     } finally {
-      setIsLoading(false);
-      setIsLoadingTaskPacks(false);
+      if (loadVersion.current === version) {
+        setHasRequested(true);
+        setIsLoading(false);
+      }
     }
   }, [enabled, projectId, t]);
-
-  useEffect(() => {
-    if (!enabled || hasRequested) return;
-    void loadDiffSummary();
-  }, [enabled, hasRequested, loadDiffSummary]);
 
   useEffect(() => {
     setDiffSummary(null);
@@ -544,10 +446,15 @@ export function GitDiffSummaryCard({ projectId, enabled }: GitDiffSummaryCardPro
     setHasRequested(false);
     setIsReviewOpen(false);
     setReviewVerdict("none");
-    setTaskPacks(null);
-    setTaskPackError(null);
-    setIsLoadingTaskPacks(false);
+    setScope(null);
+    setScopeError(false);
+    return () => { loadVersion.current++; };
   }, [projectId]);
+
+  useEffect(() => {
+    if (!enabled || hasRequested) return;
+    void loadDiffSummary();
+  }, [enabled, hasRequested, loadDiffSummary]);
 
   const previewFiles = useMemo(
     () => (diffSummary?.isGitRepo ? diffSummary.files.slice(0, DIFF_PREVIEW_LIMIT) : []),
@@ -561,8 +468,8 @@ export function GitDiffSummaryCard({ projectId, enabled }: GitDiffSummaryCardPro
   );
   const primarySignals = reviewSignals.slice(0, 3);
   const taskPackAlignment = useMemo(
-    () => buildTaskPackAlignment(diffSummary, taskPacks, projectId, isLoadingTaskPacks, taskPackError),
-    [diffSummary, isLoadingTaskPacks, projectId, taskPackError, taskPacks]
+    () => buildTaskPackAlignment(diffSummary, scope, scopeError),
+    [diffSummary, scope, scopeError]
   );
   const alignmentCopy = useMemo(() => getAlignmentCopy(taskPackAlignment, t), [taskPackAlignment, t]);
 
@@ -663,9 +570,9 @@ export function GitDiffSummaryCard({ projectId, enabled }: GitDiffSummaryCardPro
                   <p className="text-xs leading-5 text-neutral-600">
                     {t("projectDetailsPage.diff.alignment.description")}
                   </p>
-                  {taskPackAlignment.taskPack && (
+                  {scope && scope.kind !== "missing" && (
                     <p className="mt-1 truncate text-[11px] text-neutral-700">
-                      {t("projectDetailsPage.diff.latestTaskPack", { title: truncateText(taskPackAlignment.taskPack.title) })}
+                      {t("projectDetailsPage.diff.latestTaskPack", { title: truncateText(scope.title) })}
                     </p>
                   )}
                 </div>
@@ -674,28 +581,26 @@ export function GitDiffSummaryCard({ projectId, enabled }: GitDiffSummaryCardPro
               <div className="grid w-full gap-2 sm:w-auto sm:grid-cols-3">
                 <div className="rounded-xl border border-neutral-900 bg-black/25 px-3 py-2">
                   <p className="cf-tech-label text-[9px] uppercase text-neutral-700">{t("projectDetailsPage.diff.alignment.overlap")}</p>
-                  <p className="mt-1 text-sm font-semibold text-white">{taskPackAlignment.overlapPaths.length}</p>
+                  <p className="mt-1 text-sm font-semibold text-white">{taskPackAlignment.inside}</p>
                 </div>
                 <div className="rounded-xl border border-neutral-900 bg-black/25 px-3 py-2">
                   <p className="cf-tech-label text-[9px] uppercase text-neutral-700">{t("projectDetailsPage.diff.alignment.outsideCount")}</p>
-                  <p className="mt-1 text-sm font-semibold text-white">{taskPackAlignment.outsidePaths.length}</p>
+                  <p className="mt-1 text-sm font-semibold text-white">{taskPackAlignment.outside}</p>
                 </div>
                 <div className="rounded-xl border border-neutral-900 bg-black/25 px-3 py-2">
-                  <p className="cf-tech-label text-[9px] uppercase text-neutral-700">{t("projectDetailsPage.diff.alignment.context")}</p>
-                  <p className="mt-1 text-sm font-semibold text-white">{taskPackAlignment.selectedPaths.length}</p>
+                  <p className="cf-tech-label text-[9px] uppercase text-neutral-700">{t("projectDetailsPage.diff.alignment.unknown")}</p>
+                  <p className="mt-1 text-sm font-semibold text-white">{taskPackAlignment.unknown}</p>
                 </div>
               </div>
             </div>
 
             <div className="mt-3 rounded-xl border border-neutral-900 bg-black/25 px-3 py-2 text-xs leading-5 text-neutral-500">
               {alignmentCopy.caption}
-              {taskPackAlignment.outsidePaths.length > 0 && (
-                <span className="mt-2 block text-neutral-600">
-                  {t("projectDetailsPage.diff.outsideLatestContext", { files: taskPackAlignment.outsidePaths.slice(0, 3).map((filePath) => truncateText(filePath, 44)).join(", ") })}
-                  {taskPackAlignment.outsidePaths.length > 3 ? `, ${t("projectDetailsPage.counts.more", { count: taskPackAlignment.outsidePaths.length - 3 })}` : ""}
+              {taskPackAlignment.omitted > 0 && (
+                <span className="mt-2 block text-neutral-500">
+                  {t("projectDetailsPage.diff.alignment.omitted", { count: taskPackAlignment.omitted })}
                 </span>
               )}
-              {taskPackError && <span className="mt-2 block text-amber-100/70">{taskPackError}</span>}
             </div>
           </div>
 
@@ -812,6 +717,7 @@ export function GitDiffSummaryCard({ projectId, enabled }: GitDiffSummaryCardPro
               </DiffBadge>
             </div>
 
+            <p className="mb-3 text-xs leading-5 text-neutral-500">{t("projectDetailsPage.diff.lineStats.hint")}</p>
             {previewFiles.length === 0 ? (
               <div className="rounded-xl border border-emerald-400/15 bg-emerald-400/10 px-3 py-2 text-sm text-emerald-100">
                 <CheckCircle2 size={14} className="mr-2 inline" />
@@ -819,14 +725,15 @@ export function GitDiffSummaryCard({ projectId, enabled }: GitDiffSummaryCardPro
               </div>
             ) : (
               <div className="space-y-2">
-                {previewFiles.map((file, index) => {
+                {previewFiles.map(file => {
                   const lineStatLabel = getLineStatLabel(file, t);
+                  const scopeMatch = taskPackAlignment.matches.get(file.path);
                   const additionsLabel = formatLineCount(file.additions, "+");
                   const deletionsLabel = formatLineCount(file.deletions, "-");
 
                   return (
                     <div
-                      key={`${file.scope}-${file.path}-${index}`}
+                      key={file.path}
                       className="flex min-w-0 items-center justify-between gap-3 rounded-xl border border-neutral-900 bg-black/25 px-3 py-2"
                     >
                       <div className="flex min-w-0 items-center gap-2">
@@ -835,6 +742,9 @@ export function GitDiffSummaryCard({ projectId, enabled }: GitDiffSummaryCardPro
                           <p className="truncate text-xs text-neutral-300">{file.path}</p>
                           {file.originalPath && (
                             <p className="truncate text-[11px] text-neutral-700">{t("projectDetailsPage.diff.fromPath", { path: file.originalPath })}</p>
+                          )}
+                          {scopeMatch && taskPackAlignment.status !== "loading" && (
+                            <p className="text-[11px] text-neutral-500">{t(`projectDetailsPage.diff.alignment.file.${scopeMatch}`)}</p>
                           )}
                         </div>
                       </div>
@@ -855,9 +765,11 @@ export function GitDiffSummaryCard({ projectId, enabled }: GitDiffSummaryCardPro
                             </span>
                           </>
                         )}
-                        <span className="rounded-full border border-neutral-800 bg-black/35 px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] text-neutral-500">
-                          {t(SCOPE_LABEL_KEYS[file.scope])}
-                        </span>
+                        {(file.scopes ?? [file.scope]).map(scope => (
+                          <span key={scope} className="rounded-full border border-neutral-800 bg-black/35 px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] text-neutral-500">
+                            {t(SCOPE_LABEL_KEYS[scope])}
+                          </span>
+                        ))}
                         <span className="rounded-full border border-neutral-800 bg-black/35 px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] text-neutral-500">
                           {t(STATUS_LABEL_KEYS[file.status])}
                         </span>

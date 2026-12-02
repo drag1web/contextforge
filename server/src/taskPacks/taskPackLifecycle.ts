@@ -180,6 +180,7 @@ export interface TaskPackDraftContent {
   readonly performanceSessionId: string | null;
   readonly understandingSnapshotId: string | null;
   readonly reviewedUnderstandingSnapshotId: string | null;
+  readonly desktopSuggestedSourcePaths?: readonly string[];
 }
 
 export interface PersistedTaskPackDraft {
@@ -984,7 +985,7 @@ function assertTaskPackDraftContent(value: unknown): asserts value is TaskPackDr
     "performanceSessionId",
     "understandingSnapshotId",
     "reviewedUnderstandingSnapshotId",
-  ]);
+  ], ["desktopSuggestedSourcePaths"]);
   assertNonEmptyString(content.rawTask, "draft rawTask");
   assertNonEmptyString(content.taskType, "draft taskType");
   assertNonEmptyString(content.targetTool, "draft targetTool");
@@ -1000,6 +1001,9 @@ function assertTaskPackDraftContent(value: unknown): asserts value is TaskPackDr
     content.reviewedUnderstandingSnapshotId,
     "draft reviewedUnderstandingSnapshotId",
   );
+  if ("desktopSuggestedSourcePaths" in content) {
+    assertStringArray(content.desktopSuggestedSourcePaths, "draft desktopSuggestedSourcePaths");
+  }
   if (!Array.isArray(content.clarifications)) {
     invalidContract("Draft clarifications must be an array.");
   }
@@ -1228,9 +1232,10 @@ function assertClosedRecord(
   value: unknown,
   label: string,
   allowedKeys: readonly string[],
+  optionalKeys: readonly string[] = [],
 ): Record<string, unknown> {
   const record = assertRecord(value, label);
-  const allowed = new Set(allowedKeys);
+  const allowed = new Set([...allowedKeys, ...optionalKeys]);
   for (const key of Object.keys(record)) {
     if (!allowed.has(key)) invalidContract(`${label} contains unknown field ${key}.`);
   }

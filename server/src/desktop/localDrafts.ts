@@ -6,6 +6,8 @@ import { createTaskPackDraftApplicationService, TaskPackDraftApplicationError } 
 import { isSecretLikeSemanticLiteral } from "../contextEngineV2/domain/semanticLiteralSafety.js";
 import type { TaskPackDraftContent } from "../taskPacks/taskPackLifecycle.js";
 import { taskPackDraftContentSchema } from "../routes/taskPackDrafts.js";
+import { validGitPath } from "./gitReadSnapshot.js";
+import { isProtectedProjectPath } from "./projectAccess.js";
 
 type ProjectIdentity = { sessionId: number; storageId: number };
 type DraftProjects = {
@@ -32,6 +34,8 @@ const boundedContent = taskPackDraftContentSchema.extend({
   performanceSessionId: z.string().max(180).nullable(),
   understandingSnapshotId: z.string().max(180).nullable(),
   reviewedUnderstandingSnapshotId: z.string().max(180).nullable(),
+  desktopSuggestedSourcePaths: z.array(z.string().max(180).refine(file =>
+    validGitPath(file) && !isProtectedProjectPath(file))).min(1).max(120).optional(),
 }).strict().refine(value => ![
   value.rawTask, value.customRulesText, value.acceptanceCriteriaText,
   ...value.clarifications.flatMap(({ question, answer }) => [question, answer]),

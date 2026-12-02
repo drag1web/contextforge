@@ -114,6 +114,12 @@ export interface ProjectAwareness {
   } | null;
   readinessChange: ProjectAwarenessReadinessChange | null;
   readinessCheckChanges: ProjectAwarenessReadinessCheckChange[];
+  structureChanges?: {
+    packageManager: boolean;
+    technologies: boolean;
+    commands: boolean;
+    evidence: boolean;
+  };
 }
 
 export type TargetTool = "codex" | "cursor" | "claude" | "gemini" | "generic";
@@ -264,6 +270,7 @@ export interface GitDiffFileSummary {
   originalPath?: string | null;
   status: GitFileChangeKind;
   scope: GitDiffScope;
+  scopes?: GitDiffScope[];
   additions: number | null;
   deletions: number | null;
   binary: boolean;
@@ -750,6 +757,7 @@ export interface AgentsPreview {
 }
 
 export interface TaskPackDraft {
+  desktopSuggestedSourcePaths?: readonly string[];
   desktopTitle?: string;
   desktopContextSelection?: { previewId: string; paths: string[]; engine: string };
   projectId: number;

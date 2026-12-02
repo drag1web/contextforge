@@ -49,6 +49,7 @@ import type {
   UpdateAppSettingsInput,
 } from "../types";
 import type { ProjectRegistrations } from "../types/projectRegistrations";
+import i18n from "../i18n";
 import { parseTaskPackWorkflowIndex } from "../utils/taskPackWorkflowIndex";
 import { assertTaskPackRevisionReadId, parseTaskPackRevisionHistoryResponse,
   parseTaskPackRevisionDetailResponse } from "../utils/taskPackRevisionHistory";
@@ -74,7 +75,9 @@ export class ApiRequestError extends Error {
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const error = (code: string, status: number) => {
     const ru = window.document.documentElement.lang.toLowerCase().startsWith("ru");
-    const message = code === "desktop_catalog_conflict"
+    const message = code === "desktop_access_denied" && (url.endsWith("/git-worktree") || url.endsWith("/git-task-pack-scope"))
+      ? i18n.t("projectDetailsPage.gitStatus.readRequired")
+      : code === "desktop_catalog_conflict"
       ? (ru ? "Элемент используется в каталоге или достигнут лимит." : "The entry is in use or the catalog limit has been reached.")
       : status === 403
       ? (ru ? "Операция недоступна в сеансе чтения." : "Operation unavailable in the READ session.")
@@ -358,11 +361,42 @@ export async function getProjectGitStatus(
 export async function getProjectGitDiffSummary(
   projectId: number,
 ): Promise<GitDiffSummaryResult> {
-  const data = await request<{ ok: true; diffSummary: GitDiffSummaryResult }>(
-    `/projects/${projectId}/git/diff-summary`,
-  );
+  return (await getDesktopGitWorktree(projectId)).diffSummary;
+}
 
-  return data.diffSummary;
+export async function getDesktopProjectGitStatus(projectId: number): Promise<GitStatusResult> {
+  return (await getDesktopGitWorktree(projectId)).status;
+}
+
+export type SavedTaskPackScope =
+  | { kind: "missing" }
+  | { kind: "unknown"; title: string }
+  | { kind: "known"; title: string; paths: string[] };
+
+export async function getDesktopTaskPackScope(projectId: number): Promise<SavedTaskPackScope> {
+  const { scope } = await request<{ ok: true; scope: SavedTaskPackScope }>(`/projects/${projectId}/git-task-pack-scope`);
+  return scope;
+}
+
+export async function getDesktopGitWorktree(projectId: number) {
+  type Result = { kind: "ready"; status: GitStatusResult; diffSummary: GitDiffSummaryResult }
+    | { kind: "missing" | "unsupported" | "unavailable" | "read_error" | "limited" };
+  const { result } = await request<{ ok: true; result: Result }>(`/projects/${projectId}/git-worktree`);
+  if (result.kind === "ready") return result;
+  if (result.kind !== "missing") {
+    throw new ApiRequestError(i18n.t(`projectDetailsPage.gitStatus.failure.${result.kind}`), 503, { code: "git_" + result.kind });
+  }
+  const common = { isGitRepo: false, projectRoot: ".", repositoryRoot: null, branch: null, dirty: false, warnings: [] };
+  return {
+    status: {
+      ...common, staged: [], unstaged: [], untracked: [], latestCommit: null, isDetachedHead: false,
+      summary: { stagedCount: 0, unstagedCount: 0, untrackedCount: 0, totalChanged: 0, isTruncated: false },
+    },
+    diffSummary: {
+      ...common, files: [], generatedAt: new Date().toISOString(),
+      totals: { filesChanged: 0, additions: 0, deletions: 0, stagedFiles: 0, unstagedFiles: 0, untrackedFiles: 0, binaryFiles: 0, isTruncated: false },
+    },
+  };
 }
 
 export async function getProjectContextFiles(

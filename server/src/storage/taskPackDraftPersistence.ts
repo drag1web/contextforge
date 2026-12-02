@@ -36,6 +36,7 @@ export function serializeTaskPackDraftContent(content: TaskPackDraftContent): st
     performanceSessionId: content.performanceSessionId,
     understandingSnapshotId: content.understandingSnapshotId,
     reviewedUnderstandingSnapshotId: content.reviewedUnderstandingSnapshotId,
+    ...(content.desktopSuggestedSourcePaths && { desktopSuggestedSourcePaths: [...content.desktopSuggestedSourcePaths] }),
   });
 }
 

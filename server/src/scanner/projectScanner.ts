@@ -218,6 +218,7 @@ type ProjectReadPort = {
   stat(file: string): Promise<import("node:fs").Stats>;
   readFile(file: string, encoding: "utf-8"): Promise<string>;
   scannerMetadata?(root: string, inspectedDirectories: readonly string[]): Promise<readonly string[]>;
+  scannerInventoryLimited?(root: string): Promise<boolean>;
 };
 
 async function collectInventory(projectRoot: string, reader: ProjectReadPort): Promise<ScanInventory> {
@@ -225,9 +226,12 @@ async function collectInventory(projectRoot: string, reader: ProjectReadPort): P
   const directories: string[] = [];
   let entryCount = 0;
   let truncated = false;
+  let incomplete = false;
 
   async function walk(currentDir: string, depth: number) {
-    if (truncated || depth > MAX_SCAN_DEPTH) {
+    if (truncated) return;
+    if (depth > MAX_SCAN_DEPTH) {
+      incomplete = true;
       return;
     }
 
@@ -236,6 +240,7 @@ async function collectInventory(projectRoot: string, reader: ProjectReadPort): P
     try {
       entries = await reader.readdir(currentDir, { withFileTypes: true });
     } catch {
+      incomplete = true;
       return;
     }
 
@@ -278,7 +283,7 @@ async function collectInventory(projectRoot: string, reader: ProjectReadPort): P
   return {
     files,
     directories,
-    truncated
+    truncated: truncated || incomplete || await reader.scannerInventoryLimited?.(projectRoot) === true,
   };
 }
 

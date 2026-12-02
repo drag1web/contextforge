@@ -10,7 +10,7 @@ import {
   RefreshCw
 } from "lucide-react";
 
-import { getProjectGitStatus, getProjectGitHead, type ProjectGitHead } from "../../api/client";
+import { getDesktopProjectGitStatus } from "../../api/client";
 import type { GitStatusResult } from "../../types";
 import { Button } from "../ui/Button";
 
@@ -20,6 +20,7 @@ interface GitContextCardProps {
 }
 
 type GitBucket = "staged" | "unstaged" | "untracked";
+const buckets: GitBucket[] = ["staged", "unstaged", "untracked"];
 
 function GitMetric({
   label,
@@ -90,8 +91,6 @@ export function GitContextCard({ projectId, enabled }: GitContextCardProps) {
     }
   };
 
-  const metadataOnly = Boolean(window.contextforge?.readonlyBackend);
-  const [head, setHead] = useState<ProjectGitHead | null>(null);
   const loadStatus = useCallback(async () => {
     if (!enabled) return;
 
@@ -99,8 +98,7 @@ export function GitContextCard({ projectId, enabled }: GitContextCardProps) {
     setError(null);
 
     try {
-      if (metadataOnly) setHead(await getProjectGitHead(projectId));
-      else setStatus(await getProjectGitStatus(projectId));
+      setStatus(await getDesktopProjectGitStatus(projectId));
       setHasRequested(true);
     } catch (requestError) {
       setError(
@@ -112,7 +110,7 @@ export function GitContextCard({ projectId, enabled }: GitContextCardProps) {
     } finally {
       setIsLoading(false);
     }
-  }, [enabled, metadataOnly, projectId, t]);
+  }, [enabled, projectId, t]);
 
   useEffect(() => {
     if (!enabled || hasRequested) return;
@@ -121,12 +119,11 @@ export function GitContextCard({ projectId, enabled }: GitContextCardProps) {
 
   useEffect(() => {
     setStatus(null);
-    setHead(null);
     setError(null);
     setHasRequested(false);
   }, [projectId]);
 
-  const statusLabel = head ? t("localTaskPack.gitHeadMetadataOnly") : status
+  const statusLabel = status
     ? !status.isGitRepo
       ? t("projectDetailsPage.gitStatus.noRepo")
       : !status.dirty
@@ -195,10 +192,7 @@ export function GitContextCard({ projectId, enabled }: GitContextCardProps) {
 
       {!error && !status && (
         <div className="rounded-2xl border border-neutral-900 bg-black/35 p-4 text-sm leading-5 text-neutral-500">
-          {head?.state === "branch" ? t("localTaskPack.gitHeadBranch", { branch: head.branch }) :
-            head?.state === "detached" ? t("localTaskPack.gitHeadDetached", { oid: head.oid.slice(0, 12) }) :
-            head?.state === "missing" ? t("localTaskPack.gitHeadMissing") :
-            head?.state === "unsupported" ? t("localTaskPack.gitHeadUnsupported") : isLoading
+          {isLoading
             ? t("projectDetailsPage.gitStatus.readingLocal")
             : t("projectDetailsPage.gitStatus.openToLoad")}
         </div>
@@ -253,13 +247,12 @@ export function GitContextCard({ projectId, enabled }: GitContextCardProps) {
                         {t("projectDetailsPage.gitStatus.latestCommit")}
                       </p>
                       <p className="truncate text-sm font-medium text-white">
-                        {status.latestCommit.subject}
+                        {status.latestCommit.subject || status.latestCommit.shortHash}
                       </p>
-                      <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-neutral-600">
+                      {status.latestCommit.subject && <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-neutral-600">
                         <span>{status.latestCommit.shortHash}</span>
-                        <span>·</span>
-                        <span>{status.latestCommit.author}</span>
-                      </p>
+                        {status.latestCommit.author && <span>{status.latestCommit.author}</span>}
+                      </p>}
                       <p className="mt-1 flex items-center gap-1 text-xs text-neutral-700">
                         <Clock3 size={12} />
                         {new Intl.DateTimeFormat(locale, {
@@ -306,6 +299,25 @@ export function GitContextCard({ projectId, enabled }: GitContextCardProps) {
               />
             </div>
           </div>
+
+          {buckets.map(bucket => status[bucket].length > 0 && (
+            <section key={bucket} aria-label={bucketMeta[bucket].label} className="rounded-xl border border-neutral-900 bg-black/25 p-3">
+              <h3 className="mb-2 text-xs font-medium text-neutral-300">{bucketMeta[bucket].label}</h3>
+              <ul className="max-h-44 space-y-1 overflow-y-auto">
+                {status[bucket].map(file => (
+                  <li key={file.path} className="flex items-start justify-between gap-3 text-xs text-neutral-300">
+                    <span className="min-w-0 break-all">
+                      {file.path}
+                      {file.originalPath && <span className="block text-neutral-500">
+                        {t("projectDetailsPage.diff.fromPath", { path: file.originalPath })}
+                      </span>}
+                    </span>
+                    <GitBadge>{t(`projectDetailsPage.diff.status.${file.status === "untracked" ? "new" : file.status === "unknown" ? "changed" : file.status}`)}</GitBadge>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
 
           {status.warnings.length > 0 && (
             <div className="rounded-2xl border border-amber-300/15 bg-amber-300/10 p-4">

@@ -32,12 +32,13 @@ function ReviewedDocument({ document }: { document: LocalTaskPackDocument }) {
   );
 }
 
-export function LocalTaskPackContext({ projectId, title, description, authoring, selectedContext, formVersion, active, onSaved, onPending }: {
+export function LocalTaskPackContext({ projectId, title, description, authoring, selectedContext, suggestedPaths, formVersion, active, onSaved, onPending }: {
   projectId: number;
   title: string;
   description: string;
   authoring: LocalTaskPackAuthoring;
   selectedContext?: { previewId: string; paths: string[]; engine: string };
+  suggestedPaths?: readonly string[];
   formVersion: string;
   active: boolean;
   onSaved: () => Promise<void>;
@@ -54,7 +55,11 @@ export function LocalTaskPackContext({ projectId, title, description, authoring,
   const revision = useRef(0);
   const pending = useRef(false);
   const attempted = useRef(false);
+  const pendingSources = useRef<{ projectId: number; request: Promise<LocalTaskPackSource[]> } | null>(null);
   const selectedBytes = (files ?? noCandidates).reduce((bytes, file) => paths.includes(file.path) ? bytes + file.bytes : bytes, 0);
+  const suggestions = new Set(suggestedPaths);
+  const offeredSuggestions = files?.filter(file => suggestions.has(file.path)) ?? [];
+  const orderedFiles = [...offeredSuggestions, ...(files ?? noCandidates).filter(file => !suggestions.has(file.path))];
   const prepared = review?.formVersion === formVersion ? review.draft : null;
 
   useEffect(() => {
@@ -62,6 +67,7 @@ export function LocalTaskPackContext({ projectId, title, description, authoring,
       revision.current++;
       pending.current = false;
       attempted.current = false;
+      pendingSources.current = null;
       setFiles(null);
       setPaths([]);
       setReview(null);
@@ -118,7 +124,19 @@ export function LocalTaskPackContext({ projectId, title, description, authoring,
     if (!bridge) return;
     discardReview();
     void execute("files", async current => {
-      const result = await bridge.candidates(projectId);
+      // StrictMode can restart this effect while the first IPC call is in flight.
+      // The backend serializes source discovery with document operations.
+      let request = pendingSources.current?.projectId === projectId ? pendingSources.current.request : null;
+      if (!request) {
+        request = bridge.candidates(projectId);
+        pendingSources.current = { projectId, request };
+      }
+      let result: LocalTaskPackSource[];
+      try {
+        result = await request;
+      } finally {
+        if (pendingSources.current?.request === request) pendingSources.current = null;
+      }
       if (current()) {
         setFiles(result);
         setPaths([]);
@@ -182,6 +200,9 @@ export function LocalTaskPackContext({ projectId, title, description, authoring,
           </div>
         ) : <>
         <p className="text-sm text-neutral-400">{t("localTaskPack.sourcesHelp")}</p>
+        {offeredSuggestions.length > 0 && (
+          <p className="text-sm text-neutral-300">{t("localTaskPack.changesSuggestions")}</p>
+        )}
         <div className="flex flex-wrap items-center gap-3">
           <Button type="button" disabled={busy !== null} onClick={load}>{t("localTaskPack.reload")}</Button>
           <span className="text-xs text-neutral-400">{t("localTaskPack.selected", { count: paths.length, bytes: selectedBytes })}</span>
@@ -190,7 +211,7 @@ export function LocalTaskPackContext({ projectId, title, description, authoring,
         {files && files.length > 0 && (
           <fieldset disabled={busy !== null} className="max-h-64 space-y-1 overflow-auto rounded-xl border border-white/10 p-2">
             <legend className="sr-only">{t("localTaskPack.sourcesTitle")}</legend>
-            {files.map(file => {
+            {orderedFiles.map(file => {
               const checked = paths.includes(file.path);
               return (
                 <label key={file.path} className="flex items-center gap-3 rounded-lg px-2 py-2 text-sm hover:bg-white/5">
@@ -198,6 +219,9 @@ export function LocalTaskPackContext({ projectId, title, description, authoring,
                     disabled={!checked && (paths.length >= maxFiles || selectedBytes + file.bytes > maxBytes)}
                     className="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2" />
                   <span className="min-w-0 flex-1 break-all">{file.path}</span>
+                  {suggestions.has(file.path) && (
+                    <span className="shrink-0 text-xs text-neutral-400">{t("localTaskPack.changesSuggestion")}</span>
+                  )}
                   <span className="shrink-0 text-xs text-neutral-400">{t("localTaskPack.bytes", { count: file.bytes })}</span>
                 </label>
               );
