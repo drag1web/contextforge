@@ -181,6 +181,7 @@ export interface TaskPackDraftContent {
   readonly understandingSnapshotId: string | null;
   readonly reviewedUnderstandingSnapshotId: string | null;
   readonly desktopSuggestedSourcePaths?: readonly string[];
+  readonly desktopExcludedMemoryIds?: readonly number[];
 }
 
 export interface PersistedTaskPackDraft {
@@ -985,7 +986,7 @@ function assertTaskPackDraftContent(value: unknown): asserts value is TaskPackDr
     "performanceSessionId",
     "understandingSnapshotId",
     "reviewedUnderstandingSnapshotId",
-  ], ["desktopSuggestedSourcePaths"]);
+  ], ["desktopSuggestedSourcePaths", "desktopExcludedMemoryIds"]);
   assertNonEmptyString(content.rawTask, "draft rawTask");
   assertNonEmptyString(content.taskType, "draft taskType");
   assertNonEmptyString(content.targetTool, "draft targetTool");
@@ -1003,6 +1004,13 @@ function assertTaskPackDraftContent(value: unknown): asserts value is TaskPackDr
   );
   if ("desktopSuggestedSourcePaths" in content) {
     assertStringArray(content.desktopSuggestedSourcePaths, "draft desktopSuggestedSourcePaths");
+  }
+  if ("desktopExcludedMemoryIds" in content) {
+    const ids = content.desktopExcludedMemoryIds;
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > 256 ||
+        ids.some(id => !Number.isSafeInteger(id) || id <= 0) || new Set(ids).size !== ids.length) {
+      invalidContract("Draft Project Memory exclusions must contain distinct positive IDs.");
+    }
   }
   if (!Array.isArray(content.clarifications)) {
     invalidContract("Draft clarifications must be an array.");

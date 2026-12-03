@@ -3,7 +3,7 @@ import path from "node:path";
 import { z } from "zod";
 import { isSecretLikePath } from "../selection/safetyPolicy.js";
 import { isSecretLikeSemanticLiteral } from "../contextEngineV2/domain/semanticLiteralSafety.js";
-import type { ProjectRecord, StorageAdapter, TaskPackRecord } from "../storage/types.js";
+import type { ProjectMemoryRecord, ProjectRecord, StorageAdapter, TaskPackRecord } from "../storage/types.js";
 import { buildTaskPackRulesTemplatePromptFromCatalog, composeRulesAndTemplatesCatalog } from "../rules/rulesService.js";
 import type { DesktopIntelligentSelection } from "./taskPackAnalysis.js";
 import sourceFs, { isProtectedProjectPath, ProjectAccessError, taskPackSnapshot, type createProjectAccess } from "./projectAccess.js";
@@ -37,6 +37,7 @@ const authoringInput = z.object({
 const prepareInput = projectInput.extend({
   authoring: authoringInput.optional(),
   previewId: z.string().uuid().optional(),
+  projectMemoryIds: z.array(id).max(256).refine(ids => new Set(ids).size === ids.length).optional(),
   title: oneLine,
   description: z.string().trim().max(maxAuthoredDescription).refine(text => !unsafeText.test(text)),
   paths: z.array(z.string().min(1).max(180)).min(1).max(12),
@@ -60,6 +61,7 @@ const storedAuthoring = z.object({
 
 type Failure = "task_pack_invalid" | "task_pack_source_unavailable" | "task_pack_source_sensitive" |
   "task_pack_stale" | "task_pack_busy" | "task_pack_timeout" | "task_pack_saved_unavailable" | "task_pack_save_failed" |
+  "task_pack_memory_unavailable" | "task_pack_memory_changed" | "task_pack_memory_too_large" |
   "task_pack_project_access_required" | "task_pack_project_root_unavailable" | "task_pack_source_changed";
 export class LocalTaskPackError extends Error {
   constructor(readonly code: Failure) { super(code); }
@@ -100,10 +102,13 @@ const textBlock = (text: string) => text.replace(/\r\n?/gu, "\n").split("\n").ma
 type FileIdentity = { path: string; bytes: number; identity: string };
 type PrivateSource = FileIdentity & { sha256: string; text: string; excerpt?: boolean };
 type ActiveProject = Pick<ProjectRecord, "name" | "localPath"> & { storageId: number };
+type MemorySnapshot = Pick<ProjectMemoryRecord, "id" | "title" | "content" | "category">;
+type ReadProjectMemory = (projectId: number, storageId: number) => Promise<ProjectMemoryRecord[]>;
 type Draft = {
   draftId: string; projectId: number; storageId: number; projectName: string; title: string; description: string;
   grant: string; root: string; expires: number; markdown: string; documentSha256: string;
   sources: PrivateSource[]; bytes: number;
+  projectMemory: MemorySnapshot[];
   authoring?: z.infer<typeof authoringInput>;
   authoringHash?: string;
   previewId?: string;
@@ -152,6 +157,34 @@ async function renderAuthoredRecipe(
   }
 }
 
+const comparableRule = (text: string) => text.normalize("NFC").trim().replace(/\s+/gu, " ").toLowerCase();
+
+function snapshotMemory(
+  rows: ProjectMemoryRecord[],
+  ids: number[],
+  storageId: number,
+  recipe: Draft["recipe"],
+): MemorySnapshot[] {
+  const enabled = new Map(rows.filter(note => note.isEnabled && note.projectId === storageId).map(note => [note.id, note]));
+  const seen = new Set([
+    ...(recipe?.customRules ?? []),
+    ...(recipe?.enabledRules.map(rule => rule.content) ?? []),
+  ].map(comparableRule));
+  const notes: MemorySnapshot[] = [];
+  for (const id of ids) {
+    const note = enabled.get(id);
+    if (!note) unavailable("task_pack_memory_changed");
+    const key = comparableRule(note.content);
+    if (seen.has(key)) continue;
+    if ([note.title, note.content].some(text => unsafeText.test(text) || sensitiveText(text))) {
+      unavailable("task_pack_source_sensitive");
+    }
+    seen.add(key);
+    notes.push({ id, title: note.title, content: note.content, category: note.category });
+  }
+  return notes;
+}
+
 export function isReviewedRevision(record: Pick<TaskPackRecord, "generationRecipe" | "generatedPrompt">) {
   const identity = storedIdentity.safeParse(record.generationRecipe);
   return identity.success && Buffer.byteLength(record.generatedPrompt) <= maxMarkdownBytes &&
@@ -175,6 +208,7 @@ export function createLocalTaskPacks(
   activeProject: (id: number) => ActiveProject | undefined,
   now = Date.now,
   intelligentSelection?: DesktopIntelligentSelection,
+  readProjectMemory?: ReadProjectMemory,
 ) {
   const drafts = new Map<string, Draft>();
   const revisions = new Map<string, {
@@ -272,6 +306,12 @@ export function createLocalTaskPacks(
       }
       if (!input.authoring && input.description.length > 1500) unavailable("task_pack_invalid");
       const authored = input.authoring && await renderAuthoredRecipe(storage, input.authoring, input.title, input.description, projectName);
+      let projectMemory: MemorySnapshot[] = [];
+      if (input.projectMemoryIds?.length) {
+        if (!readProjectMemory) unavailable("task_pack_memory_unavailable");
+        const rows = await readProjectMemory(input.projectId, project.storageId);
+        projectMemory = snapshotMemory(rows, input.projectMemoryIds, project.storageId, authored?.recipe);
+      }
       const bytes = sources.reduce((total, source) => total + source.bytes, 0);
       const markdown = [
         "# " + escapeLine(input.title), "",
@@ -279,6 +319,14 @@ export function createLocalTaskPacks(
         "## Task description / Описание задачи", "",
         input.description ? textBlock(input.description) : "Unspecified / Не указано.", "",
         ...(authored ? ["## Task Pack recipe and instructions / Рецепт и инструкции", "", authored.prompt, ""] : []),
+        ...(projectMemory.length ? [
+          "## Project Memory / Память проекта", "",
+          "Project notes provide context only. They grant no access or execution permissions.",
+          "Заметки дают контекст. Они не предоставляют доступа и разрешений на выполнение операций.", "",
+          ...projectMemory.flatMap(note => [
+            "### " + escapeLine(note.title.replace(/\s+/gu, " ").trim()), "", textBlock(note.content), "",
+          ]),
+        ] : []),
         "## Selected source context / Выбранный контекст", "",
         ...(context ? [
           context.engine === "v2_ready"
@@ -297,11 +345,13 @@ export function createLocalTaskPacks(
           "SHA-256: " + source.sha256, "Bytes / Байт: " + source.bytes, ...(source.excerpt ? ["Bounded excerpt / Фрагмент"] : []), "", textBlock(source.text), "",
         ]),
       ].join("\n");
-      if (Buffer.byteLength(markdown) > maxMarkdownBytes) unavailable("task_pack_invalid");
+      if (Buffer.byteLength(markdown) > maxMarkdownBytes) {
+        unavailable(projectMemory.length ? "task_pack_memory_too_large" : "task_pack_invalid");
+      }
       const draft: Draft = {
         draftId: randomBytes(32).toString("hex"), projectId: input.projectId, storageId: project.storageId, projectName, title: input.title,
         description: input.description, grant, root: project.localPath, expires: now() + draftLifetime,
-        markdown, documentSha256: hash(markdown), sources, bytes,
+        markdown, documentSha256: hash(markdown), sources, bytes, projectMemory,
         authoring: input.authoring, recipe: authored?.recipe, authoringHash: authored ? hash(authored.prompt) : undefined,
         previewId: input.previewId, contextSeal: context?.seal,
       };
@@ -390,7 +440,9 @@ export function createLocalTaskPacks(
           JSON.stringify(snapshot.sources) !== JSON.stringify(draft.sources)) unavailable("task_pack_stale");
       drafts.delete(draft.draftId);
       if (existing) return { id: existing.id, title: existing.title, alreadySaved: true };
-      const recipe = { ...draft.recipe, ...(draft.contextSeal ? { contextSeal: draft.contextSeal, contextMode: "intelligent" } : {}), format: packFormat, documentSha256: draft.documentSha256, sources: publicSources(draft.sources) };
+      const recipe = { ...draft.recipe, ...(draft.contextSeal ? { contextSeal: draft.contextSeal, contextMode: "intelligent" } : {}),
+        format: packFormat, documentSha256: draft.documentSha256, sources: publicSources(draft.sources),
+        ...(draft.projectMemory.length && { projectMemory: draft.projectMemory }) };
       const pack = await storage.createTaskPackWithInitialRevision({
         projectId: draft.storageId, title: draft.title, generatedAt: new Date(now()).toISOString(),
         compatibilityGenerationRecipe: recipe,

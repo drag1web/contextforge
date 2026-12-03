@@ -16,6 +16,7 @@ export interface TaskPackPersistedDraftContent {
   readonly understandingSnapshotId: string | null;
   readonly reviewedUnderstandingSnapshotId: string | null;
   readonly desktopSuggestedSourcePaths?: readonly string[];
+  readonly desktopExcludedMemoryIds?: readonly number[];
 }
 
 export type TaskPackDraftLifecycle =

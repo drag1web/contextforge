@@ -36,6 +36,7 @@ const boundedContent = taskPackDraftContentSchema.extend({
   reviewedUnderstandingSnapshotId: z.string().max(180).nullable(),
   desktopSuggestedSourcePaths: z.array(z.string().max(180).refine(file =>
     validGitPath(file) && !isProtectedProjectPath(file))).min(1).max(120).optional(),
+  desktopExcludedMemoryIds: z.array(positive).min(1).max(256).refine(ids => new Set(ids).size === ids.length).optional(),
 }).strict().refine(value => ![
   value.rawTask, value.customRulesText, value.acceptanceCriteriaText,
   ...value.clarifications.flatMap(({ question, answer }) => [question, answer]),

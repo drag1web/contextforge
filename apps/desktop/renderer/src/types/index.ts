@@ -757,6 +757,7 @@ export interface AgentsPreview {
 }
 
 export interface TaskPackDraft {
+  desktopExcludedMemoryIds?: readonly number[];
   desktopSuggestedSourcePaths?: readonly string[];
   desktopTitle?: string;
   desktopContextSelection?: { previewId: string; paths: string[]; engine: string };

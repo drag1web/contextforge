@@ -16,7 +16,7 @@ import { registerTaskPackWorkflowRoutes } from "../routes/taskPackWorkflowRoutes
 import { createTaskPackApplicationService, TaskPackWorkflowApplicationError } from "../taskPacks/taskPackApplicationService.js";
 import { createTaskPackRevisionHistoryApplicationService } from "../taskPacks/taskPackRevisionHistoryApplicationService.js";
 import { registerTaskPackRevisionHistoryRoutes } from "../routes/taskPackRevisionHistoryRoutes.js";
-import { createLocalTaskPacks, isLocalTaskPack, isReviewedRevision, reviewedTaskPackSourcePaths } from "./localTaskPacks.js";
+import { createLocalTaskPacks, isLocalTaskPack, isReviewedRevision, LocalTaskPackError, reviewedTaskPackSourcePaths } from "./localTaskPacks.js";
 import { composeRulesAndTemplatesCatalog, createTemplate, updateTemplate, deleteTemplate, RulesServiceError } from "../rules/rulesService.js";
 import { createDesktopTaskPackAnalysis } from "./taskPackAnalysis.js";
 import type { AppSettings } from "../settings/settingsService.js";
@@ -157,7 +157,7 @@ export async function startOwnedServer(init: { credential: string; instance: str
   const taskPacks = createLocalTaskPacks(db, access, key => {
     const project = projects.get(key), storageId = durableIds.get(key);
     return project && storageId !== undefined ? { name: project.name, localPath: project.localPath, storageId } : undefined;
-  }, Date.now, taskAnalysis.selection);
+  }, Date.now, taskAnalysis.selection, readProjectMemory);
   const agentsDocument = createLocalAgentsDocument(access, key => {
     const project = projects.get(key), storageId = durableIds.get(key);
     return project && storageId !== undefined ? { name: project.name, localPath: project.localPath, storageId } : undefined;
@@ -615,15 +615,25 @@ export async function startOwnedServer(init: { credential: string; instance: str
     }
     res.json({ ok: true });
   });
-  app.get("/api/projects/:id/memories", async (req, res) => {
-    const project = projectOf(Number(req.params.id));
-    const storageId = durableIds.get(project.id), epoch = generation;
-    if (storageId === undefined || !await access.isApproved(project.localPath)) throw new Error("desktop_project_denied");
-    const rows = await db.listProjectMemories(storageId);
-    if (!await access.isApproved(project.localPath) || epoch !== generation || projects.get(project.id) !== project) {
-      throw new Error("desktop_project_denied");
+  async function readProjectMemory(projectId: number, expectedStorageId?: number) {
+    const project = projects.get(projectId);
+    const storageId = durableIds.get(projectId), epoch = generation;
+    if (!project || storageId === undefined || (expectedStorageId !== undefined && expectedStorageId !== storageId) ||
+        !await access.isApproved(project.localPath)) {
+      throw new LocalTaskPackError("task_pack_project_access_required");
     }
-    res.json({ ok: true, memories: rows.map(row => ({ ...row, projectId: project.id })) });
+    const rows = await db.listProjectMemories(storageId)
+      .catch(() => { throw new LocalTaskPackError("task_pack_memory_unavailable"); });
+    if (!await access.isApproved(project.localPath) || epoch !== generation ||
+        projects.get(projectId) !== project || durableIds.get(projectId) !== storageId) {
+      throw new LocalTaskPackError("task_pack_project_access_required");
+    }
+    return rows;
+  }
+  app.get("/api/projects/:id/memories", async (req, res) => {
+    const projectId = id.parse(Number(req.params.id));
+    const rows = await readProjectMemory(projectId);
+    res.json({ ok: true, memories: rows.map(row => ({ ...row, projectId })) });
   });
   app.get("/api/projects/:id/context-files", async (req, res) => {
     const { localPath: root } = projectOf(Number(req.params.id));

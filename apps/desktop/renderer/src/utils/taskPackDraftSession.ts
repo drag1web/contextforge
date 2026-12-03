@@ -30,6 +30,7 @@ function copyContent(
     understandingSnapshotId: content.understandingSnapshotId ?? null,
     reviewedUnderstandingSnapshotId: content.reviewedUnderstandingSnapshotId ?? null,
     ...(content.desktopSuggestedSourcePaths && { desktopSuggestedSourcePaths: [...content.desktopSuggestedSourcePaths] }),
+    ...(content.desktopExcludedMemoryIds?.length && { desktopExcludedMemoryIds: [...content.desktopExcludedMemoryIds] }),
   };
 }
 
@@ -60,6 +61,7 @@ export function deserializeTaskPackDraftContent(
     understandingSnapshotId: content.understandingSnapshotId ?? undefined,
     reviewedUnderstandingSnapshotId: content.reviewedUnderstandingSnapshotId ?? undefined,
     ...(content.desktopSuggestedSourcePaths && { desktopSuggestedSourcePaths: [...content.desktopSuggestedSourcePaths] }),
+    ...(content.desktopExcludedMemoryIds?.length && { desktopExcludedMemoryIds: [...content.desktopExcludedMemoryIds] }),
   };
 }
 
@@ -69,6 +71,7 @@ function copyEditableDraft(draft: TaskPackDraft): TaskPackDraft {
     enabledRuleIds: draft.enabledRuleIds?.slice(),
     clarifications: draft.clarifications?.map(({ question, answer }) => ({ question, answer })),
     ...(draft.desktopSuggestedSourcePaths && { desktopSuggestedSourcePaths: [...draft.desktopSuggestedSourcePaths] }),
+    ...(draft.desktopExcludedMemoryIds?.length && { desktopExcludedMemoryIds: [...draft.desktopExcludedMemoryIds] }),
   };
 }
 

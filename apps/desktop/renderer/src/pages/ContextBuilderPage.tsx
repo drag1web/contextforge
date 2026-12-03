@@ -19,14 +19,8 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import {
-  createProjectMemory,
-  deleteProjectMemory,
-  getProjectContextFiles,
-  getProjectMemories,
-  updateProjectMemory,
-} from "../api/client";
-import { ProjectMemoryWorkspace } from "../components/projects/ProjectMemoryWorkspace";
+import { getProjectContextFiles } from "../api/client";
+import { ProjectMemoryNotice, ProjectMemoryWorkspace } from "../components/projects/ProjectMemoryWorkspace";
 import { getWorkspaceProjectEntries, ProjectLoadNotice } from "../components/projects/ProjectReadAccess";
 import { WorkspacePageHeader } from "../components/layout/WorkspacePageHeader";
 import { Button } from "../components/ui/Button";
@@ -34,12 +28,8 @@ import {
   HorizontalSlidingSelector,
   VerticalSlidingSelector,
 } from "../components/ui/SlidingSelectors";
-import type {
-  Project,
-  ProjectContextFile,
-  ProjectMemory,
-  ProjectMemoryInput,
-} from "../types";
+import { useProjectMemory } from "../hooks/useProjectMemory";
+import type { Project, ProjectContextFile } from "../types";
 import type { ProjectRegistrationState } from "../types/projectRegistrations";
 
 interface ContextBuilderPageProps {
@@ -325,13 +315,11 @@ export function ContextBuilderPage({
   const { t } = useTranslation();
   const readOnly = Boolean(window.contextforge?.readonlyBackend);
   const [query, setQuery] = useState("");
-  const [selectedProjectId, setSelectedProjectId] = useState<number | null>(projects[0]?.id ?? null);
+  const [selection, setSelection] = useState<{ id: number | null; reference?: string } | null>(null);
   const [mode, setMode] = useState<WorkspaceMode>("overview");
   const [expandedCheckKey, setExpandedCheckKey] = useState<string | null>(null);
   const [contextFiles, setContextFiles] = useState<ProjectContextFile[]>([]);
   const [isContextHistoryLoading, setIsContextHistoryLoading] = useState(false);
-  const [projectMemories, setProjectMemories] = useState<ProjectMemory[]>([]);
-  const [isProjectMemoryLoading, setIsProjectMemoryLoading] = useState(false);
   const disconnectedProjects = useMemo(
     () => getWorkspaceProjectEntries(projects, registrations).flatMap(entry => entry.project ? [] : [entry.registration]),
     [projects, registrations],
@@ -357,23 +345,25 @@ export function ContextBuilderPage({
     );
   }, [projects, normalizedQuery]);
 
-  const selectedProject = useMemo(
-    () =>
-      projects.find((project) => project.id === selectedProjectId) ??
-      filteredProjects[0] ??
-      projects[0] ??
-      null,
-    [filteredProjects, projects, selectedProjectId],
-  );
+  const listedProjects = registrations.status === "ready" ? registrations.data.projects : undefined;
+  const selectedRegistration = listedProjects?.find(registration => registration.reference === selection?.reference);
+  const disconnectedSelection = mode === "memory" && selectedRegistration?.activeProjectId === null
+    ? selectedRegistration
+    : undefined;
+  const selectedProject = disconnectedSelection ? null
+    : projects.find(project => project.id === (selectedRegistration?.activeProjectId ?? selection?.id))
+      ?? filteredProjects[0] ?? projects[0] ?? null;
+  const selectedProjectId = selectedProject?.id ?? null;
+  const activeReference = listedProjects?.find(registration => registration.activeProjectId === selectedProject?.id)?.reference;
+  const memory = useProjectMemory(selectedProjectId);
 
   useEffect(() => {
-    if (projects.length === 0) {
-      setSelectedProjectId(null);
-      return;
-    }
-    if (selectedProjectId && projects.some((project) => project.id === selectedProjectId)) return;
-    setSelectedProjectId(projects[0].id);
-  }, [projects, selectedProjectId]);
+    if (selectedProjectId === null) return;
+    setSelection(current => {
+      if (current?.id === selectedProjectId && (!activeReference || current.reference === activeReference)) return current;
+      return { id: selectedProjectId, reference: activeReference };
+    });
+  }, [selectedProjectId, activeReference]);
 
   useEffect(() => {
     let active = true;
@@ -392,61 +382,6 @@ export function ContextBuilderPage({
       active = false;
     };
   }, [selectedProject]);
-
-  useEffect(() => {
-    let active = true;
-    if (!selectedProject) {
-      setProjectMemories([]);
-      return;
-    }
-
-    setIsProjectMemoryLoading(true);
-    getProjectMemories(selectedProject.id)
-      .then((memories) => active && setProjectMemories(memories))
-      .catch(() => active && setProjectMemories([]))
-      .finally(() => active && setIsProjectMemoryLoading(false));
-
-    return () => {
-      active = false;
-    };
-  }, [selectedProject]);
-
-  async function refreshProjectMemories(projectId: number) {
-    setProjectMemories(await getProjectMemories(projectId));
-  }
-
-  async function handleCreateProjectMemory(input: ProjectMemoryInput) {
-    if (!selectedProject) return;
-    setIsProjectMemoryLoading(true);
-    try {
-      await createProjectMemory(selectedProject.id, input);
-      await refreshProjectMemories(selectedProject.id);
-    } finally {
-      setIsProjectMemoryLoading(false);
-    }
-  }
-
-  async function handleUpdateProjectMemory(memoryId: number, input: Partial<ProjectMemoryInput>) {
-    if (!selectedProject) return;
-    setIsProjectMemoryLoading(true);
-    try {
-      await updateProjectMemory(selectedProject.id, memoryId, input);
-      await refreshProjectMemories(selectedProject.id);
-    } finally {
-      setIsProjectMemoryLoading(false);
-    }
-  }
-
-  async function handleDeleteProjectMemory(memoryId: number) {
-    if (!selectedProject) return;
-    setIsProjectMemoryLoading(true);
-    try {
-      await deleteProjectMemory(selectedProject.id, memoryId);
-      await refreshProjectMemories(selectedProject.id);
-    } finally {
-      setIsProjectMemoryLoading(false);
-    }
-  }
 
   if (projects.length === 0 && registrations.status !== "ready") {
     return <ProjectLoadNotice registrations={registrations} onRetry={onRetryRegistrations} />;
@@ -548,7 +483,10 @@ export function ContextBuilderPage({
                 activeIndex={filteredProjects.findIndex((project) => project.id === selectedProject?.id)}
                 getItemKey={(project) => project.id}
                 onSelect={(project) => {
-                  setSelectedProjectId(project.id);
+                  setSelection({
+                    id: project.id,
+                    reference: listedProjects?.find(registration => registration.activeProjectId === project.id)?.reference,
+                  });
                   setExpandedCheckKey(null);
                 }}
                 renderItem={(project, isSelected) => (
@@ -571,7 +509,18 @@ export function ContextBuilderPage({
               <ul className={`space-y-2 ${filteredProjects.length > 0 ? "mt-2" : ""}`}>
                 {filteredDisconnected.map(registration => (
                   <li key={registration.reference} className="rounded-2xl border border-neutral-900 bg-black/35 px-3 py-2.5">
-                    <p className="break-words text-sm font-semibold text-neutral-200">{registration.name}</p>
+                    {mode === "memory" ? (
+                      <button
+                        type="button"
+                        aria-pressed={disconnectedSelection?.reference === registration.reference}
+                        className="break-words text-left text-sm font-semibold text-neutral-200 hover:text-white"
+                        onClick={() => setSelection({ id: null, reference: registration.reference })}
+                      >
+                        {registration.name}
+                      </button>
+                    ) : (
+                      <p className="break-words text-sm font-semibold text-neutral-200">{registration.name}</p>
+                    )}
                     <p className="mt-1 text-xs text-neutral-400">{t("projectRead.required")}</p>
                     <Button type="button" className="mt-2" disabled={isLoading}
                       aria-label={t("projectRead.reconnectNamed", { name: registration.name })}
@@ -653,7 +602,7 @@ export function ContextBuilderPage({
                   <div className="rounded-2xl border border-neutral-900 bg-black/30 p-3">
                     <p className="cf-tech-label text-[9px] uppercase text-neutral-600">{t("contextBuilder.memoryActive")}</p>
                     <p className="mt-2 text-xl font-semibold text-white">
-                      {projectMemories.filter((memory) => memory.isEnabled).length}
+                      {memory.state.status === "ready" ? memory.state.memories.filter(note => note.isEnabled).length : "—"}
                     </p>
                   </div>
                 </div>
@@ -676,9 +625,9 @@ export function ContextBuilderPage({
                 ariaLabel={t("contextBuilder.workspaceModes")}
               />
 
-              <AnimatePresence mode="wait" initial={false}>
+              <AnimatePresence key={selectedProject.id} mode="wait" initial={false}>
                 <motion.div
-                  key={`${selectedProject.id}-${mode}`}
+                  key={mode}
                   initial={{ opacity: 0, y: 8 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -6 }}
@@ -818,16 +767,23 @@ export function ContextBuilderPage({
                     </div>
                   ) : null}
 
-                  {mode === "memory" ? (
+                  {mode === "memory" && (memory.state.status === "ready" ? (
                     <ProjectMemoryWorkspace
                       project={selectedProject}
-                      memories={projectMemories}
-                      isLoading={isLoading || isProjectMemoryLoading}
-                      onCreate={handleCreateProjectMemory}
-                      onUpdate={handleUpdateProjectMemory}
-                      onDelete={handleDeleteProjectMemory}
+                      memories={memory.state.memories}
+                      isLoading={isLoading || memory.state.isSaving}
+                      onCreate={memory.create}
+                      onUpdate={memory.update}
+                      onDelete={memory.remove}
                     />
-                  ) : null}
+                  ) : (
+                    <ProjectMemoryNotice
+                      status={memory.state.status}
+                      onRetry={memory.retry}
+                      onReconnect={activeReference ? () => onReconnectProject(activeReference) : undefined}
+                      isBusy={isLoading}
+                    />
+                  ))}
 
                   {mode === "history" ? (
                     <ContextHistoryWorkspace
@@ -841,7 +797,15 @@ export function ContextBuilderPage({
               </AnimatePresence>
             </div>
           </main>
-        ) : null}
+        ) : (
+          <main className="min-h-0 overflow-y-auto">
+            <ProjectMemoryNotice
+              status="accessUnavailable"
+              onReconnect={disconnectedSelection ? () => onReconnectProject(disconnectedSelection.reference) : undefined}
+              isBusy={isLoading}
+            />
+          </main>
+        )}
       </div>
     </section>
   );

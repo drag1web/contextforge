@@ -1,5 +1,7 @@
 import { localTaskPackErrorKey } from "../utils/localTaskPackErrors";
 import { LocalTaskPackContext } from "../components/taskPacks/LocalTaskPack";
+import { TaskPackProjectMemory } from "../components/taskPacks/TaskPackProjectMemory";
+import { useProjectMemory } from "../hooks/useProjectMemory";
 import type { LocalTaskPackAuthoring } from "../types/localTaskPacks";
 import {
   useCallback,
@@ -2952,6 +2954,13 @@ export function TaskPackBuilderPage({
   onGenerate
 }: TaskPackBuilderPageProps) {
   const localMode = Boolean(localTaskPackSaved);
+  const projectMemory = useProjectMemory(localMode ? draft.projectId : null);
+  const enabledMemory = projectMemory.state.status === "ready"
+    ? projectMemory.state.memories.filter(note => note.isEnabled)
+    : [];
+  const projectMemoryIds = projectMemory.state.status === "ready"
+    ? enabledMemory.filter(note => !draft.desktopExcludedMemoryIds?.includes(note.id)).map(note => note.id)
+    : null;
   const canAnalyzeInDesktop = Boolean(window.contextforge?.localTaskPacks?.understand && window.contextforge?.localTaskPacks?.preview);
   const latestDraft = useRef(draft);
   useLayoutEffect(() => { latestDraft.current = draft; }, [draft]);
@@ -2967,7 +2976,7 @@ export function TaskPackBuilderPage({
     customRules: splitLines(draft.customRulesText), acceptanceCriteriaPresetId: draft.acceptanceCriteriaPresetId || undefined,
     acceptanceCriteria: splitLines(draft.acceptanceCriteriaText),
   };
-  const localVersion = JSON.stringify([localTitle, draft.rawTask, authoring, draft.desktopContextSelection, draft.clarifications]);
+  const localVersion = JSON.stringify([localTitle, draft.rawTask, authoring, draft.desktopContextSelection, draft.clarifications, projectMemoryIds]);
   const [persistenceConfirmation, setPersistenceConfirmation] = useState<{
     kind: "discarding" | "reloading";
     sessionId: string;
@@ -4667,7 +4676,15 @@ export function TaskPackBuilderPage({
                     </div>
 
                     {localTaskPackSaved && (
-                      <div className="mt-4">
+                      <div className="mt-4 space-y-3">
+                        <TaskPackProjectMemory state={projectMemory.state} selectedIds={projectMemoryIds ?? []}
+                          disabled={localPending} onRetry={projectMemory.retry}
+                          onToggle={id => {
+                            const excluded = enabledMemory.filter(note => note.id === id
+                              ? !draft.desktopExcludedMemoryIds?.includes(id)
+                              : draft.desktopExcludedMemoryIds?.includes(note.id)).map(note => note.id);
+                            updateDraft({ desktopExcludedMemoryIds: excluded.length ? excluded : undefined });
+                          }} />
                         {!draft.desktopContextSelection && (
                           <Button variant="secondary" type="button" disabled={localPending}
                             aria-expanded={manualContext} onClick={() => setManualContext(value => !value)}>
@@ -4676,6 +4693,7 @@ export function TaskPackBuilderPage({
                         )}
                         <LocalTaskPackContext projectId={draft.projectId} title={localTitle} description={draft.rawTask}
                           authoring={authoring} formVersion={localVersion} selectedContext={draft.desktopContextSelection}
+                          projectMemoryIds={projectMemoryIds} onReloadMemory={projectMemory.retry}
                           suggestedPaths={draft.desktopSuggestedSourcePaths}
                           active={activeBuilderSection === "context" && (manualContext || Boolean(draft.desktopContextSelection))}
                           onSaved={localTaskPackSaved} onPending={setLocalPending} />

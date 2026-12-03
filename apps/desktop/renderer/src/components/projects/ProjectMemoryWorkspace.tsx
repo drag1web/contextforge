@@ -4,12 +4,15 @@ import {
   CheckCircle2,
   CircleOff,
   Edit3,
+  Loader2,
   Plus,
   Save,
+  Search,
+  Shield,
   Trash2,
   X,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type {
@@ -56,6 +59,9 @@ const MEMORY_CATEGORIES: ProjectMemoryCategory[] = [
   "custom",
 ];
 
+const TITLE_LIMIT = 120;
+const CONTENT_LIMIT = 1200;
+
 function MemoryForm({
   value,
   onChange,
@@ -72,7 +78,12 @@ function MemoryForm({
   isLoading: boolean;
 }) {
   const { t } = useTranslation();
-  const canSubmit = value.title.trim().length > 0 && value.content.trim().length > 0;
+  const fieldId = useId();
+  const titleLength = value.title.trim().length;
+  const contentLength = value.content.trim().length;
+  const titleTooLong = titleLength > TITLE_LIMIT;
+  const contentTooLong = contentLength > CONTENT_LIMIT;
+  const canSubmit = titleLength > 0 && contentLength > 0 && !titleTooLong && !contentTooLong;
 
   const categoryOptions = useMemo<SelectOption<ProjectMemoryCategory>[]>(
     () =>
@@ -101,8 +112,15 @@ function MemoryForm({
             value={value.title}
             onChange={(event) => onChange({ ...value, title: event.target.value })}
             placeholder={t("contextBuilder.memoryTitlePlaceholder")}
+            aria-invalid={titleTooLong}
+            aria-describedby={titleTooLong ? fieldId + "-title" : undefined}
             className="mt-2 h-11 w-full rounded-2xl border border-neutral-900 bg-black/55 px-4 text-sm text-white outline-none transition placeholder:text-neutral-700 hover:border-neutral-800 focus:border-white/40 focus:ring-4 focus:ring-white/5"
           />
+          {titleTooLong && (
+            <span id={fieldId + "-title"} className="mt-2 block text-xs text-neutral-300">
+              {t("contextBuilder.memoryTitleLimit", { limit: TITLE_LIMIT })}
+            </span>
+          )}
         </label>
 
         <label className="block">
@@ -126,9 +144,16 @@ function MemoryForm({
           value={value.content}
           onChange={(event) => onChange({ ...value, content: event.target.value })}
           rows={4}
-          placeholder={t(window.contextforge?.readonlyBackend ? "contextBuilder.desktopMemoryPlaceholder" : "contextBuilder.memoryContentPlaceholder")}
+          placeholder={t("contextBuilder.memoryContentPlaceholder")}
+          aria-invalid={contentTooLong}
+          aria-describedby={contentTooLong ? fieldId + "-content" : undefined}
           className="mt-2 w-full resize-none rounded-2xl border border-neutral-900 bg-black/55 px-4 py-3 text-sm leading-6 text-white outline-none transition placeholder:text-neutral-700 hover:border-neutral-800 focus:border-white/40 focus:ring-4 focus:ring-white/5"
         />
+        {contentTooLong && (
+          <span id={fieldId + "-content"} className="mt-2 block text-xs text-neutral-300">
+            {t("contextBuilder.memoryContentLimit", { limit: CONTENT_LIMIT })}
+          </span>
+        )}
       </label>
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
@@ -169,6 +194,43 @@ function MemoryForm({
   );
 }
 
+export function ProjectMemoryNotice({
+  status,
+  isBusy,
+  onRetry,
+  onReconnect,
+}: {
+  status: "loading" | "error" | "accessUnavailable";
+  isBusy: boolean;
+  onRetry?: () => void;
+  onReconnect?: () => void;
+}) {
+  const { t } = useTranslation();
+  const labels = {
+    loading: "memoryLoading",
+    error: "memoryLoadFailed",
+    accessUnavailable: "memoryReadRequired",
+  } as const;
+  return (
+    <div className="rounded-[1.5rem] border border-dashed border-neutral-800 bg-black/20 p-8 text-center">
+      {status === "loading" ? (
+        <Loader2 aria-hidden="true" size={22} className="mx-auto text-neutral-400 motion-safe:animate-spin" />
+      ) : (
+        <Shield aria-hidden="true" size={22} className="mx-auto text-neutral-400" />
+      )}
+      <p role={status === "loading" ? "status" : "alert"} className="mt-4 text-sm font-semibold text-white">
+        {t(`contextBuilder.${labels[status]}`)}
+      </p>
+      {status === "error" && onRetry && (
+        <Button type="button" className="mt-4" disabled={isBusy} onClick={onRetry}>{t("projectRead.retry")}</Button>
+      )}
+      {status === "accessUnavailable" && onReconnect && (
+        <Button type="button" className="mt-4" disabled={isBusy} onClick={onReconnect}>{t("projectRead.reconnect")}</Button>
+      )}
+    </div>
+  );
+}
+
 export function ProjectMemoryWorkspace({
   project,
   memories,
@@ -180,6 +242,7 @@ export function ProjectMemoryWorkspace({
 }: ProjectMemoryWorkspaceProps) {
   const { t } = useTranslation();
   const [filter, setFilter] = useState<MemoryFilter>("all");
+  const [query, setQuery] = useState("");
   const [isComposerOpen, setIsComposerOpen] = useState(false);
   const [draft, setDraft] = useState<ProjectMemoryInput>(EMPTY_FORM);
   const [mutationFailed, setMutationFailed] = useState(false);
@@ -188,15 +251,16 @@ export function ProjectMemoryWorkspace({
 
   const activeCount = memories.filter((memory) => memory.isEnabled).length;
   const filteredMemories = useMemo(() => {
-    const sorted = [...memories].sort((a, b) => {
+    const search = query.trim().toLocaleLowerCase();
+    return memories.filter(memory => {
+      if (filter === "active" && !memory.isEnabled) return false;
+      if (filter === "disabled" && memory.isEnabled) return false;
+      return memory.title.toLocaleLowerCase().includes(search) || memory.content.toLocaleLowerCase().includes(search);
+    }).sort((a, b) => {
       if (a.isEnabled !== b.isEnabled) return Number(b.isEnabled) - Number(a.isEnabled);
       return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
     });
-
-    if (filter === "active") return sorted.filter((memory) => memory.isEnabled);
-    if (filter === "disabled") return sorted.filter((memory) => !memory.isEnabled);
-    return sorted;
-  }, [filter, memories]);
+  }, [filter, memories, query]);
 
   const filters: Array<{ value: MemoryFilter; label: string; count: number }> = [
     { value: "all", label: t("contextBuilder.memoryFilterAll"), count: memories.length },
@@ -256,7 +320,7 @@ export function ProjectMemoryWorkspace({
                 {t("contextBuilder.memoryWorkspaceTitle")}
               </h3>
               <p className="mt-1 max-w-3xl text-sm leading-6 text-neutral-500">
-                {t(window.contextforge?.readonlyBackend ? "contextBuilder.desktopMemoryDescription" : "contextBuilder.memoryWorkspaceDescription")}
+                {t("contextBuilder.memoryWorkspaceDescription")}
               </p>
             </div>
           </div>
@@ -330,21 +394,31 @@ export function ProjectMemoryWorkspace({
           ariaLabel={t("contextBuilder.memoryFilterLabel")}
         />
 
-        <p className="text-xs text-neutral-600">
-          {t("contextBuilder.memorySafeNote")}
-        </p>
+        <div className="relative w-full lg:max-w-xs">
+          <Search aria-hidden="true" size={15} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-500" />
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            aria-label={t("contextBuilder.memorySearch")}
+            placeholder={t("contextBuilder.memorySearch")}
+            className="h-10 w-full rounded-2xl border border-neutral-900 bg-black/45 pl-10 pr-4 text-sm text-white outline-none transition placeholder:text-neutral-600 hover:border-neutral-800 focus:border-white/40 focus:ring-4 focus:ring-white/5"
+          />
+        </div>
       </div>
 
       <div className="grid gap-3 xl:grid-cols-2">
         {filteredMemories.length === 0 ? (
           <div className="xl:col-span-2 rounded-[1.5rem] border border-dashed border-neutral-800 bg-black/20 p-8 text-center">
             <Brain size={22} className="mx-auto text-neutral-600" />
-            <p className="mt-4 text-sm font-semibold text-white">
-              {t("contextBuilder.memoryEmptyTitle")}
+            <p role="status" className="mt-4 text-sm font-semibold text-white">
+              {t(memories.length === 0 ? "contextBuilder.memoryEmptyTitle" : "contextBuilder.memoryNoMatches")}
             </p>
-            <p className="mx-auto mt-2 max-w-xl text-sm leading-6 text-neutral-500">
-              {t("contextBuilder.memoryEmptyDescription")}
-            </p>
+            {memories.length === 0 && (
+              <p className="mx-auto mt-2 max-w-xl text-sm leading-6 text-neutral-500">
+                {t("contextBuilder.memoryEmptyDescription")}
+              </p>
+            )}
           </div>
         ) : (
           filteredMemories.map((memory) => {
@@ -385,7 +459,7 @@ export function ProjectMemoryWorkspace({
                       <span className="rounded-lg border border-neutral-900 bg-black/35 px-2 py-1">
                         {t(`contextBuilder.memoryCategory.${memory.category}.label`)}
                       </span>
-                      <span>{memory.isEnabled ? t("contextBuilder.memoryActive") : t("contextBuilder.memoryDisabled")}</span>
+                      <span>{memory.isEnabled ? t("contextBuilder.memoryEnabled") : t("contextBuilder.memoryDisabled")}</span>
                     </div>
                     <h4 className="text-sm font-semibold text-white">{memory.title}</h4>
                     <p className="mt-2 whitespace-pre-line text-sm leading-6 text-neutral-500">

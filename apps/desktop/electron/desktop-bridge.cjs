@@ -132,14 +132,18 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRo
   });
   handle("desktop:task-pack-prepare", async (event, input) => {
     if (!input || typeof input !== "object" || Array.isArray(input) || !validId(input.projectId)) invalid();
-    const shape = Object.keys(input).sort().join(",");
-    const discard = shape === "discardDraftId,projectId" && validToken(input.discardDraftId);
+    const keys = Object.keys(input);
+    const withMemory = keys.includes("projectMemoryIds");
+    const shape = keys.filter(key => key !== "projectMemoryIds").sort().join(",");
+    const discard = !withMemory && shape === "discardDraftId,projectId" && validToken(input.discardDraftId);
     const intelligent = shape === "authoring,description,paths,previewId,projectId,title";
     const withAuthoring = intelligent || shape === "authoring,description,paths,projectId,title";
     const prepare = (shape === "description,paths,projectId,title" || withAuthoring) &&
       typeof input.title === "string" && input.title.length <= 100 &&
       typeof input.description === "string" && input.description.length <= (withAuthoring ? 6000 : 1500) &&
       (!withAuthoring || Buffer.byteLength(JSON.stringify(input.authoring) ?? "") <= 48_000) &&
+      (!withMemory || (Array.isArray(input.projectMemoryIds) && input.projectMemoryIds.length <= 256 &&
+        input.projectMemoryIds.every(validId))) &&
       (!intelligent || (typeof input.previewId === "string" && input.previewId.length === 36)) &&
       Array.isArray(input.paths) && input.paths.length <= (intelligent ? 12 : 6) &&
       input.paths.every(file => typeof file === "string" && file.length <= 180);

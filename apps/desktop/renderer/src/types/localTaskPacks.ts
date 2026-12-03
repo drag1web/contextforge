@@ -18,6 +18,7 @@ export interface LocalTaskPackAuthoring {
 export interface LocalTaskPackPrepareInput {
   authoring?: LocalTaskPackAuthoring;
   previewId?: string;
+  projectMemoryIds?: number[];
   projectId: number;
   title: string;
   description: string;

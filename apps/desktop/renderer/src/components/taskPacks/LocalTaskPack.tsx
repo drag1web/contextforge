@@ -32,13 +32,15 @@ function ReviewedDocument({ document }: { document: LocalTaskPackDocument }) {
   );
 }
 
-export function LocalTaskPackContext({ projectId, title, description, authoring, selectedContext, suggestedPaths, formVersion, active, onSaved, onPending }: {
+export function LocalTaskPackContext({ projectId, title, description, authoring, selectedContext, suggestedPaths, projectMemoryIds, onReloadMemory, formVersion, active, onSaved, onPending }: {
   projectId: number;
   title: string;
   description: string;
   authoring: LocalTaskPackAuthoring;
   selectedContext?: { previewId: string; paths: string[]; engine: string };
   suggestedPaths?: readonly string[];
+  projectMemoryIds: number[] | null;
+  onReloadMemory: () => void;
   formVersion: string;
   active: boolean;
   onSaved: () => Promise<void>;
@@ -158,11 +160,11 @@ export function LocalTaskPackContext({ projectId, title, description, authoring,
   }
 
   function prepare() {
-    if (!bridge) return;
+    if (!bridge || projectMemoryIds === null) return;
     setReview(null);
     void execute("prepare", async current => {
       const draft = await bridge.prepare({
-        projectId, title, description, authoring,
+        projectId, title, description, authoring, projectMemoryIds,
         paths: selectedContext?.paths ?? paths,
         ...(selectedContext && { previewId: selectedContext.previewId }),
       });
@@ -230,11 +232,16 @@ export function LocalTaskPackContext({ projectId, title, description, authoring,
         )}
         </>}
         <Button type="button" variant="primary" onClick={prepare}
-          disabled={busy !== null || !title.trim() || !(selectedContext?.paths.length ?? paths.length)}>
+          disabled={busy !== null || projectMemoryIds === null || !title.trim() || !(selectedContext?.paths.length ?? paths.length)}>
           {t("localTaskPack.prepare")}
         </Button>
         {busy && <p role="status" className="text-sm text-neutral-300">{t("localTaskPack." + busy + "Pending")}</p>}
         {notice && <p role={notice.error ? "alert" : "status"} className="text-sm text-neutral-200">{t("localTaskPack." + notice.key)}</p>}
+        {(notice?.key === "memoryChanged" || notice?.key === "memoryUnavailable") && (
+          <Button type="button" disabled={busy !== null} onClick={() => { setNotice(null); onReloadMemory(); }}>
+            {t("localTaskPack.memoryReload")}
+          </Button>
+        )}
         {prepared && (
           <div className="space-y-3 rounded-xl border border-white/10 p-4">
             <h3 className="font-semibold text-white">{t("localTaskPack.reviewTitle")}</h3>
