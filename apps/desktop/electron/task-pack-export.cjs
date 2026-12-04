@@ -12,7 +12,7 @@ const inside = (root, file) => normalize(file) === normalize(root) ||
 
 function captureDestination(destination, format = "md") {
   if (process.platform !== "win32" || typeof destination !== "string" || destination.length > 245 ||
-      !/^[a-z]:\\[^:]+\.(?:md|txt)$/iu.test(destination) || path.extname(destination).toLowerCase() !== "." + format ||
+      !/^[a-z]:\\[^:]+\.(?:md|txt|json|zip)$/iu.test(destination) || path.extname(destination).toLowerCase() !== "." + format ||
       path.resolve(destination) !== destination ||
       /[<>|"?:*\x00-\x1f]/u.test(destination.slice(2)) ||
       destination.slice(3).split("\\").some(part => /[. ]$/u.test(part) ||
@@ -105,9 +105,8 @@ $result=[ContextForgeMarkdownExport]::Write($request.destination,$directories,$i
 if ($result -eq 0) { [Console]::WriteLine($request.sha256) }
 exit $result`;
 
-function exportMarkdown(selection, markdown, sha256, protectedRoots, maxBytes) {
+function writeVerifiedExport(selection, content, sha256, protectedRoots, maxBytes) {
   const { destination, directories } = selection;
-  const content = Buffer.from(markdown, "utf8");
   const checksum = createHash("sha256").update(content).digest("hex");
   if (!content.length || content.length > maxBytes || checksum !== sha256) throw failed();
   for (const root of protectedRoots) {
@@ -128,12 +127,18 @@ function exportMarkdown(selection, markdown, sha256, protectedRoots, maxBytes) {
 }
 
 function exportTaskPack(selection, markdown, sha256, protectedRoots) {
-  exportMarkdown(selection, markdown, sha256, protectedRoots, 24_576);
+  writeVerifiedExport(selection, Buffer.from(markdown, "utf8"), sha256, protectedRoots, 24_576);
 }
 
 function exportAgentsMarkdown(selection, markdown, protectedRoots) {
   const checksum = createHash("sha256").update(markdown, "utf8").digest("hex");
-  exportMarkdown(selection, markdown, checksum, protectedRoots, maxAgentsMarkdownBytes);
+  writeVerifiedExport(selection, Buffer.from(markdown, "utf8"), checksum, protectedRoots, maxAgentsMarkdownBytes);
 }
 
-module.exports = { captureDestination, exportTaskPack, exportAgentsMarkdown, maxAgentsMarkdownBytes };
+function exportReport(selection, content, protectedRoots) {
+  const bytes = Buffer.from(content);
+  const checksum = createHash("sha256").update(bytes).digest("hex");
+  writeVerifiedExport(selection, bytes, checksum, protectedRoots, 524_288);
+}
+
+module.exports = { captureDestination, exportTaskPack, exportAgentsMarkdown, exportReport, maxAgentsMarkdownBytes };

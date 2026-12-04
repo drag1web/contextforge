@@ -698,6 +698,20 @@ function createWindow() {
       });
       return result.canceled ? null : result.filePath;
     },
+    chooseReportExport: async ({ kind, format, fileName }, ru) => {
+      const titles = {
+        workspace: ru ? "Экспорт отчёта" : "Export Workspace Report",
+        manifest: ru ? "Сохранить шаблон манифеста" : "Save Manifest Template",
+        validation: ru ? "Сохранить отчёт Validation Lab" : "Save Validation Lab Report",
+      };
+      const types = { md: "Markdown", txt: ru ? "Текст" : "Text", json: "JSON", zip: "ZIP" };
+      const result = await dialog.showSaveDialog(win, {
+        title: titles[kind],
+        defaultPath: fileName,
+        filters: [{ name: types[format], extensions: [format] }],
+      });
+      return result.canceled ? null : result.filePath;
+    },
   });
   win.once("closed", () => { release(); if (desktopWindow === win) desktopWindow = null; });
   void win.loadURL(runtime.url.href).catch(() => { if (!win.isDestroyed()) win.destroy(); });

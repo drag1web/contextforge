@@ -18,7 +18,7 @@ const draftPath = new RegExp("^/desktop-drafts/" + draftId + "$", "u");
 const discardDraftPath = new RegExp("^/desktop-drafts/" + draftId + "/discard$", "u");
 function isDocumentFailure(code) {
   return typeof code === "string" &&
-    /^(?:(?:task_pack|agents_document)_[a-z_]+|task_pack_additional_rules_limit:[1-9]\d{0,4})$/u.test(code);
+    /^(?:(?:task_pack|agents_document|reports_export)_[a-z_]+|task_pack_additional_rules_limit:[1-9]\d{0,4})$/u.test(code);
 }
 function allowedRequest(method, resource) {
   if (typeof resource !== "string" || resource.length > 800 || /[?#%\\\x00-\x20]/u.test(resource)) return false;

@@ -13,6 +13,7 @@ import type {
 import type { Project } from "./types";
 import type { LocalTaskPackBridge } from "./types/localTaskPacks";
 import type { ProjectRestoreResult } from "./types/projectRegistrations";
+import type { ReportsExportReply, ReportsExportRequest } from "./utils/reportsExport";
 
 declare global {
   interface OwnedDesktopStatus {
@@ -34,6 +35,7 @@ declare global {
         export: (markdown: string, language: "ru" | "en") => Promise<boolean>;
       };
       localTaskPacks?: LocalTaskPackBridge;
+      saveReportsExport?: (request: ReportsExportRequest, language: "en" | "ru") => Promise<ReportsExportReply>;
       readonlyBackend?: {
         request: (input: { method: string; path: string; body?: unknown }) => Promise<{ status: number; data: unknown }>;
         status: () => Promise<OwnedDesktopStatus>;

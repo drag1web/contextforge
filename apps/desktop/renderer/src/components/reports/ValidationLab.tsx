@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -32,27 +33,34 @@ import type {
 } from "../../types";
 import {
   buildValidationActualSummary,
-  createValidationManifestTemplate,
   evaluateValidationExpectation,
   MAX_VALIDATION_MANIFEST_BYTES,
+  ValidationManifestError,
   parseValidationManifest,
-  sanitizeValidationPreview,
   summarizeValidationResults,
   type ValidationCaseResult,
   type ValidationManifest,
   type ValidationRunResult,
 } from "../../validation/validationManifest";
 import {
-  downloadTextFile,
-  exportValidationRunArchive,
-} from "../../utils/validationRunExport";
+  buildValidationArchiveInput,
+  reportsExportErrorKey,
+  saveReportsExport,
+  type ReportsExportRequest,
+} from "../../utils/reportsExport";
+import { localTaskPackErrorKey } from "../../utils/localTaskPackErrors";
 import { Button } from "../ui/Button";
 import { CustomSelect, type SelectOption } from "../ui/CustomSelect";
 
 interface ValidationLabProps {
   projects: Project[];
+  projectsReady: boolean;
+  projectsPlaceholder?: string;
+  visible: boolean;
   onRunningChange?: (running: boolean) => void;
 }
+
+type CompletedRun = { manifest: ValidationManifest; run: ValidationRunResult };
 
 interface RunProgress {
   completed: number;
@@ -92,10 +100,6 @@ function getStatusStyle(status: ValidationCaseResult["status"]) {
 
 function skippedResult(input: {
   test: ValidationManifest["tests"][number];
-  projectId: number;
-  taskType: string;
-  targetTool: string;
-  acceptReview: boolean;
   reason: string;
 }): ValidationCaseResult {
   return {
@@ -106,17 +110,6 @@ function skippedResult(input: {
     checks: [],
     actual: null,
     error: input.reason,
-    diagnostics: {
-      input: input.test,
-      resolvedInput: {
-        projectId: input.projectId,
-        taskType: input.taskType,
-        targetTool: input.targetTool,
-        acceptReview: input.acceptReview,
-      },
-      understanding: null,
-      preview: null,
-    },
   };
 }
 
@@ -133,15 +126,19 @@ function resolvedCaseSettings(
 
 export function ValidationLab({
   projects,
+  projectsReady,
+  projectsPlaceholder,
+  visible,
   onRunningChange,
 }: ValidationLabProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [manifest, setManifest] = useState<ValidationManifest | null>(null);
   const [sourceFileName, setSourceFileName] = useState("");
-  const [selectedProjectId, setSelectedProjectId] = useState<number | null>(
-    projects[0]?.id ?? null,
-  );
-  const [isRunning, setIsRunning] = useState(false);
+  const [selectedProjectId, setSelectedProjectId] = useState<number | null>(null);
+  const [runningProjectId, setRunningProjectId] = useState<number | null>(null);
+  const isRunning = runningProjectId !== null;
+  const [exporting, setExporting] = useState(false);
+  const [loadingManifest, setLoadingManifest] = useState(false);
 
   // Validation Lab operation presence follows the component run lifecycle.
   useEffect(() => {
@@ -161,29 +158,49 @@ export function ValidationLab({
     currentId: null,
   });
   const [liveResults, setLiveResults] = useState<ValidationCaseResult[]>([]);
-  const [lastRun, setLastRun] = useState<ValidationRunResult | null>(null);
+  const [runs, setRuns] = useState(() => new Map<number, CompletedRun>());
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const cancelRequested = useRef(false);
+  const mounted = useRef(false);
+  const manifestRequest = useRef(0);
+  const readableProjects = useRef(new Set<number>());
+  const labVisible = useRef(visible);
 
   useEffect(() => {
-    if (
-      selectedProjectId === null ||
-      !projects.some((project) => project.id === selectedProjectId)
-    ) {
-      setSelectedProjectId(projects[0]?.id ?? null);
-    }
-  }, [projects, selectedProjectId]);
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      ++manifestRequest.current;
+      cancelRequested.current = true;
+    };
+  }, []);
 
-  const selectedProject = useMemo(
-    () =>
-      projects.find((project) => project.id === selectedProjectId) ?? null,
-    [projects, selectedProjectId],
-  );
+  useLayoutEffect(() => {
+    readableProjects.current = new Set(projects.map(project => project.id));
+    labVisible.current = visible;
+  }, [projects, visible]);
+
+  useEffect(() => {
+    if (!projectsReady) return;
+    const activeIds = new Set(projects.map(project => project.id));
+    setRuns(current => [...current.keys()].some(id => !activeIds.has(id))
+      ? new Map([...current].filter(([id]) => activeIds.has(id)))
+      : current);
+    if (selectedProjectId !== null && !activeIds.has(selectedProjectId)) {
+      setSelectedProjectId(null);
+      setMessage(null);
+    }
+  }, [projects, projectsReady, selectedProjectId]);
+
+  const selectedProject = projects.find(project => project.id === selectedProjectId) ?? projects[0] ?? null;
+  const completedRun = selectedProject ? runs.get(selectedProject.id) : undefined;
+  const lastRun = completedRun?.manifest === manifest ? completedRun?.run : undefined;
   const enabledCaseCount =
     manifest?.tests.filter((test) => !test.disabled).length ?? 0;
-  const displayedResults =
-    liveResults.length > 0 ? liveResults : (lastRun?.results ?? []);
+  const displayedResults = isRunning
+    ? selectedProject?.id === runningProjectId ? liveResults : []
+    : lastRun?.results ?? [];
   const projectOptions = useMemo<SelectOption<string>[]>(
     () =>
       projects.map((project) => ({
@@ -203,19 +220,24 @@ export function ValidationLab({
       return;
     }
 
+    const request = ++manifestRequest.current;
+    setLoadingManifest(true);
+    setManifest(null);
+    setSourceFileName("");
+    setRuns(new Map());
     setError(null);
     setMessage(null);
 
     try {
       if (file.size > MAX_VALIDATION_MANIFEST_BYTES) {
-        throw new Error(t("reportsWorkspace.validation.errors.tooLarge"));
+        setError(t("reportsWorkspace.validation.errors.tooLarge"));
+        return;
       }
 
       const nextManifest = parseValidationManifest(await file.text());
+      if (request !== manifestRequest.current) return;
       setManifest(nextManifest);
       setSourceFileName(file.name);
-      setLastRun(null);
-      setLiveResults([]);
       setMessage(
         t("reportsWorkspace.validation.messages.loaded", {
           caseCount: nextManifest.tests.length,
@@ -223,52 +245,73 @@ export function ValidationLab({
         }),
       );
     } catch (loadError) {
-      setManifest(null);
-      setSourceFileName("");
+      if (request !== manifestRequest.current) return;
       setError(
-        loadError instanceof Error
-          ? loadError.message
+        loadError instanceof ValidationManifestError
+          ? t(`reportsWorkspace.validation.errors.${loadError.code}`, loadError.values)
           : t("reportsWorkspace.validation.errors.read"),
       );
+    } finally {
+      if (request === manifestRequest.current) setLoadingManifest(false);
     }
   }
 
-  function handleDownloadTemplate() {
-    const template = createValidationManifestTemplate();
-    downloadTextFile(
-      `${JSON.stringify(template, null, 2)}\n`,
-      "contextforge-validation-manifest.example.json",
-      "application/json;charset=utf-8",
-    );
-    setMessage(t("reportsWorkspace.validation.messages.templateDownloaded"));
+  async function saveExport(request: ReportsExportRequest, runMessage = "", projectId?: number) {
+    const canExport = () => mounted.current && (projectId === undefined || readableProjects.current.has(projectId));
+    if (!canExport() || exporting) return;
+    setExporting(true);
+    setError(null);
+    setMessage(runMessage || null);
+    try {
+      const saved = await saveReportsExport(request, i18n.resolvedLanguage);
+      if (!canExport()) return;
+      const message = saved
+        ? t(request.kind === "manifest" ? "reportsWorkspace.validation.messages.templateSaved" : "reportsWorkspace.validation.messages.archiveSaved", {
+            fileName: saved.fileName,
+          })
+        : t("reportsWorkspace.export.cancelled");
+      setMessage([runMessage, message].filter(Boolean).join(" "));
+    } catch (error) {
+      if (canExport()) setError(t(`reportsWorkspace.export.${reportsExportErrorKey(error)}`));
+    } finally {
+      if (mounted.current) setExporting(false);
+    }
   }
 
   function handleDownloadLastRun() {
-    if (!lastRun) {
-      return;
+    if (lastRun && selectedProject) {
+      void saveExport({ kind: "validation", run: buildValidationArchiveInput(lastRun) }, "", selectedProject.id);
     }
-
-    const fileName = exportValidationRunArchive(lastRun);
-    setMessage(
-      t("reportsWorkspace.validation.messages.archiveDownloaded", {
-        fileName,
-      }),
-    );
   }
 
   async function handleRun() {
-    if (!manifest || !selectedProject) {
+    if (!manifest || !selectedProject || loadingManifest || isRunning || exporting) {
       return;
     }
 
+    const projectId = selectedProject.id;
+    const hasRead = () => mounted.current && readableProjects.current.has(projectId);
+    if (!hasRead()) return;
+    const discardRun = () => {
+      if (!mounted.current) return;
+      setRunningProjectId(null);
+      setLiveResults([]);
+      setRuns(current => {
+        const remaining = new Map(current);
+        remaining.delete(projectId);
+        return remaining;
+      });
+      setMessage(null);
+      setError(t("reportsWorkspace.validation.errors.readChanged"));
+    };
     const runId = createRunId();
     const startedAtDate = new Date();
     const results: ValidationCaseResult[] = [];
     cancelRequested.current = false;
-    setIsRunning(true);
+    setSelectedProjectId(projectId);
+    setRunningProjectId(projectId);
     setError(null);
     setMessage(null);
-    setLastRun(null);
     setLiveResults([]);
     setProgress({
       completed: 0,
@@ -277,6 +320,7 @@ export function ValidationLab({
     });
 
     for (let index = 0; index < manifest.tests.length; index += 1) {
+      if (!hasRead()) return discardRun();
       const test = manifest.tests[index]!;
       const resolved = resolvedCaseSettings(manifest, test);
 
@@ -284,8 +328,6 @@ export function ValidationLab({
         results.push(
           skippedResult({
             test,
-            projectId: selectedProject.id,
-            ...resolved,
             reason: test.disabled
               ? t("reportsWorkspace.validation.messages.disabled")
               : t("reportsWorkspace.validation.messages.cancelledCase"),
@@ -311,12 +353,13 @@ export function ValidationLab({
 
       try {
         understanding = await understandTaskPack({
-          projectId: selectedProject.id,
+          projectId,
           rawTask: test.task,
           taskType: resolved.taskType,
           targetTool: resolved.targetTool,
           clarifications: test.clarifications,
         });
+        if (!hasRead()) return discardRun();
 
         const clarificationStillRequired =
           understanding.interaction.action === "clarify";
@@ -330,7 +373,7 @@ export function ValidationLab({
 
         if (shouldBuildPreview) {
           preview = await createContextComposerPreview({
-            projectId: selectedProject.id,
+            projectId,
             rawTask: test.task,
             taskType: resolved.taskType,
             targetTool: resolved.targetTool,
@@ -342,6 +385,7 @@ export function ValidationLab({
                 ? understanding.understandingSnapshotId
                 : undefined,
           });
+          if (!hasRead()) return discardRun();
         }
 
         const durationMs = Math.round(performance.now() - caseStartedAt);
@@ -359,18 +403,13 @@ export function ValidationLab({
           checks: evaluation.checks,
           actual,
           error: null,
-          diagnostics: {
-            input: test,
-            resolvedInput: {
-              projectId: selectedProject.id,
-              ...resolved,
-            },
-            understanding,
-            preview: sanitizeValidationPreview(preview),
-          },
         };
         results.push(result);
       } catch (caseError) {
+        const code = caseError instanceof Error ? caseError.message : "";
+        if (!hasRead() || code === "task_pack_stale" || code === "task_pack_project_access_required" ||
+            code === "task_pack_project_root_unavailable") return discardRun();
+        const errorKey = localTaskPackErrorKey(caseError);
         const durationMs = Math.round(performance.now() - caseStartedAt);
         results.push({
           id: test.id,
@@ -379,19 +418,7 @@ export function ValidationLab({
           durationMs,
           checks: [],
           actual: null,
-          error:
-            caseError instanceof Error
-              ? caseError.message
-              : t("reportsWorkspace.validation.errors.unexpected"),
-          diagnostics: {
-            input: test,
-            resolvedInput: {
-              projectId: selectedProject.id,
-              ...resolved,
-            },
-            understanding,
-            preview: sanitizeValidationPreview(preview),
-          },
+          error: errorKey ? t(`localTaskPack.${errorKey}`) : t("reportsWorkspace.validation.errors.unexpected"),
         });
       }
 
@@ -408,13 +435,6 @@ export function ValidationLab({
       format: "contextforge.validation-run",
       version: 1,
       runId,
-      manifest,
-      sourceFileName,
-      project: {
-        id: selectedProject.id,
-        name: selectedProject.name,
-        localPath: selectedProject.localPath,
-      },
       startedAt: startedAtDate.toISOString(),
       finishedAt: finishedAtDate.toISOString(),
       durationMs: finishedAtDate.getTime() - startedAtDate.getTime(),
@@ -423,33 +443,20 @@ export function ValidationLab({
       summary: summarizeValidationResults(results),
     };
 
-    setLastRun(run);
+    if (!hasRead()) return discardRun();
+    setRuns(current => new Map(current).set(projectId, { manifest, run }));
     setLiveResults([]);
-    setIsRunning(false);
+    setRunningProjectId(null);
     setProgress({
       completed: results.length,
       total: manifest.tests.length,
       currentId: null,
     });
 
-    try {
-      const fileName = exportValidationRunArchive(run);
-      setMessage(
-        t(
-          run.cancelled
-            ? "reportsWorkspace.validation.messages.partialComplete"
-            : "reportsWorkspace.validation.messages.complete",
-          { fileName },
-        ),
-      );
-    } catch (exportError) {
-      setError(
-        exportError instanceof Error
-          ? t("reportsWorkspace.validation.errors.archive", {
-              message: exportError.message,
-            })
-          : t("reportsWorkspace.validation.errors.archiveUnknown"),
-      );
+    const resultMessage = t(run.cancelled ? "reportsWorkspace.validation.messages.partialComplete" : "reportsWorkspace.validation.messages.complete");
+    setMessage(resultMessage);
+    if (labVisible.current) {
+      await saveExport({ kind: "validation", run: buildValidationArchiveInput(run) }, resultMessage, projectId);
     }
   }
 
@@ -498,20 +505,20 @@ export function ValidationLab({
                   type="file"
                   accept=".json,.txt,application/json,text/plain"
                   className="hidden"
-                  disabled={isRunning}
+                  disabled={isRunning || exporting}
                   onChange={handleManifestFile}
                 />
               </label>
               <Button
                 variant="secondary"
-                onClick={handleDownloadTemplate}
-                disabled={isRunning}
+                onClick={() => void saveExport({ kind: "manifest" })}
+                disabled={isRunning || exporting}
               >
                 <FileJson2 size={15} />
                 {t("reportsWorkspace.validation.template")}
               </Button>
               {lastRun ? (
-                <Button variant="secondary" onClick={handleDownloadLastRun}>
+                <Button variant="secondary" onClick={handleDownloadLastRun} disabled={isRunning || exporting}>
                   <Download size={15} />
                   {t("reportsWorkspace.validation.downloadLast")}
                 </Button>
@@ -572,12 +579,16 @@ export function ValidationLab({
             <div className="mt-2">
               <CustomSelect
                 value={
-                  selectedProjectId === null ? "" : String(selectedProjectId)
+                  selectedProject ? String(selectedProject.id) : ""
                 }
                 options={projectOptions}
-                onChange={(value) => setSelectedProjectId(Number(value))}
-                placeholder={t("reportsWorkspace.validation.noProjects")}
-                disabled={isRunning || projects.length === 0}
+                onChange={(value) => {
+                  setSelectedProjectId(Number(value));
+                  setMessage(null);
+                  setError(null);
+                }}
+                placeholder={projectsPlaceholder ?? t("reportsWorkspace.validation.noProjects")}
+                disabled={isRunning || exporting || projects.length === 0}
               />
             </div>
 
@@ -654,13 +665,13 @@ export function ValidationLab({
               <Button
                 variant="primary"
                 className="mt-4 w-full"
-                disabled={!manifest || !selectedProject}
+                disabled={!manifest || !selectedProject || loadingManifest || exporting}
                 onClick={handleRun}
               >
                 <Play size={15} />
                 {manifest
                   ? t("reportsWorkspace.validation.runCases", {
-                      caseCount: enabledCaseCount,
+                      count: enabledCaseCount,
                     })
                   : t("reportsWorkspace.validation.runSuite")}
               </Button>
@@ -696,18 +707,22 @@ export function ValidationLab({
           ) : null}
 
           {message ? (
-            <p className="mb-3 rounded-2xl border border-emerald-400/15 bg-emerald-400/[0.06] px-4 py-3 text-sm text-emerald-100">
+            <p role="status" className="mb-3 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-neutral-200">
               {message}
             </p>
           ) : null}
           {error ? (
-            <p className="mb-3 rounded-2xl border border-rose-400/20 bg-rose-400/[0.07] px-4 py-3 text-sm text-rose-100">
+            <p role="alert" className="mb-3 rounded-2xl border border-rose-400/20 bg-rose-400/[0.07] px-4 py-3 text-sm text-rose-100">
               {error}
             </p>
           ) : null}
 
-          {displayedResults.length > 0 ? (
-            <div className="grid gap-2 lg:grid-cols-2 2xl:grid-cols-3">
+          {displayedResults.length > 0 && selectedProject && manifest ? (
+            <div>
+              <p className="mb-3 text-xs text-neutral-400">
+                {t("reportsWorkspace.validation.resultScope", { project: selectedProject.name, manifest: manifest.name })}
+              </p>
+              <div className="grid gap-2 lg:grid-cols-2 2xl:grid-cols-3">
               {displayedResults.map((result) => {
                 const style = getStatusStyle(result.status);
                 const failedChecks = result.checks.filter(
@@ -763,6 +778,7 @@ export function ValidationLab({
                   </div>
                 );
               })}
+              </div>
             </div>
           ) : null}
         </div>

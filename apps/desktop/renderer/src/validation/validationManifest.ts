@@ -10,6 +10,17 @@ export const VALIDATION_MANIFEST_VERSION = 1 as const;
 export const MAX_VALIDATION_CASES = 50;
 export const MAX_VALIDATION_MANIFEST_BYTES = 1_000_000;
 
+export class ValidationManifestError extends Error {
+  readonly code: string;
+  readonly values: Record<string, string | number>;
+
+  constructor(code: string, message: string, values: Record<string, string | number> = {}) {
+    super(message);
+    this.code = code;
+    this.values = values;
+  }
+}
+
 export type ValidationCaseStatus =
   | "passed"
   | "failed"
@@ -83,18 +94,6 @@ export interface ValidationActualSummary {
   durationMs: number;
 }
 
-export interface ValidationCaseDiagnostics {
-  input: ValidationTestCase;
-  resolvedInput: {
-    projectId: number;
-    taskType: string;
-    targetTool: string;
-    acceptReview: boolean;
-  };
-  understanding: TaskUnderstandingResponse | null;
-  preview: unknown;
-}
-
 export interface ValidationCaseResult {
   id: string;
   title: string;
@@ -103,20 +102,12 @@ export interface ValidationCaseResult {
   checks: ValidationCheckResult[];
   actual: ValidationActualSummary | null;
   error: string | null;
-  diagnostics: ValidationCaseDiagnostics;
 }
 
 export interface ValidationRunResult {
   format: "contextforge.validation-run";
   version: 1;
   runId: string;
-  manifest: ValidationManifest;
-  sourceFileName: string;
-  project: {
-    id: number;
-    name: string;
-    localPath: string;
-  };
   startedAt: string;
   finishedAt: string;
   durationMs: number;
@@ -138,12 +129,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function requiredString(value: unknown, label: string, maxLength: number) {
   if (typeof value !== "string" || value.trim().length === 0) {
-    throw new Error(`${label} must be a non-empty string.`);
+    throw new ValidationManifestError("requiredString", `${label} must be a non-empty string.`, { field: label });
   }
 
   const normalized = value.trim();
   if (normalized.length > maxLength) {
-    throw new Error(`${label} must not exceed ${maxLength} characters.`);
+    throw new ValidationManifestError("stringLength", `${label} must not exceed ${maxLength} characters.`, { field: label, maximum: maxLength });
   }
 
   return normalized;
@@ -157,7 +148,7 @@ function optionalString(value: unknown, label: string, maxLength: number) {
 function optionalBoolean(value: unknown, label: string) {
   if (value === undefined) return undefined;
   if (typeof value !== "boolean") {
-    throw new Error(`${label} must be true or false.`);
+    throw new ValidationManifestError("boolean", `${label} must be true or false.`, { field: label });
   }
   return value;
 }
@@ -175,7 +166,7 @@ function optionalNumber(
     value < minimum ||
     value > maximum
   ) {
-    throw new Error(`${label} must be between ${minimum} and ${maximum}.`);
+    throw new ValidationManifestError("numberRange", `${label} must be between ${minimum} and ${maximum}.`, { field: label, minimum, maximum });
   }
   return value;
 }
@@ -187,7 +178,7 @@ function optionalStringArray(
 ) {
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || value.length > maxItems) {
-    throw new Error(`${label} must be an array with at most ${maxItems} items.`);
+    throw new ValidationManifestError("arrayLength", `${label} must be an array with at most ${maxItems} items.`, { field: label, maximum: maxItems });
   }
 
   return value.map((item, index) =>
@@ -202,7 +193,8 @@ function oneOf<T extends string>(
 ): T | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== "string" || !allowed.includes(value as T)) {
-    throw new Error(`${label} must be one of: ${allowed.join(", ")}.`);
+    const choices = allowed.join(", ");
+    throw new ValidationManifestError("choices", `${label} must be one of: ${choices}.`, { field: label, choices });
   }
   return value as T;
 }
@@ -213,12 +205,13 @@ function parseClarifications(
 ): TaskClarification[] | undefined {
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || value.length > 20) {
-    throw new Error(`${label} must be an array with at most 20 answers.`);
+    throw new ValidationManifestError("arrayLength", `${label} must be an array with at most 20 answers.`, { field: label, maximum: 20 });
   }
 
   return value.map((item, index) => {
     if (!isRecord(item)) {
-      throw new Error(`${label}[${index}] must be an object.`);
+      const field = `${label}[${index}]`;
+      throw new ValidationManifestError("object", `${field} must be an object.`, { field });
     }
     return {
       question: requiredString(
@@ -241,7 +234,7 @@ function parseExpectation(
 ): ValidationExpectation | undefined {
   if (value === undefined) return undefined;
   if (!isRecord(value)) {
-    throw new Error(`${label} must be an object.`);
+    throw new ValidationManifestError("object", `${label} must be an object.`, { field: label });
   }
 
   const expectation: ValidationExpectation = {
@@ -314,16 +307,14 @@ function parseExpectation(
   };
 
   if (expectation.selectedPathsMode && !expectation.selectedPaths) {
-    throw new Error(`${label}.selectedPathsMode requires selectedPaths.`);
+    throw new ValidationManifestError("requiresPaths", `${label}.selectedPathsMode requires selectedPaths.`, { field: label });
   }
   if (
     expectation.minQualityScore !== undefined &&
     expectation.maxQualityScore !== undefined &&
     expectation.minQualityScore > expectation.maxQualityScore
   ) {
-    throw new Error(
-      `${label}.minQualityScore must not exceed maxQualityScore.`,
-    );
+    throw new ValidationManifestError("qualityRange", `${label}.minQualityScore must not exceed maxQualityScore.`, { field: label });
   }
 
   return expectation;
@@ -332,7 +323,7 @@ function parseExpectation(
 function parseDefaults(value: unknown): ValidationManifestDefaults {
   if (value === undefined) return {};
   if (!isRecord(value)) {
-    throw new Error("defaults must be an object.");
+    throw new ValidationManifestError("object", "defaults must be an object.", { field: "defaults" });
   }
 
   return {
@@ -348,7 +339,7 @@ function parseDefaults(value: unknown): ValidationManifestDefaults {
 function parseTestCase(value: unknown, index: number): ValidationTestCase {
   const label = `tests[${index}]`;
   if (!isRecord(value)) {
-    throw new Error(`${label} must be an object.`);
+    throw new ValidationManifestError("object", `${label} must be an object.`, { field: label });
   }
 
   return {
@@ -378,31 +369,33 @@ export function parseValidationManifest(text: string): ValidationManifest {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(`The manifest is not valid JSON: ${detail}`);
+  } catch {
+    throw new ValidationManifestError("invalidJson", "The manifest is not valid JSON.");
   }
 
   if (!isRecord(parsed)) {
-    throw new Error("The manifest root must be an object.");
+    throw new ValidationManifestError("root", "The manifest root must be an object.");
   }
 
   if (parsed.format !== VALIDATION_MANIFEST_FORMAT) {
-    throw new Error(
+    throw new ValidationManifestError("format",
       `format must be “${VALIDATION_MANIFEST_FORMAT}”.`,
+      { format: VALIDATION_MANIFEST_FORMAT },
     );
   }
   if (parsed.version !== VALIDATION_MANIFEST_VERSION) {
-    throw new Error(
+    throw new ValidationManifestError("version",
       `version must be ${VALIDATION_MANIFEST_VERSION}.`,
+      { version: VALIDATION_MANIFEST_VERSION },
     );
   }
   if (!Array.isArray(parsed.tests) || parsed.tests.length === 0) {
-    throw new Error("tests must contain at least one test case.");
+    throw new ValidationManifestError("noTests", "tests must contain at least one test case.");
   }
   if (parsed.tests.length > MAX_VALIDATION_CASES) {
-    throw new Error(
+    throw new ValidationManifestError("caseLimit",
       `A manifest may contain at most ${MAX_VALIDATION_CASES} test cases.`,
+      { maximum: MAX_VALIDATION_CASES },
     );
   }
 
@@ -411,7 +404,7 @@ export function parseValidationManifest(text: string): ValidationManifest {
   for (const test of tests) {
     const key = test.id.toLocaleLowerCase();
     if (seenIds.has(key)) {
-      throw new Error(`Duplicate test id: ${test.id}.`);
+      throw new ValidationManifestError("duplicateId", `Duplicate test id: ${test.id}.`, { field: test.id });
     }
     seenIds.add(key);
   }
@@ -659,22 +652,6 @@ export function buildValidationActualSummary(input: {
   };
 }
 
-export function sanitizeValidationPreview(
-  preview: ContextComposerPreview | null,
-) {
-  if (!preview) return null;
-  return {
-    ...preview,
-    snippets: preview.snippets.map((snippet) => ({
-      relativePath: snippet.relativePath,
-      language: snippet.language,
-      truncated: snippet.truncated,
-      contentLength: snippet.content.length,
-      contentIncluded: false,
-    })),
-  };
-}
-
 export function summarizeValidationResults(
   results: ValidationCaseResult[],
 ): ValidationRunResult["summary"] {
@@ -685,35 +662,5 @@ export function summarizeValidationResults(
     observed: results.filter((result) => result.status === "observed").length,
     errors: results.filter((result) => result.status === "error").length,
     skipped: results.filter((result) => result.status === "skipped").length,
-  };
-}
-
-export function createValidationManifestTemplate(): ValidationManifest {
-  return {
-    format: VALIDATION_MANIFEST_FORMAT,
-    version: VALIDATION_MANIFEST_VERSION,
-    name: "Project validation suite",
-    description:
-      "Sequential, read-only validation cases for one selected project.",
-    defaults: {
-      taskType: "general",
-      targetTool: "codex",
-      acceptReview: true,
-    },
-    tests: [
-      {
-        id: "CASE-01",
-        title: "Replace with a real task and expectations",
-        task: "Describe the coding task exactly as a user would enter it.",
-        disabled: true,
-        expect: {
-          interactionAction: "continue",
-          qualityStatus: "ready",
-          selectedPaths: ["path/from/the/selected/project.ts"],
-          selectedPathsMode: "contains",
-          excludedPaths: ["path/that/must/not/be/selected.ts"],
-        },
-      },
-    ],
   };
 }

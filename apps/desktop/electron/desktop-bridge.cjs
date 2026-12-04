@@ -1,6 +1,9 @@
+const path = require("node:path");
 const { trustedFrame } = require("./ipc-authority.cjs");
 const { isDocumentFailure } = require("../../../packages/shared/src/desktopTransport.cjs");
-const { captureDestination, exportTaskPack, exportAgentsMarkdown, maxAgentsMarkdownBytes } = require("./task-pack-export.cjs");
+const { captureDestination, exportTaskPack, exportAgentsMarkdown, exportReport, maxAgentsMarkdownBytes } = require("./task-pack-export.cjs");
+const { parseReportExport, manifestTemplate, validationArchive } = require("./reports-export.cjs");
+const { workspaceReport } = require("./workspace-report.cjs");
 const validId = value => Number.isSafeInteger(value) && value > 0;
 const validToken = value => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
 const invalid = () => { throw new Error("task_pack_invalid"); };
@@ -11,7 +14,7 @@ function checkAgentsMarkdown(markdown) {
 }
 // Trusted host assembly. chooseRoot is main's native dialog, never a renderer callback.
 function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRoot, chooseProjectTrust, confirmProjectTrustRevocation,
-  confirmTaskPack, chooseExport, chooseAgentsExport, confirmAgentsWrite, copyTaskPackText, protectedDirectories }) {
+  confirmTaskPack, chooseExport, chooseAgentsExport, chooseReportExport, confirmAgentsWrite, copyTaskPackText, protectedDirectories }) {
   let selecting = false, restarting = null, taskDialog = false;
   let agentsPublication = null;
   let selectionGeneration = 0;
@@ -269,6 +272,50 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRo
       exportTaskPack(selection, format === "txt" ? current.text : current.markdown,
         format === "txt" ? current.textSha256 : current.documentSha256, [...protectedDirectories, ...current.roots]);
       return true;
+    } finally { taskDialog = false; }
+  });
+  handle("desktop:reports-export", async (event, input, language) => {
+    const report = parseReportExport(input, language);
+    if (selecting || taskDialog) throw new Error("reports_export_busy");
+    taskDialog = true;
+    try {
+      const generation = backend.sessionGeneration();
+      const accessEpoch = selectionGeneration;
+      const destination = await chooseReportExport(report, language === "ru");
+      if (!destination) return false;
+      verifySession(event, generation);
+      const selection = captureDestination(destination, report.format);
+      const roots = await backend.agentsExportRootsFromHost();
+      verifySession(event, generation);
+      if (!Array.isArray(roots) || roots.some(root => typeof root !== "string")) {
+        throw new Error("reports_export_failed");
+      }
+
+      let content;
+      if (report.kind === "workspace") {
+        // Read a fresh workspace snapshot using the same READ-filtered feeds as Reports.
+        const [projects, packs] = await Promise.all([
+          backend.request({ method: "GET", path: "/projects" }),
+          backend.request({ method: "GET", path: "/task-packs" }),
+        ]);
+        verifySession(event, generation);
+        const registeredTotal = projects.data?.registrations?.total;
+        if (projects.status !== 200 || packs.status !== 200 ||
+            !Array.isArray(projects.data?.projects) || !Array.isArray(packs.data?.taskPacks) ||
+            !Number.isSafeInteger(registeredTotal) || registeredTotal < projects.data.projects.length) {
+          throw new Error("reports_export_incomplete");
+        }
+        content = await workspaceReport(projects.data.projects, packs.data.taskPacks, report.format, language, report.date, registeredTotal);
+        verifySession(event, generation);
+      } else {
+        content = report.kind === "manifest" ? manifestTemplate(language) : validationArchive(report.run, language);
+      }
+      if (report.kind !== "manifest" && accessEpoch !== selectionGeneration) throw new Error("reports_export_stale");
+      exportReport(selection, content, [...protectedDirectories, ...roots]);
+      return { fileName: path.basename(destination) };
+    } catch (error) {
+      if (error?.message === "reports_export_incomplete" || error?.message === "reports_export_stale") throw error;
+      throw new Error(error?.message === "task_pack_export_destination" ? "reports_export_destination" : "reports_export_failed");
     } finally { taskDialog = false; }
   });
   return () => { for (const name of channels) ipcMain.removeHandler(name); };

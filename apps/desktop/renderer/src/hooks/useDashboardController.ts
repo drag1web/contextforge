@@ -31,6 +31,7 @@ import type {
   MaterializeTaskPackDraftResponse,
 } from "../types";
 import type { ProjectRegistrationState } from "../types/projectRegistrations";
+import type { WorkspaceDataStatus } from "../types/workspaceData";
 import i18n from "../i18n";
 import { buildChangesDraftTask, buildDesktopChangesDraftTask } from "../utils/localChangesNote";
 import { localTaskPackErrorKey } from "../utils/localTaskPackErrors";
@@ -64,6 +65,13 @@ function agentsReadMessage(error: unknown, fallback: "readFailed" | "generationF
   if (code === "desktop_access_denied") return i18n.t("agentsPreview.accessRequired");
   if (code === "desktop_context_file_unavailable") return i18n.t("agentsPreview.fileUnavailable");
   return i18n.t(`agentsPreview.${fallback}`);
+}
+
+function workspaceLoadFailure(error: unknown): WorkspaceDataStatus {
+  return error instanceof ApiRequestError &&
+    (error.status === 401 || error.status === 403 || error.code === "desktop_disconnected")
+    ? "unavailable"
+    : "error";
 }
 
 interface DraftSessionCallbacks {
@@ -135,10 +143,13 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
   const [projects, setProjects] = useState<Project[]>([]);
   const [taskPacks, setTaskPacks] = useState<TaskPack[]>([]);
   const [registrations, setRegistrations] = useState<ProjectRegistrationState>({ status: "loading" });
-  const dashboardRequest = useRef(0);
+  const [projectsStatus, setProjectsStatus] = useState<WorkspaceDataStatus>("loading");
+  const [taskPacksStatus, setTaskPacksStatus] = useState<WorkspaceDataStatus>("loading");
+  const projectsRequest = useRef(0);
+  const taskPacksRequest = useRef(0);
   const [startup, setStartup] = useState<{
     backend?: OwnedDesktopStatus;
-    workspace: "pending" | "ready" | "error";
+    workspace: "pending" | "ready";
   }>({ workspace: "pending" });
   const selectionPending = useRef(false);
   const [expandedProjectId, setExpandedProjectId] = useState<number | null>(
@@ -296,24 +307,46 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
   }
 
   async function loadTaskPacks() {
-    const data = await getTaskPacks();
-    setTaskPacks(data);
+    const request = ++taskPacksRequest.current;
+    setTaskPacksStatus("loading");
+    try {
+      const data = await getTaskPacks();
+      if (request !== taskPacksRequest.current) return;
+      setTaskPacks(data);
+      setTaskPacksStatus("ready");
+    } catch (error) {
+      if (request !== taskPacksRequest.current) return;
+      setTaskPacksStatus(workspaceLoadFailure(error));
+      throw error;
+    }
   }
 
-  async function refreshDashboard() {
-    const current = ++dashboardRequest.current;
-    const [workspace, packs] = await Promise.allSettled([getWorkspaceProjects(), getTaskPacks()]);
-    if (current !== dashboardRequest.current) return false;
-    setProjects(workspace.status === "fulfilled" ? workspace.value.projects : []);
-    setRegistrations(workspace.status === "fulfilled"
-      ? { status: "ready", data: workspace.value.registrations } : { status: "error" });
-    if (packs.status === "fulfilled") setTaskPacks(packs.value);
-    return workspace.status === "fulfilled" && packs.status === "fulfilled";
+  async function loadProjects() {
+    const request = ++projectsRequest.current;
+    setProjectsStatus("loading");
+    try {
+      const workspace = await getWorkspaceProjects();
+      if (request !== projectsRequest.current) return false;
+      setProjects(workspace.projects);
+      setRegistrations({ status: "ready", data: workspace.registrations });
+      setProjectsStatus("ready");
+      return true;
+    } catch (error) {
+      if (request !== projectsRequest.current) return false;
+      setProjects([]);
+      setRegistrations({ status: "error" });
+      setProjectsStatus(workspaceLoadFailure(error));
+      return false;
+    }
+  }
+
+  function retryTaskPacks() {
+    return loadTaskPacks().then(() => true, () => false);
   }
 
   async function retryProjectRegistrations() {
     setRegistrations({ status: "loading" });
-    await refreshDashboard();
+    await loadProjects();
   }
 
   function desktopNotice(ru: string, en: string) {
@@ -352,7 +385,7 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
         return false;
       }
       setProjectScanStage("refresh");
-      completed = await refreshDashboard();
+      completed = await loadProjects();
       if (completed) setExpandedProjectId(selected.id);
       setStatusMessage(i18n.t(!completed ? "projectRead.loadFailed" :
         reference ? "projectRead.restored" : "common.statusProjectAdded", { name: selected.name }));
@@ -379,11 +412,11 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
       const language = i18n.resolvedLanguage?.startsWith("ru") ? "ru" : "en";
       if (await bridge.revokeProjectTrust(reference, language)) {
         setExpandedProjectId(null);
-        await refreshDashboard();
+        await loadProjects();
         setStatusMessage(i18n.t("projectRead.trustRevoked"));
       }
     } catch {
-      await refreshDashboard();
+      await loadProjects();
       setStatusMessage(i18n.t("projectRead.trustUpdateFailed"));
     } finally {
       selectionPending.current = false;
@@ -408,7 +441,7 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
       await rescanProject(project.id);
 
       setProjectScanStage("refresh");
-      completed = await refreshDashboard();
+      completed = await loadProjects();
       if (completed) setExpandedProjectId(project.id);
       setStatusMessage(
         i18n.t(completed ? "common.statusProjectRescanned" : "projectRead.loadFailed", { name: project.name }),
@@ -540,7 +573,7 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
       agentsFile: { path: "AGENTS.md", exists: true },
     } : current);
     setStatusMessage(i18n.t("common.statusAgentsSaved", { name: agentsPreview.projectName }));
-    void refreshDashboard();
+    void loadProjects();
   }
 
   async function generateTaskPackFromDraft(
@@ -959,6 +992,7 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
         },
       });
       setTaskPacks(current => upsertMaterializedTaskPack(current, result.taskPack));
+      void retryTaskPacks();
       draftCallbacks.onMaterializationResult?.(operation, result);
       if (!ownsTaskPackDraftMaterialization(draftSessionRef.current, operation)) return null;
       setTaskPackDraftSession(null);
@@ -1042,6 +1076,7 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
       taskPack,
       ...currentTaskPacks.filter((item) => item.id !== taskPack.id),
     ]);
+    void retryTaskPacks();
     setGeneratedTaskPack(taskPack);
     setTaskPackDraft(null);
     setContextComposerPreview(null);
@@ -1055,6 +1090,7 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
         item.id === taskPack.id ? taskPack : item,
       ),
     );
+    void retryTaskPacks();
     setGeneratedTaskPack((currentTaskPack) =>
       currentTaskPack?.id === taskPack.id ? taskPack : currentTaskPack,
     );
@@ -1097,39 +1133,72 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
   useEffect(() => {
     const bridge = window.contextforge?.readonlyBackend;
     let revision = 0;
+    let activeGeneration: number | undefined;
     let mounted = true;
     const apply = (status: OwnedDesktopStatus) => {
       if (!mounted) return;
+      if (status.state === "ready" && status.generation === activeGeneration) {
+        // READ was revoked within the same session. Saved Task Packs remain available.
+        setProjects([]);
+        setRegistrations({ status: "loading" });
+        setExpandedProjectId(null);
+        void loadProjects();
+        return;
+      }
       const current = ++revision;
       setStartup({ backend: status, workspace: "pending" });
-      ++dashboardRequest.current;
+      ++projectsRequest.current;
+      ++taskPacksRequest.current;
       setProjects([]);
+      setTaskPacks([]);
+      setProjectsStatus(status.state === "starting" ? "loading" : "unavailable");
+      setTaskPacksStatus(status.state === "starting" ? "loading" : "unavailable");
       setRegistrations({ status: status.state === "ready" || status.state === "starting" ? "loading" : "error" });
       if (status.state !== "ready") {
-        setTaskPacks([]);
+        activeGeneration = undefined;
         setExpandedProjectId(null);
         setStatusMessage(status.state === "starting"
           ? desktopNotice("Запуск локального backend…", "Starting the local backend…")
           : desktopNotice("Локальный backend недоступен.", "The local backend is unavailable."));
         return;
       }
-      void refreshDashboard().then(ok => {
+      activeGeneration = status.generation;
+      const projectsLoad = loadProjects();
+      const taskPacksLoad = retryTaskPacks();
+      const initialProjectsRequest = projectsRequest.current;
+      const initialPacksRequest = taskPacksRequest.current;
+      // A slow or failed feed must not trap the independent workspace UI behind the splash.
+      void Promise.race([projectsLoad, taskPacksLoad]).then(() => {
         if (mounted && current === revision) {
-          setStartup({ backend: status, workspace: ok ? "ready" : "error" });
-          setStatusMessage(i18n.t(ok ? "common.statusReady" : "common.statusInitialLoadFailed"));
+          setStartup({ backend: status, workspace: "ready" });
+        }
+      });
+      void Promise.all([projectsLoad, taskPacksLoad]).then(results => {
+        if (mounted && current === revision && initialProjectsRequest === projectsRequest.current &&
+            initialPacksRequest === taskPacksRequest.current) {
+          setStatusMessage(i18n.t(results.every(Boolean) ? "common.statusReady" : "common.statusInitialLoadFailed"));
         }
       });
     };
     const detach = bridge?.onState(apply);
     if (bridge) {
-      void bridge.status().then(status => { if (revision === 0) apply(status); }).catch(() => apply({ state: "failed", generation: 0 }));
+      void bridge.status().then(status => { if (revision === 0) apply(status); }).catch(() => {
+        if (revision === 0) apply({ state: "failed", generation: 0 });
+      });
     } else apply({ state: "failed", generation: 0 });
-    return () => { mounted = false; ++dashboardRequest.current; detach?.(); };
+    return () => {
+      mounted = false;
+      ++projectsRequest.current;
+      ++taskPacksRequest.current;
+      detach?.();
+    };
   }, []);
 
   return {
     projects,
     taskPacks,
+    projectsStatus,
+    taskPacksStatus,
     expandedProjectId,
     isLoading: isLoading || isAgentsDocumentLoading,
     projectScanStage,
@@ -1160,6 +1229,7 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
     refreshLocalPacks: loadTaskPacks,
     registrations,
     retryProjectRegistrations,
+    retryReportTaskPacks: retryTaskPacks,
     handleSelectProject,
     handleRestoreProject,
     handleRevokeProjectTrust,

@@ -19,6 +19,7 @@ import {
   Gauge,
   Layers3,
   ListChecks,
+  LoaderCircle,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -26,7 +27,15 @@ import {
   WandSparkles,
 } from "lucide-react";
 
+import {
+  reportCategory,
+  reportPackMode,
+  reportProjectIssues,
+  reportReadinessBand,
+  summarizeWorkspaceReport,
+} from "../../../../../packages/shared/src/workspaceReporting.mjs";
 import type { Project, TaskPack } from "../types";
+import type { WorkspaceDataStatus } from "../types/workspaceData";
 import type { TaskPackWorkflowProjection } from "../utils/taskPackWorkflowIndex";
 import { TaskPackWorkflowProjectionBadges } from "../components/taskPacks/TaskPackWorkflowProjectionBadges";
 import { AiToolLogo } from "../components/ai/AiToolLogo";
@@ -36,16 +45,22 @@ import { ValidationLab } from "../components/reports/ValidationLab";
 import { Button } from "../components/ui/Button";
 import { HorizontalSlidingSelector } from "../components/ui/SlidingSelectors";
 import {
-  exportWorkspaceReport,
+  reportsExportErrorKey,
+  saveReportsExport,
   type WorkspaceReportExportFormat,
-} from "../utils/workspaceReportExport";
+} from "../utils/reportsExport";
 
 interface ReportsPageProps {
   projects: Project[];
   taskPacks: TaskPack[];
+  projectsStatus: WorkspaceDataStatus;
+  taskPacksStatus: WorkspaceDataStatus;
+  unavailableProjects: number;
+  onRetryProjects: () => void;
+  onRetryTaskPacks: () => void;
   workflowProjection: TaskPackWorkflowProjection;
-  readinessScore: number | null;
   onOpenProjects: () => void;
+  onOpenProjectDetails: (projectId: number) => void;
   onOpenTaskPacks: () => void;
   onOpenTaskPack: (taskPack: TaskPack) => void;
   onPresenceActivityChange?: (activity: "reports" | "validation_lab") => void;
@@ -54,44 +69,20 @@ interface ReportsPageProps {
 
 type ReportsTab = "overview" | "readiness" | "activity" | "validation";
 type ProjectLens = "all" | "attention" | "ready";
-
-type IssueSignal = {
-  key: string;
-  label: string;
-  count: number;
-  projects: string[];
-};
+const noProjects: Project[] = [];
+const noTaskPacks: TaskPack[] = [];
 
 type CountSignal = {
   key: string;
   label: string;
   count: number;
+  projects?: string[];
 };
 
 const CONTENT_TRANSITION = {
   duration: 0.22,
   ease: [0.16, 1, 0.3, 1],
 } as const;
-
-function getAverageReadiness(projects: Project[]) {
-  if (projects.length === 0) {
-    return null;
-  }
-
-  const total = projects.reduce(
-    (sum, project) => sum + project.readinessScore,
-    0,
-  );
-  return Math.round(total / projects.length);
-}
-
-function getReadinessKey(score: number | null) {
-  if (score === null) return "empty";
-  if (score >= 80) return "ready";
-  if (score >= 60) return "stable";
-  if (score >= 40) return "attention";
-  return "weak";
-}
 
 function getScoreWidth(score: number | null) {
   if (score === null) {
@@ -124,24 +115,6 @@ function formatDate(value: string, locale: string) {
   }
 }
 
-function getTaskPackModeLabel(taskPack: TaskPack, t: TFunction) {
-  if (
-    taskPack.generationMode === "ollama" &&
-    !taskPack.generationUsedFallback
-  ) {
-    return t("reportsWorkspace.taskPackMode.assisted");
-  }
-
-  if (
-    taskPack.generationMode === "ollama" &&
-    taskPack.generationUsedFallback
-  ) {
-    return t("reportsWorkspace.taskPackMode.fallback");
-  }
-
-  return t("reportsWorkspace.taskPackMode.template");
-}
-
 function getTaskPackProjectName(taskPack: TaskPack, t: TFunction) {
   return (
     taskPack.projectName ??
@@ -152,174 +125,17 @@ function getTaskPackProjectName(taskPack: TaskPack, t: TFunction) {
 }
 
 function getTaskTypeLabel(value: string, t: TFunction) {
-  if (!value) {
-    return t("reportsWorkspace.taskTypes.unknown");
-  }
-
-  return t(`reportsWorkspace.taskTypes.${value}`, {
-    defaultValue: value.charAt(0).toUpperCase() + value.slice(1),
-  });
+  return t(`reportsWorkspace.taskTypes.${value}`, { defaultValue: value });
 }
 
-function getTopStack(projects: Project[]) {
-  const counts = new Map<string, number>();
-
-  for (const project of projects) {
-    for (const item of project.detectedStack) {
-      counts.set(item, (counts.get(item) ?? 0) + 1);
-    }
-  }
-
-  const [stack] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0] ?? [];
-  return stack ?? "—";
+function getTargetLabel(value: string, t: TFunction) {
+  return value === "unknown" || value === "local"
+    ? t(`reportsWorkspace.activity.targets.${value}`)
+    : getAiToolLabel(value);
 }
 
-function getMostUsedTarget(taskPacks: TaskPack[]) {
-  const counts = new Map<string, number>();
-
-  for (const taskPack of taskPacks) {
-    counts.set(
-      taskPack.targetTool,
-      (counts.get(taskPack.targetTool) ?? 0) + 1,
-    );
-  }
-
-  const [target] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0] ?? [];
-  return target ?? "—";
-}
-
-function getProjectFailingLabels(project: Project) {
-  const checks = project.readinessReport?.checks ?? [];
-  const failedChecks = checks
-    .filter((check) => !check.passed)
-    .map((check) => check.label)
-    .filter(Boolean);
-
-  if (failedChecks.length > 0) {
-    return failedChecks;
-  }
-
-  return project.readinessReport?.issues ?? [];
-}
-
-function getLocalizedIssueLabel(label: string, t: TFunction) {
-  const normalized = label.trim().toLowerCase();
-  const mappings: Array<[RegExp, string]> = [
-    [/^readme$/, "readme"],
-    [/agent|agents/, "agents"],
-    [/build command/, "buildCommand"],
-    [/dev command|development command/, "devCommand"],
-    [/test command/, "testCommand"],
-    [/environment example|env example/, "environmentExample"],
-    [/typescript config|typescript configuration/, "typescriptConfig"],
-    [/tests structure|test structure/, "testStructure"],
-    [/documentation/, "documentation"],
-    [/ci workflow|ci-process|ci process/, "ciWorkflow"],
-  ];
-
-  const match = mappings.find(([pattern]) => pattern.test(normalized));
-
-  return match
-    ? t(`reportsWorkspace.issueLabels.${match[1]}`)
-    : label;
-}
-
-function getTopIssues(projects: Project[]): IssueSignal[] {
-  const issueMap = new Map<string, IssueSignal>();
-
-  for (const project of projects) {
-    const labels = getProjectFailingLabels(project);
-
-    for (const label of labels) {
-      const normalized = label.trim();
-
-      if (!normalized) {
-        continue;
-      }
-
-      const key = normalized.toLowerCase();
-      const existing = issueMap.get(key);
-
-      if (existing) {
-        existing.count += 1;
-        existing.projects.push(project.name);
-        continue;
-      }
-
-      issueMap.set(key, {
-        key,
-        label: normalized,
-        count: 1,
-        projects: [project.name],
-      });
-    }
-  }
-
-  return [...issueMap.values()]
-    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
-    .slice(0, 7);
-}
-
-function getCountSignals(
-  values: string[],
-  formatter = (value: string) => value,
-): CountSignal[] {
-  const counts = new Map<string, CountSignal>();
-
-  for (const value of values) {
-    const key = value || "unknown";
-    const existing = counts.get(key);
-
-    if (existing) {
-      existing.count += 1;
-      continue;
-    }
-
-    counts.set(key, {
-      key,
-      label: formatter(key),
-      count: 1,
-    });
-  }
-
-  return [...counts.values()].sort(
-    (a, b) => b.count - a.count || a.label.localeCompare(b.label),
-  );
-}
-
-function getRecommendedActions(
-  projects: Project[],
-  issues: IssueSignal[],
-  t: TFunction,
-) {
-  const actions: string[] = [];
-  const weakestProject = [...projects].sort(
-    (a, b) => a.readinessScore - b.readinessScore,
-  )[0];
-
-  if (weakestProject) {
-    actions.push(
-      t("reportsWorkspace.actions.lowest", {
-        name: weakestProject.name,
-        score: weakestProject.readinessScore,
-      }),
-    );
-  }
-
-  for (const issue of issues.slice(0, 3)) {
-    actions.push(
-      t("reportsWorkspace.actions.issue", {
-        label: issue.label,
-        count: issue.count,
-      }),
-    );
-  }
-
-  if (actions.length === 0) {
-    actions.push(t("reportsWorkspace.actions.empty"));
-  }
-
-  return actions.slice(0, 4);
+function getIssueLabel(issue: { key: string; label: string }, t: TFunction) {
+  return t(`reportsWorkspace.issueLabels.${issue.key}`, { defaultValue: issue.label });
 }
 
 function ScoreTrack({ score }: { score: number | null }) {
@@ -428,13 +244,26 @@ function EmptyState({
   );
 }
 
+function ReportSourceNotice({ message, loading, action }: { message: string; loading?: boolean; action?: ReactNode }) {
+  return (
+    <div role={loading ? "status" : "alert"} className="cf-card flex flex-wrap items-center justify-between gap-3 p-4">
+      <p className="flex items-center gap-2 text-sm text-neutral-300">
+        {loading ? <LoaderCircle size={16} className="shrink-0 animate-spin motion-reduce:animate-none" /> :
+          <AlertTriangle size={16} className="shrink-0 text-amber-200" />}
+        {message}
+      </p>
+      {action}
+    </div>
+  );
+}
+
 function CountBar({
   signal,
   max,
   icon,
   compact = false,
 }: {
-  signal: CountSignal | IssueSignal;
+  signal: CountSignal;
   max: number;
   icon?: ReactNode;
   compact?: boolean;
@@ -466,7 +295,7 @@ function CountBar({
               {signal.label}
             </p>
           </div>
-          {"projects" in signal ? (
+          {signal.projects ? (
             <p className="mt-1 line-clamp-1 text-xs text-neutral-600">
               {signal.projects.slice(0, 4).join(", ")}
             </p>
@@ -546,9 +375,9 @@ function ProjectReportCard({
   onOpen: () => void;
   t: TFunction;
 }) {
-  const issuePreview = getProjectFailingLabels(project)
+  const issuePreview = reportProjectIssues(project)
     .slice(0, 2)
-    .map((label) => getLocalizedIssueLabel(label, t))
+    .map((issue) => getIssueLabel(issue, t))
     .join(" · ");
 
   return (
@@ -647,13 +476,13 @@ function TaskPackActivityItem({
       <div className="mt-3 flex flex-wrap gap-2">
         <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-900 bg-black/45 px-2.5 py-1 text-[11px] text-neutral-500">
           <AiToolLogo tool={taskPack.targetTool} size="sm" />
-          {getAiToolLabel(taskPack.targetTool)}
+          {getTargetLabel(reportCategory(taskPack.targetTool), t)}
         </span>
         <span className="rounded-full border border-neutral-900 bg-black/45 px-2.5 py-1 text-[11px] text-neutral-500">
           {getTaskTypeLabel(taskPack.taskType, t)}
         </span>
         <span className="rounded-full border border-neutral-900 bg-black/45 px-2.5 py-1 text-[11px] text-neutral-500">
-          {getTaskPackModeLabel(taskPack, t)}
+          {t(`reportsWorkspace.taskPackMode.${reportPackMode(taskPack)}`)}
         </span>
       </div>
     </button>
@@ -661,11 +490,16 @@ function TaskPackActivityItem({
 }
 
 export function ReportsPage({
-  projects,
-  taskPacks,
+  projects: loadedProjects,
+  taskPacks: loadedTaskPacks,
+  projectsStatus,
+  taskPacksStatus,
+  unavailableProjects,
+  onRetryProjects,
+  onRetryTaskPacks,
   workflowProjection,
-  readinessScore,
   onOpenProjects,
+  onOpenProjectDetails,
   onOpenTaskPacks,
   onOpenTaskPack,
   onPresenceActivityChange,
@@ -673,6 +507,7 @@ export function ReportsPage({
 }: ReportsPageProps) {
   const { t, i18n } = useTranslation();
   const [activeTab, setActiveTab] = useState<ReportsTab>("overview");
+  const [openedValidation, setOpenedValidation] = useState(false);
 
   useEffect(() => {
     onPresenceActivityChange?.(
@@ -684,130 +519,60 @@ export function ReportsPage({
     };
   }, [activeTab, onPresenceActivityChange]);
   const [projectLens, setProjectLens] = useState<ProjectLens>("all");
-  const [exportStatusMessage, setExportStatusMessage] = useState<string | null>(
-    null,
-  );
+  const [exporting, setExporting] = useState(false);
+  const [exportNotice, setExportNotice] = useState<{ kind: "saved" | "cancelled" | "error"; message: string } | null>(null);
+
+  useEffect(() => {
+    if (!exportNotice) return;
+    const timer = window.setTimeout(() => setExportNotice(null), 4200);
+    return () => window.clearTimeout(timer);
+  }, [exportNotice]);
 
   const locale = i18n.resolvedLanguage === "ru" ? "ru-RU" : "en-US";
-  const averageReadiness = readinessScore ?? getAverageReadiness(projects);
-  const topIssues = useMemo(
-    () =>
-      getTopIssues(projects).map((issue) => ({
-        ...issue,
-        label: getLocalizedIssueLabel(issue.label, t),
-      })),
-    [projects, t],
-  );
-  const recommendedActions = useMemo(
-    () => getRecommendedActions(projects, topIssues, t),
-    [projects, t, topIssues],
-  );
+  const projectReadLimited = projectsStatus === "ready" && unavailableProjects > 0;
+  const projectDataAvailable = projectsStatus === "ready" && (!projectReadLimited || loadedProjects.length > 0);
+  const packDataAvailable = taskPacksStatus === "ready";
+  const projects = projectDataAvailable ? loadedProjects : noProjects;
+  const taskPacks = packDataAvailable ? loadedTaskPacks : noTaskPacks;
 
-  const lowReadinessProjects = useMemo(
-    () =>
-      [...projects]
-        .filter((project) => project.readinessScore < 50)
-        .sort((a, b) => a.readinessScore - b.readinessScore),
-    [projects],
-  );
+  const exportDataReady = projectsStatus === "ready" && packDataAvailable;
+  const canExport = exportDataReady && !exporting;
+  const exportDescription = t(exportDataReady ? "reportsWorkspace.export.description" : "reportsWorkspace.export.blockedByData");
+  const unknownValue = t("reportsWorkspace.data.unknownValue");
+  const projectNotice = projectsStatus === "ready" ? (
+    projectReadLimited ? t("reportsWorkspace.data.projects.readLimited", {
+      count: loadedProjects.length,
+      unavailable: unavailableProjects,
+    }) : null
+  ) : t(`reportsWorkspace.data.projects.${projectsStatus}`);
+  const unavailableData = <p className="mt-4 text-sm text-neutral-500">{unknownValue}</p>;
+  const stats = useMemo(() => summarizeWorkspaceReport(projects, taskPacks), [projects, taskPacks]);
+  const { averageReadiness, attentionProjects, missingAgentsCount, recentTaskPacks, priorityProject } = stats;
+  const { assisted: assistedCount, fallback: fallbackCount, template: templateCount } = stats.modeCounts;
+  const topIssues = stats.topIssues.map((issue) => ({ ...issue, label: getIssueLabel(issue, t) }));
+  const recommendedActions = [
+    ...(priorityProject ? [t("reportsWorkspace.actions.lowest", {
+      name: priorityProject.name, score: priorityProject.readinessScore,
+    })] : []),
+    ...topIssues.slice(0, 3).map((issue) => t("reportsWorkspace.actions.issue", {
+      label: issue.label, count: issue.count,
+    })),
+  ];
+  const filteredProjects = projectLens === "attention"
+    ? attentionProjects.slice(0, 8)
+    : projectLens === "ready"
+      ? stats.inReadinessOrder.filter((project) => reportReadinessBand(project.readinessScore) === "ready").reverse().slice(0, 8)
+      : stats.inReadinessOrder.slice(0, 10);
 
-  const filteredProjects = useMemo(() => {
-    const sorted = [...projects].sort(
-      (a, b) => a.readinessScore - b.readinessScore,
-    );
-
-    if (projectLens === "attention") {
-      return sorted.filter((project) => project.readinessScore < 50).slice(0, 8);
-    }
-
-    if (projectLens === "ready") {
-      return sorted
-        .filter((project) => project.readinessScore >= 80)
-        .reverse()
-        .slice(0, 8);
-    }
-
-    return sorted.slice(0, 10);
-  }, [projectLens, projects]);
-
-  const recentTaskPacks = useMemo(
-    () =>
-      [...taskPacks]
-        .sort(
-          (a, b) =>
-            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-        )
-        .slice(0, 6),
-    [taskPacks],
-  );
-
-  const buckets = useMemo(() => {
-    const scores = projects.map((project) => project.readinessScore);
-
-    return [
-      {
-        label: "0–39",
-        caption: t("reportsWorkspace.readiness.bandWeak"),
-        count: scores.filter((score) => score < 40).length,
-        ready: false,
-      },
-      {
-        label: "40–59",
-        caption: t("reportsWorkspace.readiness.bandAttention"),
-        count: scores.filter((score) => score >= 40 && score < 60).length,
-        ready: false,
-      },
-      {
-        label: "60–79",
-        caption: t("reportsWorkspace.readiness.bandStable"),
-        count: scores.filter((score) => score >= 60 && score < 80).length,
-        ready: false,
-      },
-      {
-        label: "80–100",
-        caption: t("reportsWorkspace.readiness.bandReady"),
-        count: scores.filter((score) => score >= 80).length,
-        ready: true,
-      },
-    ];
-  }, [projects, t]);
-
+  const buckets = [
+    { label: "0–39", caption: t("reportsWorkspace.readiness.bandWeak"), count: stats.readinessCounts.weak, ready: false },
+    { label: "40–59", caption: t("reportsWorkspace.readiness.bandAttention"), count: stats.readinessCounts.attention, ready: false },
+    { label: "60–79", caption: t("reportsWorkspace.readiness.bandStable"), count: stats.readinessCounts.stable, ready: false },
+    { label: "80–100", caption: t("reportsWorkspace.readiness.bandReady"), count: stats.readinessCounts.ready, ready: true },
+  ];
   const maxBucketCount = Math.max(1, ...buckets.map((bucket) => bucket.count));
-  const topStack = getTopStack(projects);
-  const topTarget = getMostUsedTarget(taskPacks);
-  const targetSignals = useMemo(
-    () =>
-      getCountSignals(
-        taskPacks.map((taskPack) => taskPack.targetTool),
-        getAiToolLabel,
-      ).slice(0, 5),
-    [taskPacks],
-  );
-  const taskTypeSignals = useMemo(
-    () =>
-      getCountSignals(
-        taskPacks.map((taskPack) => taskPack.taskType),
-        (value) => getTaskTypeLabel(value, t),
-      ).slice(0, 5),
-    [taskPacks, t],
-  );
-  const assistedCount = taskPacks.filter(
-    (taskPack) =>
-      taskPack.generationMode === "ollama" &&
-      !taskPack.generationUsedFallback,
-  ).length;
-  const fallbackCount = taskPacks.filter(
-    (taskPack) => taskPack.generationUsedFallback,
-  ).length;
-  const templateCount = taskPacks.filter(
-    (taskPack) => taskPack.generationMode !== "ollama",
-  ).length;
-  const missingAgentsCount = projects.filter((project) =>
-    (project.readinessReport?.checks ?? []).some((check) => {
-      const label = check.label.toLowerCase();
-      return !check.passed && (label.includes("agent") || label.includes("agents"));
-    }),
-  ).length;
+  const targetSignals = stats.targets.map((signal) => ({ ...signal, label: getTargetLabel(signal.key, t) }));
+  const taskTypeSignals = stats.taskTypes.map((signal) => ({ ...signal, label: getTaskTypeLabel(signal.key, t) }));
 
   const tabs = [
     {
@@ -854,23 +619,20 @@ export function ReportsPage({
     },
   ];
 
-  function handleExportReport(format: WorkspaceReportExportFormat) {
-    const fileName = exportWorkspaceReport(
-      {
-        projects,
-        taskPacks,
-        readinessScore: averageReadiness,
-      },
-      format,
-    );
-
-    setExportStatusMessage(
-      t("reportsWorkspace.export.completed", { fileName }),
-    );
-
-    window.setTimeout(() => {
-      setExportStatusMessage(null);
-    }, 3200);
+  async function handleExportReport(format: WorkspaceReportExportFormat) {
+    if (!canExport) return;
+    setExporting(true);
+    setExportNotice(null);
+    try {
+      const saved = await saveReportsExport({ kind: "workspace", format }, i18n.resolvedLanguage);
+      setExportNotice(saved
+        ? { kind: "saved", message: t("reportsWorkspace.export.completed", { fileName: saved.fileName }) }
+        : { kind: "cancelled", message: t("reportsWorkspace.export.cancelled") });
+    } catch (error) {
+      setExportNotice({ kind: "error", message: t(`reportsWorkspace.export.${reportsExportErrorKey(error)}`) });
+    } finally {
+      setExporting(false);
+    }
   }
 
   const summaryAside = (
@@ -879,7 +641,7 @@ export function ReportsPage({
         <p className="cf-tech-label text-[9px] uppercase text-neutral-700">
           {t("reportsWorkspace.summary.projects")}
         </p>
-        <p className="mt-1 text-sm font-semibold text-white">{projects.length}</p>
+        <p className="mt-1 text-sm font-semibold text-white">{projectDataAvailable ? projects.length : "—"}</p>
       </div>
       <div className="border-r border-neutral-900 px-4 py-3">
         <p className="cf-tech-label text-[9px] uppercase text-neutral-700">
@@ -894,7 +656,7 @@ export function ReportsPage({
           {t("reportsWorkspace.summary.taskPacks")}
         </p>
         <p className="mt-1 text-sm font-semibold text-white">
-          {taskPacks.length}
+          {packDataAvailable ? taskPacks.length : "—"}
         </p>
       </div>
     </div>
@@ -910,11 +672,41 @@ export function ReportsPage({
         aside={summaryAside}
       />
 
+      {projectNotice && (
+        <ReportSourceNotice
+          message={projectNotice}
+          loading={projectsStatus === "loading"}
+          action={projectReadLimited ? (
+            <Button variant="secondary" onClick={onOpenProjects}>
+              <FolderOpen size={15} />{t("reportsWorkspace.data.projects.restore")}
+            </Button>
+          ) : projectsStatus !== "loading" && (
+            <Button variant="secondary" onClick={onRetryProjects}>
+              <RefreshCw size={15} />{t("reportsWorkspace.data.projects.retry")}
+            </Button>
+          )}
+        />
+      )}
+      {!packDataAvailable && (
+        <ReportSourceNotice
+          message={t(`reportsWorkspace.data.taskPacks.${taskPacksStatus}`)}
+          loading={taskPacksStatus === "loading"}
+          action={taskPacksStatus !== "loading" && (
+            <Button variant="secondary" onClick={onRetryTaskPacks}>
+              <RefreshCw size={15} />{t("reportsWorkspace.data.taskPacks.retry")}
+            </Button>
+          )}
+        />
+      )}
+
       <HorizontalSlidingSelector
         items={tabs}
         activeIndex={tabs.findIndex((tab) => tab.id === activeTab)}
         getItemKey={(tab) => tab.id}
-        onSelect={(tab) => setActiveTab(tab.id)}
+        onSelect={(tab) => {
+          setActiveTab(tab.id);
+          if (tab.id === "validation") setOpenedValidation(true);
+        }}
         ariaLabel={t("reportsWorkspace.tabs.ariaLabel")}
         itemClassName="h-[58px] px-3"
         renderItem={(tab, isActive) => (
@@ -939,6 +731,7 @@ export function ReportsPage({
         )}
       />
 
+      <div hidden={activeTab === "validation"}>
       <AnimatePresence mode="wait" initial={false}>
         <motion.div
           key={activeTab}
@@ -957,9 +750,9 @@ export function ReportsPage({
                     description={t("reportsWorkspace.overview.healthDescription")}
                     action={(
                       <span className="rounded-full border border-neutral-800 bg-black/40 px-3 py-1.5 text-xs text-neutral-400">
-                        {t(
-                          `reportsWorkspace.readiness.labels.${getReadinessKey(averageReadiness)}`,
-                        )}
+                        {projectDataAvailable ? t(
+                          `reportsWorkspace.readiness.labels.${reportReadinessBand(averageReadiness)}`,
+                        ) : unknownValue}
                       </span>
                     )}
                   />
@@ -971,40 +764,40 @@ export function ReportsPage({
                       </p>
                       <p className="cf-display-font mt-2 text-5xl font-semibold leading-none text-white">
                         {averageReadiness ?? "—"}
-                        <span className="ml-1 text-lg text-neutral-700">/100</span>
+                        {projectDataAvailable && <span className="ml-1 text-lg text-neutral-700">/100</span>}
                       </p>
                     </div>
-                    <div className="min-w-[260px] flex-1">
+                    {projectDataAvailable && <div className="min-w-[260px] flex-1">
                       <ScoreTrack score={averageReadiness} />
                       <p className="mt-2 text-right text-xs text-neutral-600">
                         {t("reportsWorkspace.overview.scoreCaption")}
                       </p>
-                    </div>
+                    </div>}
                   </div>
 
                   <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                     <CompactMetric
                       icon={<FolderOpen size={16} />}
                       label={t("reportsWorkspace.metrics.projects")}
-                      value={projects.length}
+                      value={projectDataAvailable ? projects.length : "—"}
                       caption={t("reportsWorkspace.metrics.projectsCaption")}
                     />
                     <CompactMetric
                       icon={<AlertTriangle size={16} />}
                       label={t("reportsWorkspace.metrics.attention")}
-                      value={lowReadinessProjects.length}
+                      value={projectDataAvailable ? attentionProjects.length : "—"}
                       caption={t("reportsWorkspace.metrics.attentionCaption")}
                     />
                     <CompactMetric
                       icon={<Archive size={16} />}
                       label={t("reportsWorkspace.metrics.taskPacks")}
-                      value={taskPacks.length}
+                      value={packDataAvailable ? taskPacks.length : "—"}
                       caption={t("reportsWorkspace.metrics.taskPacksCaption")}
                     />
                     <CompactMetric
                       icon={<FileWarning size={16} />}
                       label={t("reportsWorkspace.metrics.missingAgents")}
-                      value={missingAgentsCount}
+                      value={projectDataAvailable ? missingAgentsCount : "—"}
                       caption={t("reportsWorkspace.metrics.missingAgentsCaption")}
                     />
                   </div>
@@ -1028,7 +821,11 @@ export function ReportsPage({
                     description={t("reportsWorkspace.overview.actionsDescription")}
                     action={<Sparkles size={17} className="text-neutral-500" />}
                   />
-                  <div className="mt-5 space-y-2.5">
+                  {!projectDataAvailable ? unavailableData : recommendedActions.length === 0 ? (
+                    <p className="mt-4 text-sm text-neutral-500">
+                      {t("reportsWorkspace.actions.none")}
+                    </p>
+                  ) : <div className="mt-5 space-y-2.5">
                     {recommendedActions.map((action, index) => (
                       <div
                         key={`${action}-${index}`}
@@ -1042,7 +839,7 @@ export function ReportsPage({
                         </p>
                       </div>
                     ))}
-                  </div>
+                  </div>}
                 </article>
               </div>
 
@@ -1053,7 +850,7 @@ export function ReportsPage({
                     title={t("reportsWorkspace.readiness.distributionTitle")}
                     description={t("reportsWorkspace.readiness.distributionDescription")}
                   />
-                  <div className="mt-5 grid gap-3 sm:grid-cols-2">
+                  {projectDataAvailable ? <div className="mt-5 grid gap-3 sm:grid-cols-2">
                     {buckets.map((bucket) => (
                       <DistributionBand
                         key={bucket.label}
@@ -1067,7 +864,7 @@ export function ReportsPage({
                         )}%`}
                       />
                     ))}
-                  </div>
+                  </div> : unavailableData}
                 </article>
 
                 <article className="cf-card p-5">
@@ -1081,30 +878,30 @@ export function ReportsPage({
                       <span className="text-sm text-neutral-500">
                         {t("reportsWorkspace.overview.topStack")}
                       </span>
-                      <span className="font-medium text-white">{topStack}</span>
+                      <span className="font-medium text-white">{stats.topStack ?? "—"}</span>
                     </div>
                     <div className="flex items-center justify-between gap-4 rounded-2xl border border-neutral-900 bg-black/35 px-4 py-3">
                       <span className="text-sm text-neutral-500">
                         {t("reportsWorkspace.overview.topTarget")}
                       </span>
                       <span className="font-medium text-white">
-                        {topTarget === "—" ? "—" : getAiToolLabel(topTarget)}
+                        {targetSignals[0]?.label ?? "—"}
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-4 rounded-2xl border border-neutral-900 bg-black/35 px-4 py-3">
                       <span className="text-sm text-neutral-500">
-                        {t("reportsWorkspace.overview.aiRuns")}
+                        {t("reportsWorkspace.overview.aiAssistedPacks")}
                       </span>
                       <span className="font-medium text-white">
-                        {assistedCount}
+                        {packDataAvailable ? assistedCount : "—"}
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-4 rounded-2xl border border-neutral-900 bg-black/35 px-4 py-3">
                       <span className="text-sm text-neutral-500">
-                        {t("reportsWorkspace.overview.templateFallback")}
+                        {t("reportsWorkspace.overview.fallbackPacks")}
                       </span>
                       <span className="font-medium text-white">
-                        {fallbackCount}
+                        {packDataAvailable ? fallbackCount : "—"}
                       </span>
                     </div>
                   </div>
@@ -1123,7 +920,7 @@ export function ReportsPage({
                     </Button>
                   )}
                 />
-                {recentTaskPacks.length === 0 ? (
+                {!packDataAvailable ? unavailableData : recentTaskPacks.length === 0 ? (
                   <div className="mt-5">
                     <EmptyState
                       icon={<WandSparkles size={18} />}
@@ -1158,7 +955,7 @@ export function ReportsPage({
                         {t("reportsWorkspace.export.title")}
                       </p>
                       <p className="mt-1 max-w-3xl text-sm leading-6 text-neutral-500">
-                        {t("reportsWorkspace.export.description")}
+                        {exportDescription}
                       </p>
                     </div>
                   </div>
@@ -1166,6 +963,7 @@ export function ReportsPage({
                     <Button
                       variant="secondary"
                       onClick={() => handleExportReport("md")}
+                      disabled={!canExport}
                     >
                       <FileText size={14} />
                       {t("reportsWorkspace.export.markdown")}
@@ -1173,6 +971,7 @@ export function ReportsPage({
                     <Button
                       variant="secondary"
                       onClick={() => handleExportReport("txt")}
+                      disabled={!canExport}
                     >
                       <Download size={14} />
                       {t("reportsWorkspace.export.text")}
@@ -1225,7 +1024,7 @@ export function ReportsPage({
                   />
                 </div>
 
-                {projects.length === 0 ? (
+                {!projectDataAvailable ? unavailableData : projects.length === 0 ? (
                   <div className="mt-5">
                     <EmptyState
                       icon={<FolderOpen size={18} />}
@@ -1257,7 +1056,7 @@ export function ReportsPage({
                       <ProjectReportCard
                         key={project.id}
                         project={project}
-                        onOpen={onOpenProjects}
+                        onOpen={() => onOpenProjectDetails(project.id)}
                         t={t}
                       />
                     ))}
@@ -1271,7 +1070,7 @@ export function ReportsPage({
                     eyebrow={t("reportsWorkspace.readiness.issuesEyebrow")}
                     title={t("reportsWorkspace.readiness.issuesTitle")}
                     description={t("reportsWorkspace.readiness.issuesDescription")}
-                    action={(
+                    action={projectDataAvailable && (
                       <span className="cf-badge">
                         {t("reportsWorkspace.readiness.signalCount", {
                           signalCount: topIssues.length,
@@ -1279,7 +1078,7 @@ export function ReportsPage({
                       </span>
                     )}
                   />
-                  {topIssues.length === 0 ? (
+                  {!projectDataAvailable ? unavailableData : topIssues.length === 0 ? (
                     <div className="mt-5">
                       <EmptyState
                         icon={<ShieldCheck size={18} />}
@@ -1309,7 +1108,7 @@ export function ReportsPage({
                     title={t("reportsWorkspace.readiness.distributionTitle")}
                     description={t("reportsWorkspace.readiness.distributionDescription")}
                   />
-                  <div className="mt-5 grid gap-3">
+                  {projectDataAvailable ? <div className="mt-5 grid gap-3">
                     {buckets.map((bucket) => (
                       <DistributionBand
                         key={bucket.label}
@@ -1323,7 +1122,7 @@ export function ReportsPage({
                         )}%`}
                       />
                     ))}
-                  </div>
+                  </div> : unavailableData}
                 </article>
               </div>
             </div>
@@ -1343,13 +1142,13 @@ export function ReportsPage({
                     </Button>
                   )}
                 />
-                {recentTaskPacks.length === 0 ? (
+                {!packDataAvailable ? unavailableData : recentTaskPacks.length === 0 ? (
                   <div className="mt-5">
                     <EmptyState
                       icon={<WandSparkles size={18} />}
                       title={t("reportsWorkspace.activity.emptyTitle")}
                       description={t("reportsWorkspace.activity.emptyDescription")}
-                      action={(
+                      action={projectDataAvailable && (
                         <Button variant="primary" onClick={onOpenProjects}>
                           <FolderOpen size={15} />
                           {t("reportsWorkspace.activity.pickProject")}
@@ -1379,7 +1178,7 @@ export function ReportsPage({
                     eyebrow={t("reportsWorkspace.activity.targetsEyebrow")}
                     title={t("reportsWorkspace.activity.targetsTitle")}
                   />
-                  {targetSignals.length === 0 ? (
+                  {!packDataAvailable ? unavailableData : targetSignals.length === 0 ? (
                     <p className="mt-5 rounded-2xl border border-neutral-900 bg-black/35 p-4 text-sm text-neutral-500">
                       {t("reportsWorkspace.activity.noTargets")}
                     </p>
@@ -1403,7 +1202,7 @@ export function ReportsPage({
                     eyebrow={t("reportsWorkspace.activity.typesEyebrow")}
                     title={t("reportsWorkspace.activity.typesTitle")}
                   />
-                  {taskTypeSignals.length === 0 ? (
+                  {!packDataAvailable ? unavailableData : taskTypeSignals.length === 0 ? (
                     <p className="mt-5 rounded-2xl border border-neutral-900 bg-black/35 p-4 text-sm text-neutral-500">
                       {t("reportsWorkspace.activity.noTypes")}
                     </p>
@@ -1432,19 +1231,19 @@ export function ReportsPage({
                     <CompactMetric
                       icon={<Bot size={16} />}
                       label={t("reportsWorkspace.taskPackMode.assisted")}
-                      value={assistedCount}
+                      value={packDataAvailable ? assistedCount : "—"}
                       caption={t("reportsWorkspace.activity.assistedCaption")}
                     />
                     <CompactMetric
                       icon={<RefreshCw size={16} />}
                       label={t("reportsWorkspace.taskPackMode.fallback")}
-                      value={fallbackCount}
+                      value={packDataAvailable ? fallbackCount : "—"}
                       caption={t("reportsWorkspace.activity.fallbackCaption")}
                     />
                     <CompactMetric
                       icon={<Layers3 size={16} />}
                       label={t("reportsWorkspace.taskPackMode.template")}
-                      value={templateCount}
+                      value={packDataAvailable ? templateCount : "—"}
                       caption={t("reportsWorkspace.activity.templateCaption")}
                     />
                   </div>
@@ -1477,12 +1276,13 @@ export function ReportsPage({
                       {t("reportsWorkspace.export.title")}
                     </p>
                     <p className="mt-2 text-sm leading-6 text-neutral-500">
-                      {t("reportsWorkspace.export.description")}
+                      {exportDescription}
                     </p>
                     <div className="mt-4 flex flex-wrap gap-2">
                       <Button
                         variant="secondary"
                         onClick={() => handleExportReport("md")}
+                        disabled={!canExport}
                       >
                         <FileText size={14} />
                         .md
@@ -1490,6 +1290,7 @@ export function ReportsPage({
                       <Button
                         variant="secondary"
                         onClick={() => handleExportReport("txt")}
+                        disabled={!canExport}
                       >
                         <Download size={14} />
                         .txt
@@ -1501,28 +1302,42 @@ export function ReportsPage({
             </div>
           ) : null}
 
-          {activeTab === "validation" ? (
-            <ValidationLab
-              projects={projects}
-              onRunningChange={onValidationRunStateChange}
-            />
-          ) : null}
         </motion.div>
       </AnimatePresence>
+      </div>
+
+      {openedValidation && (
+        <motion.div
+          hidden={activeTab !== "validation"}
+          initial={{ opacity: 0, y: 8 }}
+          animate={activeTab === "validation" ? { opacity: 1, y: 0 } : { opacity: 0, y: 8 }}
+          transition={CONTENT_TRANSITION}
+        >
+          <ValidationLab
+            projects={projects}
+            projectsReady={projectsStatus === "ready"}
+            projectsPlaceholder={projectDataAvailable ? undefined : unknownValue}
+            visible={activeTab === "validation"}
+            onRunningChange={onValidationRunStateChange}
+          />
+        </motion.div>
+      )}
 
       <AnimatePresence>
-        {exportStatusMessage ? (
+        {exportNotice ? (
           <motion.div
-            className="fixed right-6 top-14 z-[120] flex max-w-[420px] items-center gap-3 rounded-2xl border border-emerald-400/20 bg-black/95 px-4 py-3 text-sm text-neutral-200 shadow-[0_20px_70px_rgba(0,0,0,0.62)] backdrop-blur-xl"
+            role={exportNotice.kind === "error" ? "alert" : "status"}
+            className="fixed right-6 top-14 z-[120] flex max-w-[420px] items-center gap-3 rounded-2xl border border-white/15 bg-black/95 px-4 py-3 text-sm text-neutral-200 shadow-[0_20px_70px_rgba(0,0,0,0.62)] backdrop-blur-xl"
             initial={{ opacity: 0, y: -10, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -8, scale: 0.98 }}
             transition={CONTENT_TRANSITION}
           >
-            <span className="grid size-8 shrink-0 place-items-center rounded-xl border border-emerald-400/20 bg-emerald-400/10 text-emerald-300">
-              <CheckCircle2 size={16} />
+            <span className="grid size-8 shrink-0 place-items-center rounded-xl border border-white/10 bg-white/5">
+              {exportNotice.kind === "saved" ? <CheckCircle2 size={16} className="text-emerald-300" /> :
+                exportNotice.kind === "error" ? <AlertTriangle size={16} className="text-rose-300" /> : <CircleDot size={16} />}
             </span>
-            <span>{exportStatusMessage}</span>
+            <span>{exportNotice.message}</span>
           </motion.div>
         ) : null}
       </AnimatePresence>

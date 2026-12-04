@@ -40,6 +40,7 @@ contextBridge.exposeInMainWorld("contextforge", {
     copy: (packId, revisionId, format = "md") => invokeDesktop("desktop:task-pack-copy", packId, revisionId, format),
     export: (packId, language, format = "md", revisionId) => invokeDesktop("desktop:task-pack-export", packId, language, format, revisionId)
   },
+  saveReportsExport: (request, language) => invokeDesktop("desktop:reports-export", request, language),
   readonlyBackend: {
     request: (input) => invokeDesktop("desktop:request", input),
     status: () => invokeDesktop("desktop:status"),

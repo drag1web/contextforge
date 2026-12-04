@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-import { buildStoredZipBytes } from "../apps/desktop/renderer/src/utils/validationRunExport.ts";
+import { buildStoredZipBytes } from "../apps/desktop/electron/stored-report-zip.cjs";
 import {
   buildValidationActualSummary,
   evaluateValidationExpectation,

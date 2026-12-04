@@ -324,7 +324,6 @@ export function DashboardPage() {
     : backendFailed && backend?.storageError ? "splash.storageFailed"
     : startupRetryFailed || backendFailed ? "splash.backendFailed"
     : currentSettings === "error" ? "splash.settingsFailed"
-    : workspace === "error" ? "splash.workspaceFailed"
     : undefined;
   const launchReady = desktopLaunchReady.sync && desktopLaunchReady.navigation;
   const startupComplete = !retryingStartup && !startupError && backendGeneration !== null &&
@@ -1469,9 +1468,16 @@ export function DashboardPage() {
         <ReportsPage
           projects={dashboard.projects}
           taskPacks={dashboard.taskPacks}
+          projectsStatus={dashboard.projectsStatus}
+          taskPacksStatus={dashboard.taskPacksStatus}
+          unavailableProjects={dashboard.registrations.status === "ready"
+            ? Math.max(0, dashboard.registrations.data.total - dashboard.projects.length)
+            : 0}
+          onRetryProjects={() => void dashboard.retryProjectRegistrations()}
+          onRetryTaskPacks={() => void dashboard.retryReportTaskPacks()}
           workflowProjection={taskPackWorkflowProjection}
-          readinessScore={dashboard.readinessScore}
           onOpenProjects={() => handleNavigate("projects")}
+          onOpenProjectDetails={handleOpenProjectDetails}
           onOpenTaskPacks={() => handleNavigate("taskPacks")}
           onOpenTaskPack={handleOpenTaskPackResult}
           onPresenceActivityChange={setReportsPresenceActivity}
