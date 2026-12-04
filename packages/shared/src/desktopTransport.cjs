@@ -16,6 +16,10 @@ function replyProof(secret, instance, nonce, status, bytes) { return proof(secre
 const draftId = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}";
 const draftPath = new RegExp("^/desktop-drafts/" + draftId + "$", "u");
 const discardDraftPath = new RegExp("^/desktop-drafts/" + draftId + "/discard$", "u");
+function isDocumentFailure(code) {
+  return typeof code === "string" &&
+    /^(?:(?:task_pack|agents_document)_[a-z_]+|task_pack_additional_rules_limit:[1-9]\d{0,4})$/u.test(code);
+}
 function allowedRequest(method, resource) {
   if (typeof resource !== "string" || resource.length > 800 || /[?#%\\\x00-\x20]/u.test(resource)) return false;
   return method === "GET" && (resource === "/desktop-drafts" || draftPath.test(resource) || /^\/desktop-drafts\/project\/[1-9]\d*$/u.test(resource)) ||
@@ -35,4 +39,4 @@ function allowedRequest(method, resource) {
     method === "POST" && (/^\/projects\/[1-9]\d*\/rescan$/u.test(resource) ||
       ["/context-composer/files", "/context-composer/snippet"].includes(resource));
 }
-module.exports = { VERSION, digest, random, equal, proof, requestHeaders, replyProof, allowedRequest };
+module.exports = { VERSION, digest, random, equal, proof, requestHeaders, replyProof, allowedRequest, isDocumentFailure };

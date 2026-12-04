@@ -23,6 +23,7 @@ import type {
   ContextComposerPreview,
   Project,
   ProjectContextFile,
+  TargetTool,
   TaskPack,
   TaskPackDraft,
   TaskPackDraftSession,
@@ -660,7 +661,7 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
     }
   }
 
-  async function handleCreateTaskPackDraft(project: Project) {
+  async function handleCreateTaskPackDraft(project: Project, targetTool?: TargetTool) {
     const localAuthoring = Boolean(window.contextforge?.localTaskPacks);
     if (localAuthoring && !projects.some(active => active.id === project.id)) {
       setStatusMessage(i18n.t("localTaskPack.projectAccessRequired"));
@@ -682,7 +683,7 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
         projectName: project.name,
         rawTask: "",
         taskType: settings.defaultTaskType,
-        targetTool: settings.defaultTargetTool,
+        targetTool: targetTool ?? settings.defaultTargetTool,
         enabledRuleIds: [],
         customRulesText: "",
         acceptanceCriteriaText: "",
@@ -699,7 +700,7 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
         projectName: project.name,
         rawTask: "",
         taskType: "general",
-        targetTool: "codex",
+        targetTool: targetTool ?? "codex",
         enabledRuleIds: [],
         customRulesText: "",
         acceptanceCriteriaText: "",

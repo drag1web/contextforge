@@ -1,5 +1,6 @@
 import { buildExportSafeProjectMetadata } from "../taskPacks/taskPackPrivacy.js";
 import crypto from "node:crypto";
+import { planDesktopInstructions } from "../../../packages/shared/src/desktopInstructions.mjs";
 
 import {
   BUILT_IN_ACCEPTANCE_CRITERIA_PRESETS,
@@ -170,6 +171,7 @@ function formatRuleContractSection({
   profile,
   ruleItems,
   customRules,
+  displayedRuleIds,
   acceptanceCriteriaPreset,
   acceptanceCriteria
 }: {
@@ -177,20 +179,22 @@ function formatRuleContractSection({
   profile: RuleProfile | null;
   ruleItems: RuleItem[];
   customRules: string[];
+  displayedRuleIds?: Set<string>;
   acceptanceCriteriaPreset: AcceptanceCriteriaPreset | null;
   acceptanceCriteria: string[];
 }) {
   const enabledRules =
     ruleItems.length > 0
       ? ruleItems
-        .map((rule) => `- **${rule.title}** (${rule.category}): ${rule.content}`)
+        .map((rule) => `- **${rule.title}** (${rule.category}): ${!displayedRuleIds || displayedRuleIds.has(rule.id)
+          ? rule.content : "Instruction already listed above."}`)
         .join("\n")
       : "- No toggle rules selected.";
 
   const custom =
     customRules.length > 0
       ? customRules.map((rule) => `- ${rule}`).join("\n")
-      : "- No custom user rules provided.";
+      : displayedRuleIds ? "- No additional unique rules." : "- No custom user rules provided.";
 
   const criteria =
     acceptanceCriteria.length > 0
@@ -816,6 +820,7 @@ export async function buildTaskPackRulesTemplatePrompt(input: BuildTaskPackTempl
 export function buildTaskPackRulesTemplatePromptFromCatalog(
   input: BuildTaskPackTemplateInput,
   catalog: ReturnType<typeof composeRulesAndTemplatesCatalog>,
+  options?: { desktopInstructionIntegrity: true },
 ) {
   const targetTool = normalizeTargetTool(input.targetTool);
   const taskType = normalizeTaskType(input.taskType);
@@ -850,7 +855,10 @@ export function buildTaskPackRulesTemplatePromptFromCatalog(
   );
 
   const profileCustomRules = profile?.customRules ?? [];
-  const customRules = sanitizeTextList(
+  const instructions = options?.desktopInstructionIntegrity
+    ? planDesktopInstructions(template.content, selectedRuleItems, profileCustomRules, input.customRules ?? [])
+    : undefined;
+  const customRules = instructions?.additionalRules ?? sanitizeTextList(
     [...profileCustomRules, ...(input.customRules ?? [])],
     20,
     700
@@ -890,7 +898,7 @@ export function buildTaskPackRulesTemplatePromptFromCatalog(
         : "unknown",
     readinessScore: String(input.project.readinessScore ?? "unknown"),
     projectMetadataJson: JSON.stringify(projectMetadata, null, 2),
-    rules: formatRules(selectedRuleItems, customRules),
+    rules: instructions ? "See **ContextForge Rules & Criteria** below." : formatRules(selectedRuleItems, customRules),
     readinessIssues: formatReadinessIssues(input.project),
     acceptanceCriteria: formatAcceptanceCriteria(acceptanceCriteria),
     verification: buildVerification(input.project)
@@ -901,6 +909,7 @@ export function buildTaskPackRulesTemplatePromptFromCatalog(
     profile: profile ?? null,
     ruleItems: selectedRuleItems,
     customRules,
+    displayedRuleIds: instructions?.displayedRuleIds,
     acceptanceCriteriaPreset: preset ?? null,
     acceptanceCriteria
   });
@@ -915,6 +924,7 @@ export function buildTaskPackRulesTemplatePromptFromCatalog(
 
   return {
     prompt,
+    ...(instructions && { instructionKeys: instructions.seen }),
     recipe: {
       template,
       profile: profile ?? null,

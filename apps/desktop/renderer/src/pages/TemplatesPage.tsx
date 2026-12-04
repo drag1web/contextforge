@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  useCallback,
   useEffect,
   type ForwardedRef,
   useMemo,
@@ -37,6 +38,7 @@ import {
 } from "lucide-react";
 
 import {
+  ApiRequestError,
   createAcceptanceCriteriaPreset,
   createRuleItem,
   createRuleProfile,
@@ -62,6 +64,7 @@ import type {
   RuleCategory,
   RuleItem,
   RuleProfile,
+  RuleProfilesCatalog,
   TargetTool,
   TemplateTaskType,
 } from "../types";
@@ -69,6 +72,7 @@ import {
   TEMPLATES_STUDIO_COPY,
   type TemplatesStudioCopy,
 } from "./templatesStudioCopy";
+import { catalogLimits } from "../../../../../packages/shared/src/catalogLimits.mjs";
 
 type StudioTab = "templates" | "profiles" | "rules" | "criteria";
 type SourceFilter = "all" | "custom" | "builtin";
@@ -91,6 +95,40 @@ type ToastState = {
   tone: "success" | "warning" | "neutral";
   message: string;
 } | null;
+
+type CatalogSnapshot = RuleProfilesCatalog & { templates: PromptTemplate[] };
+type CatalogIssue = keyof TemplatesStudioCopy["errors"];
+type CatalogMutation = "saved" | "deleted";
+type CatalogLoadState =
+  | { kind: "loading" | "ready" }
+  | { kind: "error"; issue: CatalogIssue; afterMutation?: CatalogMutation };
+const emptyCatalog: CatalogSnapshot = { templates: [], ruleProfiles: [], ruleItems: [], acceptanceCriteriaPresets: [] };
+
+function getCatalogIssue(error: unknown): CatalogIssue {
+  if (error instanceof ApiRequestError) {
+    if ([400, 413, 422].includes(error.status)) return "validation";
+    if ([401, 403].includes(error.status)) return "access";
+    if (error.status === 404) return "missing";
+    if (error.status === 409) return "conflict";
+  }
+  return "server";
+}
+
+function updateCatalogEntries<T extends { id: string }>(entries: T[], entry: T, mutation: CatalogMutation) {
+  if (mutation === "deleted") return entries.filter(item => item.id !== entry.id);
+  return entries.some(item => item.id === entry.id)
+    ? entries.map(item => item.id === entry.id ? entry : item)
+    : [...entries, entry];
+}
+
+function updateCatalog(catalog: CatalogSnapshot, entity: CatalogEntity, mutation: CatalogMutation): CatalogSnapshot {
+  switch (entity.kind) {
+    case "template": return { ...catalog, templates: updateCatalogEntries(catalog.templates, entity.data, mutation) };
+    case "profile": return { ...catalog, ruleProfiles: updateCatalogEntries(catalog.ruleProfiles, entity.data, mutation) };
+    case "rule": return { ...catalog, ruleItems: updateCatalogEntries(catalog.ruleItems, entity.data, mutation) };
+    case "criteria": return { ...catalog, acceptanceCriteriaPresets: updateCatalogEntries(catalog.acceptanceCriteriaPresets, entity.data, mutation) };
+  }
+}
 
 const TASK_TYPES: TemplateTaskType[] = [
   "general",
@@ -187,7 +225,7 @@ function normalize(value: unknown) {
   return String(value ?? "").trim().toLowerCase();
 }
 
-function uniqueLines(value: string, limit = 30) {
+function uniqueLines(value: string) {
   return Array.from(
     new Set(
       value
@@ -195,7 +233,7 @@ function uniqueLines(value: string, limit = 30) {
         .map((item) => item.trim())
         .filter(Boolean),
     ),
-  ).slice(0, limit);
+  );
 }
 
 function getEntityName(entity: CatalogEntity) {
@@ -312,7 +350,7 @@ function CountBadge({ children }: { children: ReactNode }) {
   );
 }
 
-function SummaryCell({ label, value }: { label: string; value: number }) {
+function SummaryCell({ label, value }: { label: string; value: number | "—" }) {
   return (
     <div className="min-w-[110px] border-l border-white/[0.07] px-4 first:border-l-0">
       <p className="cf-tech-label text-[9px] uppercase text-neutral-700">
@@ -362,7 +400,7 @@ function CatalogFilterButton({
 }: {
   active: boolean;
   label: string;
-  count: number;
+  count: number | "—";
   icon?: ReactNode;
   onClick: () => void;
   iconSurface?: boolean;
@@ -1212,7 +1250,7 @@ function StudioEditor({
     sourceCriteria?.criteria.join("\n") ?? "",
   );
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
+  const [issue, setIssue] = useState<CatalogIssue | null>(null);
 
   const editorSteps = useMemo(
     () => [
@@ -1292,22 +1330,42 @@ function StudioEditor({
       sourceProfile?.acceptanceCriteriaPresetId ?? "",
     );
     setCriteriaText(sourceCriteria?.criteria.join("\n") ?? "");
-    setError("");
+    setIssue(null);
   };
 
-  const validationMessage = useMemo(() => {
+  const customRules = useMemo(() => uniqueLines(customRulesText), [customRulesText]);
+  const criteriaLines = useMemo(() => uniqueLines(criteriaText), [criteriaText]);
+  const validationMessage = (() => {
     if (name.trim().length < 2) return c.editor.invalidName;
-    if (editor.kind === "template" && content.trim().length < 20) {
-      return c.editor.invalidTemplate;
+    if (name.trim().length > catalogLimits.name) return format(c.editor.nameTooLong, { limit: catalogLimits.name });
+    if (description.trim().length > catalogLimits.description) {
+      return format(c.editor.descriptionTooLong, { limit: catalogLimits.description });
     }
-    if (editor.kind === "rule" && content.trim().length < 10) {
-      return c.editor.invalidRule;
+    if (editor.kind === "template" || editor.kind === "rule") {
+      const template = editor.kind === "template";
+      const length = content.trim().length;
+      const limit = template ? catalogLimits.templateContent : catalogLimits.ruleContent;
+      if (length < (template ? 20 : 10)) return template ? c.editor.invalidTemplate : c.editor.invalidRule;
+      if (length > limit) return format(c.editor.contentTooLong, { field: template ? c.editor.templateContent : c.editor.ruleContent, limit });
     }
-    if (editor.kind === "criteria" && uniqueLines(criteriaText).length === 0) {
-      return c.editor.invalidCriteria;
+    if (editor.kind === "profile" && enabledRuleIds.length > catalogLimits.enabledRules) {
+      return format(c.editor.tooManyEntries, { field: c.editor.enabledRules, limit: catalogLimits.enabledRules, count: enabledRuleIds.length });
+    }
+    if (editor.kind === "profile" || editor.kind === "criteria") {
+      const profile = editor.kind === "profile";
+      const lines = profile ? customRules : criteriaLines;
+      const limit = profile ? catalogLimits.customRules : catalogLimits.criteria;
+      const field = profile ? c.editor.customRules : c.editor.criteria;
+      if (!profile && !lines.length) return c.editor.invalidCriteria;
+      if (!profile && lines.some(line => line.length < 2)) return c.editor.criterionTooShort;
+      if (lines.length > limit) return format(c.editor.tooManyEntries, { field, limit, count: lines.length });
+      if (lines.some(line => line.length > catalogLimits.lineLength)) {
+        return format(c.editor.lineTooLong, { field, limit: catalogLimits.lineLength });
+      }
     }
     return "";
-  }, [c, content, criteriaText, editor.kind, name]);
+  })();
+  const errorMessage = validationMessage || (issue ? c.errors[issue] : "");
 
   const canSave = !validationMessage && !saving;
 
@@ -1339,7 +1397,7 @@ function StudioEditor({
 
     try {
       setSaving(true);
-      setError("");
+      setIssue(null);
       let saved: CatalogEntity;
 
       if (editor.kind === "template") {
@@ -1348,7 +1406,7 @@ function StudioEditor({
           description: description.trim(),
           targetTool,
           taskType,
-          content,
+          content: content.trim(),
         };
         const data =
           editing && sourceTemplate
@@ -1361,7 +1419,7 @@ function StudioEditor({
           description: description.trim(),
           taskType,
           enabledRuleIds,
-          customRules: uniqueLines(customRulesText, 20),
+          customRules,
           acceptanceCriteriaPresetId: acceptancePresetId || null,
         };
         const data =
@@ -1374,7 +1432,7 @@ function StudioEditor({
           title: name.trim(),
           description: description.trim(),
           category,
-          content,
+          content: content.trim(),
         };
         const data =
           editing && sourceRule
@@ -1386,7 +1444,7 @@ function StudioEditor({
           name: name.trim(),
           description: description.trim(),
           taskType,
-          criteria: uniqueLines(criteriaText),
+          criteria: criteriaLines,
         };
         const data =
           editing && sourceCriteria
@@ -1397,9 +1455,7 @@ function StudioEditor({
 
       onSaved(saved);
     } catch (saveError) {
-      setError(
-        saveError instanceof Error ? saveError.message : c.editor.saveFailed,
-      );
+      setIssue(getCatalogIssue(saveError));
     } finally {
       setSaving(false);
     }
@@ -1420,14 +1476,14 @@ function StudioEditor({
         ? [
             format(c.itemCount, { count: enabledRuleIds.length }),
             format(c.editor.lines, {
-              count: uniqueLines(customRulesText).length,
+              count: customRules.length,
             }),
           ]
         : editor.kind === "rule"
           ? [format(c.editor.characters, { count: content.length })]
           : [
               format(c.editor.lines, {
-                count: uniqueLines(criteriaText).length,
+                count: criteriaLines.length,
               }),
             ];
 
@@ -1438,7 +1494,7 @@ function StudioEditor({
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
         className="fixed inset-y-[42px] right-0 z-[78] w-full bg-black/58 backdrop-blur-[3px]"
-        onClick={onClose}
+        onClick={() => { if (!saving) onClose(); }}
       />
       <motion.aside
         initial={reduceMotion ? false : { opacity: 0, x: 42 }}
@@ -1464,6 +1520,7 @@ function StudioEditor({
               <button
                 type="button"
                 onClick={onClose}
+                disabled={saving}
                 className="grid size-10 shrink-0 place-items-center rounded-xl border border-neutral-800 bg-neutral-950 text-neutral-500 transition hover:border-white hover:bg-white hover:text-black"
                 aria-label={c.editor.close}
               >
@@ -1812,7 +1869,7 @@ function StudioEditor({
                         {c.inspector.criteria}
                       </p>
                       <ol className="mt-3 space-y-2">
-                        {uniqueLines(criteriaText).map((criterion, index) => (
+                        {criteriaLines.map((criterion, index) => (
                           <li
                             key={`${criterion}:${index}`}
                             className="flex gap-3 rounded-xl border border-neutral-900 bg-black/35 px-3 py-2.5 text-xs leading-5 text-neutral-400"
@@ -1832,10 +1889,10 @@ function StudioEditor({
           </div>
 
           <footer className="shrink-0 border-t border-neutral-900 bg-black/96 px-5 py-4">
-            {error || validationMessage ? (
-              <div className="mb-3 flex gap-2 rounded-xl border border-red-400/15 bg-red-500/[0.035] px-3 py-2 text-xs text-red-200">
+            {errorMessage ? (
+              <div role="alert" className="mb-3 flex gap-2 rounded-xl border border-red-400/15 bg-red-500/[0.035] px-3 py-2 text-xs text-red-200">
                 <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-                {error || validationMessage}
+                {errorMessage}
               </div>
             ) : null}
             <div className="flex items-center justify-between gap-3">
@@ -1871,21 +1928,19 @@ function DeleteDialog({
   onConfirm: () => Promise<void>;
 }) {
   const [deleting, setDeleting] = useState(false);
-  const [error, setError] = useState("");
+  const [issue, setIssue] = useState<CatalogIssue | null>(null);
+  const errorMessage = issue === "conflict" && (entity.kind === "rule" || entity.kind === "criteria")
+    ? c.deleteDialog.dependency
+    : issue ? c.errors[issue] : "";
 
   async function confirm() {
+    if (deleting) return;
     try {
       setDeleting(true);
-      setError("");
+      setIssue(null);
       await onConfirm();
     } catch (deleteError) {
-      const message =
-        deleteError instanceof Error ? deleteError.message : c.deleteDialog.failed;
-      setError(
-        /used by|profile|reference|preset/i.test(message)
-          ? `${c.deleteDialog.dependency} ${message}`
-          : message,
-      );
+      setIssue(getCatalogIssue(deleteError));
     } finally {
       setDeleting(false);
     }
@@ -1897,7 +1952,7 @@ function DeleteDialog({
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       className="fixed inset-0 z-[100] grid place-items-center bg-black/72 p-4 backdrop-blur-sm"
-      onClick={onClose}
+      onClick={() => { if (!deleting) onClose(); }}
     >
       <motion.div
         initial={{ opacity: 0, y: 12, scale: 0.98 }}
@@ -1919,9 +1974,9 @@ function DeleteDialog({
         <p className="mt-2 text-sm leading-6 text-neutral-600">
           {c.deleteDialog.description}
         </p>
-        {error ? (
-          <div className="mt-4 rounded-xl border border-red-400/20 bg-red-500/[0.05] px-3 py-2 text-xs leading-5 text-red-200">
-            {error}
+        {errorMessage ? (
+          <div role="alert" className="mt-4 rounded-xl border border-red-400/20 bg-red-500/[0.05] px-3 py-2 text-xs leading-5 text-red-200">
+            {errorMessage}
           </div>
         ) : null}
         <div className="mt-5 flex justify-end gap-2">
@@ -1955,10 +2010,12 @@ export function TemplatesPage() {
     : TEMPLATES_STUDIO_COPY.en;
   const locale = isRussian ? "ru-RU" : "en-US";
 
-  const [templates, setTemplates] = useState<PromptTemplate[]>([]);
-  const [profiles, setProfiles] = useState<RuleProfile[]>([]);
-  const [rules, setRules] = useState<RuleItem[]>([]);
-  const [criteria, setCriteria] = useState<AcceptanceCriteriaPreset[]>([]);
+  const [catalog, setCatalog] = useState<CatalogSnapshot | null>(null);
+  const [loadState, setLoadState] = useState<CatalogLoadState>({ kind: "loading" });
+  const { templates, ruleProfiles: profiles, ruleItems: rules, acceptanceCriteriaPresets: criteria } = catalog ?? emptyCatalog;
+  const loading = loadState.kind === "loading";
+  const catalogMounted = useRef(false);
+  const catalogRequest = useRef(0);
   const [activeTab, setActiveTab] = useState<StudioTab>("templates");
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [scopeFilter, setScopeFilter] = useState("all");
@@ -1966,47 +2023,37 @@ export function TemplatesPage() {
   const [selectedId, setSelectedId] = useState("");
   const [editor, setEditor] = useState<EditorState>(null);
   const [deleteTarget, setDeleteTarget] = useState<CatalogEntity | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [status, setStatus] = useState<ToastState>({
-    tone: "neutral",
-    message: c.status.loading,
-  });
+  const [status, setStatus] = useState<ToastState>(null);
+  const visibleStatus = status ?? (loadState.kind === "ready" ? { tone: "success", message: c.status.ready } : null);
 
-  useEffect(() => {
-    setStatus((current) =>
-      current?.tone === "neutral"
-        ? { tone: "neutral", message: c.status.loading }
-        : current,
-    );
-  }, [c.status.loading]);
-
-  async function loadCatalog() {
+  const loadCatalog = useCallback(async (afterMutation?: CatalogMutation) => {
+    if (!catalogMounted.current) return;
+    const request = ++catalogRequest.current;
+    setLoadState({ kind: "loading" });
     try {
-      setLoading(true);
-      setStatus({ tone: "neutral", message: c.status.loading });
-      const [templateData, catalog] = await Promise.all([
-        getTemplates(),
-        getRuleProfilesCatalog(),
-      ]);
-      setTemplates(templateData);
-      setProfiles(catalog.ruleProfiles);
-      setRules(catalog.ruleItems);
-      setCriteria(catalog.acceptanceCriteriaPresets);
-      setStatus({ tone: "success", message: c.status.ready });
+      const [templates, catalog] = await Promise.all([getTemplates(), getRuleProfilesCatalog()]);
+      if (request !== catalogRequest.current) return;
+      setCatalog({ ...catalog, templates });
+      setLoadState({ kind: "ready" });
     } catch (error) {
-      setStatus({
-        tone: "warning",
-        message:
-          error instanceof Error ? error.message : c.status.loadFailed,
-      });
-    } finally {
-      setLoading(false);
+      if (request !== catalogRequest.current) return;
+      setLoadState({ kind: "error", issue: getCatalogIssue(error), afterMutation });
     }
-  }
+  }, []);
 
   useEffect(() => {
+    catalogMounted.current = true;
     void loadCatalog();
-  }, []);
+    return () => {
+      catalogMounted.current = false;
+      ++catalogRequest.current;
+    };
+  }, [loadCatalog]);
+
+  function refreshCatalog() {
+    setStatus(null);
+    void loadCatalog(loadState.kind === "error" ? loadState.afterMutation : undefined);
+  }
 
   const entities = useMemo<CatalogEntity[]>(() => {
     if (activeTab === "templates") {
@@ -2212,15 +2259,17 @@ export function TemplatesPage() {
     }
   }
 
-  async function handleSaved(entity: CatalogEntity) {
+  function handleSaved(entity: CatalogEntity) {
+    if (!catalogMounted.current) return;
     setEditor(null);
     setActiveTab(tabForKind(entity.kind));
     setSourceFilter("all");
     setScopeFilter("all");
     setQuery("");
-    await loadCatalog();
     setSelectedId(entity.data.id);
+    setCatalog(current => current && updateCatalog(current, entity, "saved"));
     setStatus({ tone: "success", message: c.status.saved });
+    void loadCatalog("saved");
   }
 
   async function handleDeleteConfirmed(entity: CatalogEntity) {
@@ -2230,10 +2279,12 @@ export function TemplatesPage() {
     if (entity.kind === "criteria") {
       await deleteAcceptanceCriteriaPreset(entity.data.id);
     }
+    if (!catalogMounted.current) return;
     setDeleteTarget(null);
     setSelectedId("");
-    await loadCatalog();
+    setCatalog(current => current && updateCatalog(current, entity, "deleted"));
     setStatus({ tone: "success", message: c.status.deleted });
+    void loadCatalog("deleted");
   }
 
   async function openWebsite() {
@@ -2268,20 +2319,20 @@ export function TemplatesPage() {
 
           <div className="flex flex-wrap items-center justify-end gap-3">
             <div className="flex overflow-hidden rounded-2xl border border-neutral-900 bg-black/45 py-2">
-              <SummaryCell label={c.summary.templates} value={templates.length} />
-              <SummaryCell label={c.summary.custom} value={customTemplateCount} />
-              <SummaryCell label={c.summary.profiles} value={profiles.length} />
-              <SummaryCell label={c.summary.protected} value={protectedCount} />
+              <SummaryCell label={c.summary.templates} value={catalog ? templates.length : "—"} />
+              <SummaryCell label={c.summary.custom} value={catalog ? customTemplateCount : "—"} />
+              <SummaryCell label={c.summary.profiles} value={catalog ? profiles.length : "—"} />
+              <SummaryCell label={c.summary.protected} value={catalog ? protectedCount : "—"} />
             </div>
-            <Button variant="secondary" onClick={loadCatalog} disabled={loading}>
+            <Button variant="secondary" onClick={refreshCatalog} disabled={loading}>
               {loading ? (
-                <Loader2 size={15} className="animate-spin" />
+                <Loader2 size={15} className="animate-spin motion-reduce:animate-none" />
               ) : (
                 <RefreshCcw size={15} />
               )}
               {loading ? c.refreshing : c.refresh}
             </Button>
-            <Button variant="primary" onClick={() => openCreate()}>
+            <Button variant="primary" disabled={!catalog} onClick={() => openCreate()}>
               <Plus size={15} />
               {createLabel}
             </Button>
@@ -2320,7 +2371,7 @@ export function TemplatesPage() {
                     active ? "text-black/55" : "text-neutral-700",
                   ].join(" ")}
                 >
-                  {item.caption} · {item.count}
+                  {item.caption}{catalog ? ` · ${item.count}` : ""}
                 </span>
               </span>
             </span>
@@ -2343,7 +2394,7 @@ export function TemplatesPage() {
                   key={item.id}
                   active={sourceFilter === item.id}
                   label={item.label}
-                  count={item.count}
+                  count={catalog ? item.count : "—"}
                   icon={<Icon size={12} />}
                   onClick={() => {
                     setSourceFilter(item.id);
@@ -2382,7 +2433,7 @@ export function TemplatesPage() {
                     ? c.allCategories
                     : c.allTaskTypes
               }
-              count={entities.length}
+              count={catalog ? entities.length : "—"}
               icon={<Layers3 size={12} />}
               onClick={() => {
                 setScopeFilter("all");
@@ -2397,7 +2448,7 @@ export function TemplatesPage() {
                   key={item.id}
                   active={isActive}
                   label={item.label}
-                  count={item.count}
+                  count={catalog ? item.count : "—"}
                   icon={
                     activeTab === "templates"
                       ? targetIcon(
@@ -2418,7 +2469,7 @@ export function TemplatesPage() {
           </CatalogFilterPanel>
         </aside>
 
-        <main className="min-w-0 rounded-[1.5rem] border border-neutral-900 bg-black/38 p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.035)]">
+        <main aria-busy={loading} className="min-w-0 rounded-[1.5rem] border border-neutral-900 bg-black/38 p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.035)]">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div className="relative min-w-0 flex-1">
               <Search
@@ -2436,30 +2487,55 @@ export function TemplatesPage() {
               />
             </div>
             <div className="flex items-center gap-2">
-              <CountBadge>
-                {format(c.itemCount, { count: filteredEntities.length })}
-              </CountBadge>
-              {status ? (
+              {catalog && <CountBadge>{format(c.itemCount, { count: filteredEntities.length })}</CountBadge>}
+              {visibleStatus ? (
                 <span
+                  role="status"
                   className={[
                     "inline-flex h-7 max-w-[250px] items-center gap-2 rounded-full border px-3 text-[10px] font-medium",
-                    status.tone === "success"
+                    visibleStatus.tone === "success"
                       ? "border-emerald-400/20 bg-emerald-400/10 text-emerald-300"
-                      : status.tone === "warning"
+                      : visibleStatus.tone === "warning"
                         ? "border-amber-400/20 bg-amber-400/10 text-amber-200"
                         : "border-neutral-900 bg-black/45 text-neutral-600",
                   ].join(" ")}
                 >
                   <span className="size-1.5 shrink-0 rounded-full bg-current" />
-                  <span className="truncate">{status.message}</span>
+                  <span className="truncate">{visibleStatus.message}</span>
                 </span>
               ) : null}
             </div>
           </div>
 
           <div className="mt-4 max-h-[calc(100vh-310px)] min-h-[560px] space-y-2 overflow-y-auto overscroll-contain pr-1">
+            {loadState.kind === "error" && (
+              <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+                <div className="flex min-w-0 items-start gap-3">
+                  <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-200" />
+                  <div>
+                    <p className="text-sm font-semibold text-white">
+                      {loadState.afterMutation === "saved" ? c.status.savedRefreshFailed :
+                        loadState.afterMutation === "deleted" ? c.status.deletedRefreshFailed : c.status.loadFailed}
+                    </p>
+                    <p className="mt-1 text-xs leading-5 text-neutral-400">{c.errors[loadState.issue]}</p>
+                  </div>
+                </div>
+                <Button variant="secondary" onClick={refreshCatalog}>
+                  <RefreshCcw size={14} />
+                  {c.retry}
+                </Button>
+              </div>
+            )}
+            {!catalog && loading && (
+              <div role="status" className="grid min-h-[360px] place-items-center rounded-[1.4rem] border border-dashed border-neutral-800 bg-black/25 p-8 text-center">
+                <p className="flex items-center gap-2 text-sm text-neutral-300">
+                  <Loader2 size={16} className="animate-spin motion-reduce:animate-none" />
+                  {c.status.loading}
+                </p>
+              </div>
+            )}
             <AnimatePresence mode="popLayout" initial={false}>
-              {filteredEntities.length === 0 ? (
+              {loadState.kind === "ready" && filteredEntities.length === 0 ? (
                 <EmptyCatalog
                   key="empty"
                   c={c}
@@ -2486,7 +2562,7 @@ export function TemplatesPage() {
           </div>
         </main>
 
-        <Inspector
+        {catalog && <Inspector
           entity={selectedEntity}
           c={c}
           ruleItems={rules}
@@ -2496,7 +2572,7 @@ export function TemplatesPage() {
           onEdit={openEdit}
           onDelete={setDeleteTarget}
           onOpenWebsite={() => void openWebsite()}
-        />
+        />}
       </div>
 
       <AnimatePresence>

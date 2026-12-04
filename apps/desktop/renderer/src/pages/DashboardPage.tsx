@@ -7,6 +7,7 @@ import { getAppSettings, updateAppSettings,
 import type {
   AppSettings,
   ContextComposerPreview,
+  TargetTool,
   TaskPack,
   TaskPackDraft,
   TaskPackDraftSession,
@@ -207,6 +208,7 @@ export function DashboardPage() {
   const [isExplainabilityOpen, setIsExplainabilityOpen] = useState(false);
   const [isContextMapOpen, setIsContextMapOpen] = useState(false);
   const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
+  const [selectedAgentId, setSelectedAgentId] = useState<TargetTool | null>(null);
   const [isFocusModeEnabled, setIsFocusModeEnabled] = useState(false);
   const [isAutomaticFocusSuppressed, setIsAutomaticFocusSuppressed] =
     useState(false);
@@ -420,6 +422,20 @@ export function DashboardPage() {
       }
     },
     [dashboard.handleCreateTaskPackDraft, openTaskPackBuilderLocation],
+  );
+
+  const contextTargetTool = activeLocation.surface === "page" && activeLocation.page === "context"
+    ? activeLocation.taskPackTargetTool
+    : undefined;
+  const handleCreateTaskPackFromContext = useCallback(
+    async (project: Parameters<typeof dashboard.handleCreateTaskPackDraft>[0]) => {
+      const location = activeDraftSurfaceRef.current;
+      const session = await dashboard.handleCreateTaskPackDraft(project, contextTargetTool);
+      if (!session || activeDraftSurfaceRef.current !== location) return;
+      if (contextTargetTool) replaceCurrentLocation({ page: "context", surface: "page" });
+      openTaskPackBuilderLocation(session);
+    },
+    [contextTargetTool, dashboard.handleCreateTaskPackDraft, openTaskPackBuilderLocation, replaceCurrentLocation],
   );
 
   const handleCreateTaskPackDraftFromChangesWithNavigation = useCallback(
@@ -647,7 +663,7 @@ export function DashboardPage() {
   }, []);
 
   const handleNavigate = useCallback(
-    (nextPage: AppPageId) => {
+    (nextPage: AppPageId, taskPackTargetTool?: TargetTool) => {
       const currentIndex = getPageOrderIndex(activePage);
       const nextIndex = getPageOrderIndex(nextPage);
 
@@ -657,9 +673,13 @@ export function DashboardPage() {
       setQuickPeekTarget(null);
 
       setPageDirection(nextIndex >= currentIndex ? 1 : -1);
-      navigatePage(nextPage);
+      if (nextPage === "context" && taskPackTargetTool) {
+        navigateToLocation({ page: "context", surface: "page", taskPackTargetTool });
+      } else {
+        navigatePage(nextPage);
+      }
     },
-    [activePage, dashboard, navigatePage],
+    [activePage, dashboard, navigatePage, navigateToLocation],
   );
 
   const restoreNavigationLocation = useCallback(
@@ -1439,7 +1459,7 @@ export function DashboardPage() {
           onRetryRegistrations={dashboard.retryProjectRegistrations}
           onGenerateAgents={dashboard.handleGenerateAgentsPreview}
           onOpenContextFile={dashboard.handleOpenProjectContextFile}
-          onCreateTaskPack={handleCreateTaskPackDraftWithNavigation}
+          onCreateTaskPack={handleCreateTaskPackFromContext}
         />
       );
     }
@@ -1463,7 +1483,9 @@ export function DashboardPage() {
     if (activePage === "agents") {
       return (
         <AgentsPage
-          onOpenContextBuilder={() => handleNavigate("context")}
+          selectedAgentId={selectedAgentId ?? appSettings?.defaultTargetTool ?? "codex"}
+          onSelectAgent={setSelectedAgentId}
+          onOpenContextBuilder={(targetTool) => handleNavigate("context", targetTool)}
           onOpenTemplates={() => handleNavigate("templates")}
         />
       );
@@ -1503,6 +1525,7 @@ export function DashboardPage() {
   }, [
     activeLocation,
     activePage,
+    appSettings?.defaultTargetTool,
     dashboard,
     handleCloseProjectDetails,
     draftDiscovery.state,
@@ -1510,6 +1533,7 @@ export function DashboardPage() {
     handleCloseTaskPackSurface,
     handleCreateTaskPackDraftFromChangesWithNavigation,
     handleCreateTaskPackDraftWithNavigation,
+    handleCreateTaskPackFromContext,
     handleExternalTaskPackCreatedWithNavigation,
     handleNavigate,
     handleOpenProjectDetails,
@@ -1522,6 +1546,7 @@ export function DashboardPage() {
     resolveTaskPackFreshness,
     reviewedContextSelection,
     selectedProjectDetailsId,
+    selectedAgentId,
     taskPackFreshnessById,
     taskPackWorkflowProjection,
     workflowIndex.refresh,

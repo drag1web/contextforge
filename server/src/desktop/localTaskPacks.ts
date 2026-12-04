@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
+import { desktopAdditionalRuleLimit, instructionKey } from "../../../packages/shared/src/desktopInstructions.mjs";
+import { isTemplateCompatible } from "../../../packages/shared/src/templateCompatibility.mjs";
 import { isSecretLikePath } from "../selection/safetyPolicy.js";
 import { isSecretLikeSemanticLiteral } from "../contextEngineV2/domain/semanticLiteralSafety.js";
 import type { ProjectMemoryRecord, ProjectRecord, StorageAdapter, TaskPackRecord } from "../storage/types.js";
@@ -30,7 +32,8 @@ const authoringInput = z.object({
   templateId: catalogId.optional(),
   ruleProfileId: catalogId.optional(),
   enabledRuleIds: z.array(catalogId).max(80),
-  customRules: z.array(authorText).max(20),
+  // The trusted Desktop bridge already bounds the authoring payload by bytes.
+  customRules: z.array(authorText),
   acceptanceCriteriaPresetId: catalogId.optional(),
   acceptanceCriteria: z.array(authorText).max(30),
 }).strict();
@@ -55,13 +58,15 @@ const storedAuthoring = z.object({
   template: z.object({ name: z.string() }),
   ruleProfile: z.object({ name: z.string() }).nullable(),
   enabledRules: z.array(z.object({ title: z.string() })).max(80),
-  customRules: z.array(z.string()).max(20),
+  customRules: z.array(z.string()).max(desktopAdditionalRuleLimit),
   acceptanceCriteria: z.array(z.string()).max(30),
 });
 
 type Failure = "task_pack_invalid" | "task_pack_source_unavailable" | "task_pack_source_sensitive" |
   "task_pack_stale" | "task_pack_busy" | "task_pack_timeout" | "task_pack_saved_unavailable" | "task_pack_save_failed" |
   "task_pack_memory_unavailable" | "task_pack_memory_changed" | "task_pack_memory_too_large" |
+  "task_pack_template_incompatible" |
+  `task_pack_additional_rules_limit:${number}` |
   "task_pack_project_access_required" | "task_pack_project_root_unavailable" | "task_pack_source_changed";
 export class LocalTaskPackError extends Error {
   constructor(readonly code: Failure) { super(code); }
@@ -127,13 +132,19 @@ async function renderAuthoredRecipe(
 ) {
   if (!storage.readRulesAndTemplatesCatalog) unavailable("task_pack_invalid");
   const catalog = composeRulesAndTemplatesCatalog(await storage.readRulesAndTemplatesCatalog());
+  const selectedTemplate = catalog.templates.find(template => template.id === authoring.templateId);
+  if (selectedTemplate && !isTemplateCompatible(selectedTemplate.targetTool, authoring.targetTool)) {
+    unavailable("task_pack_template_incompatible");
+  }
   try {
     const result = buildTaskPackRulesTemplatePromptFromCatalog({
       ...authoring, rawTask: description || title, project: { name: projectName },
-    }, catalog);
+    }, catalog, { desktopInstructionIntegrity: true });
+    const count = result.recipe.customRules.length;
+    if (count > desktopAdditionalRuleLimit) unavailable(`task_pack_additional_rules_limit:${count}`);
     if (sensitiveText(result.prompt)) unavailable("task_pack_source_sensitive");
     const { id, name, taskType, targetTool, isBuiltin } = result.recipe.template;
-    return { prompt: result.prompt, recipe: {
+    return { prompt: result.prompt, instructionKeys: result.instructionKeys, recipe: {
       template: { id, name, taskType, targetTool, isBuiltin },
       ruleProfile: result.recipe.profile ? {
         id: result.recipe.profile.id, name: result.recipe.profile.name, taskType: result.recipe.profile.taskType, isBuiltin: result.recipe.profile.isBuiltin,
@@ -157,24 +168,19 @@ async function renderAuthoredRecipe(
   }
 }
 
-const comparableRule = (text: string) => text.normalize("NFC").trim().replace(/\s+/gu, " ").toLowerCase();
-
 function snapshotMemory(
   rows: ProjectMemoryRecord[],
   ids: number[],
   storageId: number,
-  recipe: Draft["recipe"],
+  instructionKeys?: Set<string>,
 ): MemorySnapshot[] {
   const enabled = new Map(rows.filter(note => note.isEnabled && note.projectId === storageId).map(note => [note.id, note]));
-  const seen = new Set([
-    ...(recipe?.customRules ?? []),
-    ...(recipe?.enabledRules.map(rule => rule.content) ?? []),
-  ].map(comparableRule));
+  const seen = new Set(instructionKeys);
   const notes: MemorySnapshot[] = [];
   for (const id of ids) {
     const note = enabled.get(id);
     if (!note) unavailable("task_pack_memory_changed");
-    const key = comparableRule(note.content);
+    const key = instructionKey(note.content);
     if (seen.has(key)) continue;
     if ([note.title, note.content].some(text => unsafeText.test(text) || sensitiveText(text))) {
       unavailable("task_pack_source_sensitive");
@@ -310,7 +316,7 @@ export function createLocalTaskPacks(
       if (input.projectMemoryIds?.length) {
         if (!readProjectMemory) unavailable("task_pack_memory_unavailable");
         const rows = await readProjectMemory(input.projectId, project.storageId);
-        projectMemory = snapshotMemory(rows, input.projectMemoryIds, project.storageId, authored?.recipe);
+        projectMemory = snapshotMemory(rows, input.projectMemoryIds, project.storageId, authored?.instructionKeys);
       }
       const bytes = sources.reduce((total, source) => total + source.bytes, 0);
       const markdown = [

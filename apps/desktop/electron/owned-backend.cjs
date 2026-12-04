@@ -1,11 +1,9 @@
 const { fork } = require("node:child_process");
 const path = require("node:path");
-const { random, requestHeaders, replyProof, equal, allowedRequest } = require("../../../packages/shared/src/desktopTransport.cjs");
+const { random, requestHeaders, replyProof, equal, allowedRequest, isDocumentFailure } = require("../../../packages/shared/src/desktopTransport.cjs");
 
 const STORAGE_STARTUP_CODES = new Set(["SQLITE_OWNER_CONFLICT", "SQLITE_OWNER_UNAVAILABLE",
   "SQLITE_UNSAFE_PATH", "SQLITE_PRIMARY_CHANGED", "SQLITE_PRIMARY_INVALID", "SQLITE_PUBLICATION_FAILED", "SQLITE_RESTART_REQUIRED", "SQLITE_PROFILE_MISMATCH"]);
-
-const isDocumentFailure = code => typeof code === "string" && /^(?:task_pack|agents_document)_[a-z_]+$/u.test(code);
 
 const errorReply = (code, status = 503) => ({ status, data: { ok: false, code, message: status === 403 ? "Operation unavailable in restricted Desktop preview" : "Desktop backend disconnected" } });
 class OwnedBackend {

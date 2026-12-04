@@ -3,6 +3,7 @@ import path from "node:path";
 import fs from "node:fs/promises";
 import { createHash, createHmac, randomInt, randomBytes } from "node:crypto";
 import { z } from "zod";
+import { catalogLimits } from "../../../packages/shared/src/catalogLimits.mjs";
 import { allowedRequest } from "../../../packages/shared/src/desktopTransport.cjs";
 import { scanAdmittedProject, type ProjectScanResult, type ScannedProject } from "../scanner/projectScanner.js";
 import { readProjectAwareness, type ProjectAwarenessView } from "../projects/projectAwareness.js";
@@ -36,11 +37,11 @@ const snippetBody = z.object({ projectId: id, filePath: relativePath }).strict()
 const contextFileName = z.enum(["AGENTS.md", "AGENTS.generated.md"]);
 const customTemplateId = z.string().regex(/^custom\.template\.[a-f0-9-]{36}$/u);
 const templateBody = z.object({
-  name: z.string().trim().min(2).max(120),
-  description: z.string().trim().max(500).optional(),
+  name: z.string().trim().min(2).max(catalogLimits.name),
+  description: z.string().trim().max(catalogLimits.description).optional(),
   targetTool: z.enum(["codex", "cursor", "claude", "gemini", "generic"]),
   taskType: z.enum(["general", "ui", "backend", "fullstack", "build", "bugfix", "refactor", "docs", "tests"]),
-  content: z.string().trim().min(20).max(20_000),
+  content: z.string().trim().min(20).max(catalogLimits.templateContent),
 }).strict();
 const templateUpdate = templateBody.partial().refine(value => Object.keys(value).length > 0);
 const projectNote = z.object({
@@ -446,7 +447,7 @@ export async function startOwnedServer(init: { credential: string; instance: str
     const input = templateBody.parse(req.body);
     const template = await runSqliteOperation(db, async () => {
       const catalog = await db.readRulesAndTemplatesCatalog();
-      if (catalog.templates.length >= 128) throw new Error("desktop_catalog_limit");
+      if (catalog.templates.length >= 128) throw new RulesServiceError("Catalog entry limit reached.", 409);
       return createTemplate(input, db);
     });
     res.json({ ok: true, template });
@@ -704,7 +705,7 @@ export async function startOwnedServer(init: { credential: string; instance: str
     }));
   });
   app.use((_req, res) => res.status(403).json(unavailable()));
-  app.use((_error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  app.use((_error: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
     if (_error instanceof TaskPackDraftApplicationError) {
       const status = _error.code === "TASK_PACK_DRAFT_CONFLICT" ? 409 : _error.code === "TASK_PACK_DRAFT_NOT_FOUND" ? 404 : 403;
       res.status(status).json({ ok: false, code: _error.code });
@@ -712,6 +713,21 @@ export async function startOwnedServer(init: { credential: string; instance: str
     }
     if (_error instanceof RulesServiceError && _error.statusCode === 409) {
       res.status(409).json({ ok: false, code: "desktop_catalog_conflict" });
+      return;
+    }
+    // Only matched catalog routes get catalog error responses. Transport and READ
+    // checks keep their existing responses.
+    const route = req.route?.path;
+    if (typeof route === "string" && /^\/api\/(?:templates|rule-profiles|catalog\/(?:templates|profiles|rules|criteria)(?:\/:id)?)$/u.test(route)) {
+      if (_error instanceof z.ZodError || (_error instanceof RulesServiceError && _error.statusCode === 400)) {
+        res.status(400).json({ ok: false, code: "desktop_catalog_invalid" });
+      } else if (_error instanceof RulesServiceError && _error.statusCode === 404) {
+        res.status(404).json({ ok: false, code: "desktop_catalog_not_found" });
+      } else if (_error instanceof RulesServiceError && _error.statusCode === 403) {
+        res.status(403).json(unavailable());
+      } else {
+        res.status(500).json({ ok: false, code: "desktop_catalog_failed" });
+      }
       return;
     }
     res.status(403).json(denied());

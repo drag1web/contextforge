@@ -3,6 +3,7 @@ import { useCallback, useState } from "react";
 import type { AppPageId } from "../components/layout/Sidebar";
 import type {
   ContextComposerPreview,
+  TargetTool,
   TaskPack,
   TaskPackDraftSession,
   TaskPackPersistedDraftView,
@@ -15,6 +16,7 @@ export type WorkspaceNavigationLocation =
   | {
       page: AppPageId;
       surface: "page";
+      taskPackTargetTool?: TargetTool;
     }
   | {
       page: "projects";
@@ -141,7 +143,8 @@ function isSameLocation(
     return left.session.sessionId === right.session.sessionId && left.preview === right.preview;
   }
 
-  return left.surface === "page" && right.surface === "page";
+  return left.surface === "page" && right.surface === "page" &&
+    left.taskPackTargetTool === right.taskPackTargetTool;
 }
 
 export function useWorkspaceNavigationHistory(initialPage: AppPageId) {

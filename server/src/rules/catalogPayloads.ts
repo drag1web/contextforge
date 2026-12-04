@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { catalogLimits } from "../../../packages/shared/src/catalogLimits.mjs";
 
 const taskTypeSchema = z.enum([
   "general",
@@ -13,12 +14,12 @@ const taskTypeSchema = z.enum([
 ]);
 
 export const ruleProfilePayloadSchema = z.object({
-  name: z.string().trim().min(2).max(120),
-  description: z.string().trim().max(500).optional(),
+  name: z.string().trim().min(2).max(catalogLimits.name),
+  description: z.string().trim().max(catalogLimits.description).optional(),
   taskType: taskTypeSchema,
-  enabledRuleIds: z.array(z.string().trim().min(1).max(180)).max(80).optional(),
-  customRules: z.array(z.string().trim().min(1).max(700)).max(20).optional(),
-  acceptanceCriteriaPresetId: z.string().trim().min(1).max(180).nullable().optional()
+  enabledRuleIds: z.array(z.string().trim().min(1).max(catalogLimits.referenceLength)).max(catalogLimits.enabledRules).optional(),
+  customRules: z.array(z.string().trim().min(1).max(catalogLimits.lineLength)).max(catalogLimits.customRules).optional(),
+  acceptanceCriteriaPresetId: z.string().trim().min(1).max(catalogLimits.referenceLength).nullable().optional()
 });
 
 export const updateRuleProfilePayloadSchema = ruleProfilePayloadSchema.partial();
@@ -36,22 +37,22 @@ const ruleCategorySchema = z.enum([
 ]);
 
 export const ruleItemPayloadSchema = z.object({
-  title: z.string().trim().min(2).max(120),
-  description: z.string().trim().max(500).optional(),
+  title: z.string().trim().min(2).max(catalogLimits.name),
+  description: z.string().trim().max(catalogLimits.description).optional(),
   category: ruleCategorySchema,
-  content: z.string().trim().min(10).max(2_000)
+  content: z.string().trim().min(10).max(catalogLimits.ruleContent)
 });
 
 export const updateRuleItemPayloadSchema = ruleItemPayloadSchema.partial();
 
 export const acceptanceCriteriaPayloadSchema = z.object({
-  name: z.string().trim().min(2).max(120),
-  description: z.string().trim().max(500).optional(),
+  name: z.string().trim().min(2).max(catalogLimits.name),
+  description: z.string().trim().max(catalogLimits.description).optional(),
   taskType: taskTypeSchema,
   criteria: z
-    .array(z.string().trim().min(2).max(700))
+    .array(z.string().trim().min(2).max(catalogLimits.lineLength))
     .min(1)
-    .max(30)
+    .max(catalogLimits.criteria)
 });
 
 export const updateAcceptanceCriteriaPayloadSchema =

@@ -40,18 +40,20 @@ import {
 
 import { AiToolLogo } from "../components/ai/AiToolLogo";
 import { Button } from "../components/ui/Button";
+import type { TargetTool } from "../types";
 import "./agentsWorkspace.css";
 
 interface AgentsPageProps {
-  onOpenContextBuilder?: () => void;
+  selectedAgentId: TargetTool;
+  onSelectAgent: (id: TargetTool) => void;
+  onOpenContextBuilder?: (id: TargetTool) => void;
   onOpenTemplates?: () => void;
 }
 
-type AgentProfileId = "codex" | "cursor" | "claude" | "gemini" | "generic";
 type DetailSectionId = "fit" | "prompt" | "verify" | "limits" | "boundary";
 
 type AgentProfileDefinition = {
-  id: AgentProfileId;
+  id: TargetTool;
   readiness: "primary" | "ide" | "cli" | "experimental" | "fallback";
   bestForCount: number;
   promptCount: number;
@@ -754,13 +756,14 @@ function WorkflowLane({
 }
 
 export function AgentsPage({
+  selectedAgentId,
+  onSelectAgent,
   onOpenContextBuilder,
   onOpenTemplates,
 }: AgentsPageProps) {
   const { t } = useTranslation();
   const reducedMotion = Boolean(useReducedMotion());
   const pageVisible = usePageVisibility();
-  const [selectedAgentId, setSelectedAgentId] = useState<AgentProfileId>("codex");
   const [activeDetail, setActiveDetail] = useState<DetailSectionId | null>(null);
 
   const selectedAgent = useMemo(
@@ -902,7 +905,7 @@ export function AgentsPage({
       >
         <ProfileRail
           activeIndex={activeAgentIndex}
-          onSelect={(profile) => setSelectedAgentId(profile.id)}
+          onSelect={(profile) => onSelectAgent(profile.id)}
           t={t}
         />
       </motion.div>
@@ -958,7 +961,7 @@ export function AgentsPage({
                   <Button
                     variant="primary"
                     className="rounded-xl"
-                    onClick={onOpenContextBuilder}
+                    onClick={() => onOpenContextBuilder(selectedAgent.id)}
                   >
                     <Workflow size={14} />
                     {t("agentsWorkspace.actions.openContext")}

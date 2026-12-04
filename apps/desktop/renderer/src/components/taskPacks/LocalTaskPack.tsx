@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Archive, ArchiveRestore, Download } from "lucide-react";
-import { localTaskPackErrorKey } from "../../utils/localTaskPackErrors";
+import { localTaskPackErrorKey, localTaskPackRuleLimit } from "../../utils/localTaskPackErrors";
 import { Modal } from "../ui/Modal";
 import { Button } from "../ui/Button";
 import { TaskPackWorkspaceHeader, type TaskPackWorkspaceView } from "./TaskPackWorkspaceHeader";
@@ -32,7 +32,7 @@ function ReviewedDocument({ document }: { document: LocalTaskPackDocument }) {
   );
 }
 
-export function LocalTaskPackContext({ projectId, title, description, authoring, selectedContext, suggestedPaths, projectMemoryIds, onReloadMemory, formVersion, active, onSaved, onPending }: {
+export function LocalTaskPackContext({ projectId, title, description, authoring, selectedContext, suggestedPaths, projectMemoryIds, additionalRulesOverLimit, templateIncompatible, onReloadMemory, formVersion, active, onSaved, onPending }: {
   projectId: number;
   title: string;
   description: string;
@@ -40,6 +40,8 @@ export function LocalTaskPackContext({ projectId, title, description, authoring,
   selectedContext?: { previewId: string; paths: string[]; engine: string };
   suggestedPaths?: readonly string[];
   projectMemoryIds: number[] | null;
+  additionalRulesOverLimit: boolean;
+  templateIncompatible: boolean;
   onReloadMemory: () => void;
   formVersion: string;
   active: boolean;
@@ -54,6 +56,7 @@ export function LocalTaskPackContext({ projectId, title, description, authoring,
   const [expired, setExpired] = useState(false);
   const [busy, setBusy] = useState<"files" | "prepare" | "save" | null>(null);
   const [notice, setNotice] = useState<{ key: string; error?: boolean } | null>(null);
+  const [ruleLimit, setRuleLimit] = useState<{ count: number; limit: number; formVersion: string } | null>(null);
   const revision = useRef(0);
   const pending = useRef(false);
   const attempted = useRef(false);
@@ -107,11 +110,14 @@ export function LocalTaskPackContext({ projectId, title, description, authoring,
     setBusy(kind);
     onPending(true);
     setNotice(null);
+    setRuleLimit(null);
     try { await action(current); }
     catch (error) {
       if (current()) {
         if (kind === "save") setReview(null);
-        setNotice({ key: errorKey(error, fallback), error: true });
+        const limit = localTaskPackRuleLimit(error);
+        if (limit) setRuleLimit({ ...limit, formVersion });
+        else setNotice({ key: errorKey(error, fallback), error: true });
       }
     } finally {
       if (current()) {
@@ -160,7 +166,7 @@ export function LocalTaskPackContext({ projectId, title, description, authoring,
   }
 
   function prepare() {
-    if (!bridge || projectMemoryIds === null) return;
+    if (!bridge || projectMemoryIds === null || additionalRulesOverLimit || templateIncompatible) return;
     setReview(null);
     void execute("prepare", async current => {
       const draft = await bridge.prepare({
@@ -232,11 +238,16 @@ export function LocalTaskPackContext({ projectId, title, description, authoring,
         )}
         </>}
         <Button type="button" variant="primary" onClick={prepare}
-          disabled={busy !== null || projectMemoryIds === null || !title.trim() || !(selectedContext?.paths.length ?? paths.length)}>
+          disabled={busy !== null || projectMemoryIds === null || additionalRulesOverLimit || templateIncompatible || !title.trim() || !(selectedContext?.paths.length ?? paths.length)}>
           {t("localTaskPack.prepare")}
         </Button>
         {busy && <p role="status" className="text-sm text-neutral-300">{t("localTaskPack." + busy + "Pending")}</p>}
         {notice && <p role={notice.error ? "alert" : "status"} className="text-sm text-neutral-200">{t("localTaskPack." + notice.key)}</p>}
+        {ruleLimit?.formVersion === formVersion && !additionalRulesOverLimit && (
+          <p role="alert" className="text-sm text-neutral-200">
+            {t("localTaskPack.additionalRulesOverLimit", { count: ruleLimit.count, limit: ruleLimit.limit })}
+          </p>
+        )}
         {(notice?.key === "memoryChanged" || notice?.key === "memoryUnavailable") && (
           <Button type="button" disabled={busy !== null} onClick={() => { setNotice(null); onReloadMemory(); }}>
             {t("localTaskPack.memoryReload")}

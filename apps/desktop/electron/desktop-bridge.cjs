@@ -1,4 +1,5 @@
 const { trustedFrame } = require("./ipc-authority.cjs");
+const { isDocumentFailure } = require("../../../packages/shared/src/desktopTransport.cjs");
 const { captureDestination, exportTaskPack, exportAgentsMarkdown, maxAgentsMarkdownBytes } = require("./task-pack-export.cjs");
 const validId = value => Number.isSafeInteger(value) && value > 0;
 const validToken = value => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
@@ -22,7 +23,7 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRo
       catch { return { desktopIpcError: "desktop_ipc_denied" }; }
       try { return await action(event, ...args); }
       catch (error) {
-        const code = /^(?:task_pack|agents_document)_[a-z_]+$/u.test(error?.message) ? error.message : "desktop_ipc_failed";
+        const code = isDocumentFailure(error?.message) ? error.message : "desktop_ipc_failed";
         return { desktopIpcError: code };
       }
     });

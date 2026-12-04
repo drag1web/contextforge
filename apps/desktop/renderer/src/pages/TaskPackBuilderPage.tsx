@@ -1,4 +1,6 @@
 import { localTaskPackErrorKey } from "../utils/localTaskPackErrors";
+import { desktopAdditionalRuleLimit, planDesktopInstructions } from "../../../../../packages/shared/src/desktopInstructions.mjs";
+import { isTemplateCompatible } from "../../../../../packages/shared/src/templateCompatibility.mjs";
 import { LocalTaskPackContext } from "../components/taskPacks/LocalTaskPack";
 import { TaskPackProjectMemory } from "../components/taskPacks/TaskPackProjectMemory";
 import { useProjectMemory } from "../hooks/useProjectMemory";
@@ -70,7 +72,7 @@ import { Button } from "../components/ui/Button";
 import { DropdownMenu } from "../components/ui/DropdownMenu";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { Modal } from "../components/ui/Modal";
-import { CustomSelect } from "../components/ui/CustomSelect";
+import { CustomSelect, type SelectOption } from "../components/ui/CustomSelect";
 import { TaskUnderstandingModal } from "../components/modals/TaskUnderstandingModal";
 import { SegmentedFilter, type SegmentedFilterOption } from "../components/ui/SegmentedFilter";
 import { HorizontalSlidingSelector } from "../components/ui/SlidingSelectors";
@@ -2412,6 +2414,7 @@ function RecipeSetupModal({
   taskTypeOptions,
   targetToolOptions,
   templateOptions,
+  templateCompatibilityNotice,
   profileOptions,
   selectedTemplate,
   selectedProfile,
@@ -2427,7 +2430,8 @@ function RecipeSetupModal({
   draft: TaskPackDraft;
   taskTypeOptions: Array<{ value: TemplateTaskType; label: string; description: string }>;
   targetToolOptions: typeof TARGET_TOOL_OPTIONS;
-  templateOptions: Array<{ value: string; label: string; description: string }>;
+  templateOptions: SelectOption[];
+  templateCompatibilityNotice: ReactNode;
   profileOptions: Array<{ value: string; label: string; description: string }>;
   selectedTemplate: PromptTemplate | undefined;
   selectedProfile: RuleProfile | undefined;
@@ -2526,6 +2530,7 @@ function RecipeSetupModal({
               />
             </div>
           </div>
+          {templateCompatibilityNotice}
         </section>
 
         <aside className="rounded-[1.5rem] border border-neutral-900 bg-black/35 p-5">
@@ -3025,13 +3030,33 @@ export function TaskPackBuilderPage({
   const currentIssue = currentMaterializationIssue ?? (persistenceIssue?.sessionId === session.sessionId ? persistenceIssue : null);
   const currentOperation = persistenceOperation?.sessionId === session.sessionId ? persistenceOperation : null;
   const canAnalyze = taskLength >= 3 && !isLoading && !isUnderstanding && !persistenceBusy && editable;
-  const canGenerate = canAnalyze && (!persisted || canMaterializeTaskPackDraft(session)) && (!localMode || canAnalyzeInDesktop);
   const canSave = editable && canPersistTaskPackDraft(draft) && persistenceDirty &&
     !isLoading && !isUnderstanding && !persistenceBusy;
   const persistenceStatus = currentIssue?.conflict ? "conflict"
     : currentOperation?.kind ?? (!editable ? "terminal" : !persisted ? "notSaved" : persistenceDirty ? "unsaved" : "saved");
 
   const selectedTemplate = templates.find((template) => template.id === draft.templateId);
+  const incompatibleTemplate = localMode && selectedTemplate &&
+    !isTemplateCompatible(selectedTemplate.targetTool, draft.targetTool) ? selectedTemplate : undefined;
+  const compatibleTemplate = incompatibleTemplate ? undefined : selectedTemplate;
+  const suggestedTemplate = incompatibleTemplate && findDefaultTemplate(
+    templates.filter(template => isTemplateCompatible(template.targetTool, draft.targetTool)),
+    draft.targetTool,
+    draft.taskType,
+  );
+  const templateCompatibilityNotice = incompatibleTemplate && (
+    <div role="alert" className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-sm text-neutral-200">
+      <p>{t("localTaskPack.templateMismatch", {
+        template: incompatibleTemplate.name,
+        agent: getTargetToolLabel(draft.targetTool),
+      })}</p>
+      {suggestedTemplate && (
+        <Button type="button" variant="secondary" className="!px-3 !py-1.5 !text-xs" onClick={() => updateDraft({ templateId: suggestedTemplate.id })}>
+          {t("localTaskPack.useCompatibleTemplate", { template: suggestedTemplate.name })}
+        </Button>
+      )}
+    </div>
+  );
   const selectedProfile = ruleProfiles.find((profile) => profile.id === draft.ruleProfileId);
   const selectedPreset = acceptancePresets.find(
     (preset) => preset.id === draft.acceptanceCriteriaPresetId
@@ -3072,12 +3097,21 @@ export function TaskPackBuilderPage({
     () => ruleItems.filter((rule) => enabledRuleIdSet.has(rule.id)),
     [enabledRuleIdSet, ruleItems]
   );
+  const additionalRuleCount = localMode && catalogStatus === "ready" ? planDesktopInstructions(
+    (selectedTemplate ?? findDefaultTemplate(templates, draft.targetTool, draft.taskType))?.content ?? "",
+    selectedRuleItems,
+    (selectedProfile ?? findDefaultProfile(ruleProfiles, draft.taskType))?.customRules ?? [],
+    authoring.customRules,
+  ).additionalRules.length : null;
+  const additionalRulesOverLimit = additionalRuleCount !== null && additionalRuleCount > desktopAdditionalRuleLimit;
+  const canGenerate = canAnalyze && (!persisted || canMaterializeTaskPackDraft(session)) &&
+    (!localMode || (canAnalyzeInDesktop && !additionalRulesOverLimit && !incompatibleTemplate));
 
   const qualityResult = useMemo(
     () =>
       evaluateTaskPackQuality({
         draft,
-        selectedTemplate,
+        selectedTemplate: compatibleTemplate,
         selectedProfile,
         selectedAcceptancePreset: selectedPreset,
         enabledRulesCount: enabledRuleIds.length,
@@ -3086,7 +3120,7 @@ export function TaskPackBuilderPage({
       }),
     [
       draft,
-      selectedTemplate,
+      compatibleTemplate,
       selectedProfile,
       selectedPreset,
       enabledRuleIds.length,
@@ -3103,7 +3137,7 @@ export function TaskPackBuilderPage({
         canGenerate,
         isLoading,
         isUnderstanding,
-        hasTemplate: Boolean(selectedTemplate),
+        hasTemplate: Boolean(compatibleTemplate),
         hasProfile: Boolean(selectedProfile),
         enabledRulesCount: enabledRuleIds.length,
         totalCriteriaCount,
@@ -3118,7 +3152,7 @@ export function TaskPackBuilderPage({
       isLoading,
       isUnderstanding,
       selectedProfile,
-      selectedTemplate,
+      compatibleTemplate,
       taskLength,
       totalCriteriaCount,
       understandingResponse,
@@ -3211,11 +3245,11 @@ export function TaskPackBuilderPage({
       {
         section: "recipe",
         label: workspaceText("sections.setup"),
-        value: selectedTemplate && selectedProfile
-          ? workspaceText("health.signalDetails.configured")
-          : workspaceText("health.signalDetails.partial"),
+        value: incompatibleTemplate
+          ? t("localTaskPack.templateMismatchStatus")
+          : workspaceText(compatibleTemplate && selectedProfile ? "health.signalDetails.configured" : "health.signalDetails.partial"),
         caption: `${getTargetToolLabel(draft.targetTool)} · ${getTaskTypeLabel(draft.taskType)}`,
-        tone: selectedTemplate && selectedProfile ? "ready" : "warning",
+        tone: compatibleTemplate && selectedProfile ? "ready" : "warning",
         icon: <Settings2 size={14} />
       },
       {
@@ -3261,8 +3295,9 @@ export function TaskPackBuilderPage({
     enabledRuleIds.length,
     healthResult.contextCurrent,
     healthResult.signals,
+    incompatibleTemplate,
     selectedProfile,
-    selectedTemplate,
+    compatibleTemplate,
     taskLength,
     totalCriteriaCount,
     t
@@ -3635,12 +3670,19 @@ export function TaskPackBuilderPage({
 
   const templateOptions = useMemo(
     () =>
-      templates.map((template) => ({
-        value: template.id,
-        label: template.name,
-        description: `${getTargetToolLabel(template.targetTool)} · ${getTaskTypeLabel(template.taskType)} · ${template.isBuiltin ? workspaceText("sourceBuiltin") : workspaceText("sourceCustom")}`
-      })),
-    [templates, t]
+      templates.map((template) => {
+        const disabled = localMode && !isTemplateCompatible(template.targetTool, draft.targetTool);
+        const source = template.isBuiltin ? workspaceText("sourceBuiltin") : workspaceText("sourceCustom");
+        return {
+          value: template.id,
+          label: template.name,
+          disabled,
+          description: disabled
+            ? t("localTaskPack.templateNotCompatible")
+            : `${getTargetToolLabel(template.targetTool)} · ${getTaskTypeLabel(template.taskType)} · ${source}`,
+        };
+      }),
+    [templates, localMode, draft.targetTool, t]
   );
 
   const profileOptions = useMemo(
@@ -3813,6 +3855,11 @@ export function TaskPackBuilderPage({
   }
 
   function handleTargetToolChange(targetTool: string) {
+    if (localMode) {
+      updateDraft({ targetTool });
+      return;
+    }
+
     applyGenerationDefaults({
       ...draft,
       targetTool
@@ -4029,6 +4076,12 @@ export function TaskPackBuilderPage({
               </Button>
             </div>
           </div>
+          {!isRecipeModalOpen && templateCompatibilityNotice}
+          {additionalRulesOverLimit && (
+            <p role="alert" className="mt-3 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-sm text-neutral-200">
+              {t("localTaskPack.additionalRulesOverLimit", { count: additionalRuleCount, limit: desktopAdditionalRuleLimit })}
+            </p>
+          )}
           {persisted && !localMode && (
             <p className="mt-3 max-w-3xl text-xs leading-5 text-neutral-400">{t("taskPackDraftMaterialization.helper")}</p>
           )}
@@ -4503,6 +4556,11 @@ export function TaskPackBuilderPage({
                           ].join("\n")}
                           className="h-[280px] w-full resize-none overflow-y-auto rounded-2xl border border-neutral-900 bg-black/55 p-4 text-sm leading-6 text-white outline-none placeholder:text-neutral-700 focus:border-white/20"
                         />
+                        {additionalRuleCount !== null && !additionalRulesOverLimit && (
+                          <p className="mt-2 text-xs text-neutral-400">
+                            {t("localTaskPack.additionalRulesCount", { count: additionalRuleCount, limit: desktopAdditionalRuleLimit })}
+                          </p>
+                        )}
                       </div>
 
                       <aside className="border-t border-neutral-900 p-4 xl:border-t-0">
@@ -4692,6 +4750,8 @@ export function TaskPackBuilderPage({
                           </Button>
                         )}
                         <LocalTaskPackContext projectId={draft.projectId} title={localTitle} description={draft.rawTask}
+                          additionalRulesOverLimit={additionalRulesOverLimit}
+                          templateIncompatible={Boolean(incompatibleTemplate)}
                           authoring={authoring} formVersion={localVersion} selectedContext={draft.desktopContextSelection}
                           projectMemoryIds={projectMemoryIds} onReloadMemory={projectMemory.retry}
                           suggestedPaths={draft.desktopSuggestedSourcePaths}
@@ -5026,6 +5086,7 @@ export function TaskPackBuilderPage({
           taskTypeOptions={localizedTaskTypeOptions}
           targetToolOptions={localizedTargetToolOptions}
           templateOptions={templateOptions}
+          templateCompatibilityNotice={templateCompatibilityNotice}
           profileOptions={profileOptions}
           selectedTemplate={selectedTemplate}
           selectedProfile={selectedProfile}
