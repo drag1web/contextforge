@@ -13,12 +13,17 @@ function checkAgentsMarkdown(markdown) {
   }
 }
 // Trusted host assembly. chooseRoot is main's native dialog, never a renderer callback.
-function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRoot, chooseProjectTrust, confirmProjectTrustRevocation,
+function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, githubAuth, openGitHubRepository, chooseRoot, chooseProjectTrust, confirmProjectTrustRevocation,
   confirmTaskPack, chooseExport, chooseAgentsExport, chooseReportExport, confirmAgentsWrite, copyTaskPackText, protectedDirectories }) {
   let selecting = false, restarting = null, taskDialog = false;
   let agentsPublication = null;
   let selectionGeneration = 0;
   const channels = [];
+  function notifyGitHubProjectAccess() {
+    if (!window.isDestroyed() && window.webContents.getURL() === approvedUrl) {
+      window.webContents.send("desktop:github-project-access-changed");
+    }
+  }
   const handle = (name, action) => {
     channels.push(name);
     ipcMain.handle(name, async (event, ...args) => {
@@ -32,7 +37,67 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRo
     });
   };
   handle("desktop:request", (_event, input) => backend.request(input));
+  if (githubAuth) {
+    handle("desktop:github-status", () => githubAuth.status());
+    handle("desktop:github-start", () => githubAuth.start());
+    handle("desktop:github-poll", (_event, sessionId) => githubAuth.poll(sessionId));
+    handle("desktop:github-cancel", (_event, sessionId) => githubAuth.cancel(sessionId));
+    handle("desktop:github-disconnect", () => githubAuth.disconnect());
+    handle("desktop:github-open-device", (_event, sessionId) => githubAuth.openDevice(sessionId));
+    handle("desktop:github-open-profile", () => githubAuth.openProfile());
+  }
+  handle("desktop:github-repository", async (event, input) => {
+    if (!input || typeof input !== "object" || !validId(input.projectId) ||
+        Object.keys(input).some(key => !["projectId", "action", "owner", "repo"].includes(key)) ||
+        !["inspect", "link_origin", "link_manual", "refresh", "unlink", "open"].includes(input.action) ||
+        (input.action === "link_manual"
+          ? typeof input.owner !== "string" || input.owner.length > 39 || typeof input.repo !== "string" || input.repo.length > 104
+          : Object.keys(input).length !== 2)) return { kind: "invalid_repository" };
+    if (backend.status().state !== "ready") return { kind: "unavailable" };
+    const session = backend.sessionGeneration(), access = selectionGeneration;
+    try {
+      const reply = await backend.githubRepository(input.action === "open" ? { projectId: input.projectId, action: "inspect" } : input);
+      verifySession(event, session);
+      if (access !== selectionGeneration) return { kind: "access_denied" };
+      if (input.action === "open" && reply.kind === "ready") {
+        const url = reply.view.linked?.htmlUrl;
+        if (!url || !/^https:\/\/github\.com\/[a-z0-9-]+\/[a-z0-9_.-]+$/iu.test(url)) return { kind: "not_linked" };
+        await openGitHubRepository(url);
+        verifySession(event, session);
+        if (access !== selectionGeneration) return { kind: "access_denied" };
+      }
+      return reply;
+    } catch { return { kind: access !== selectionGeneration ? "access_denied" : "unavailable" }; }
+  });
   handle("desktop:status", () => backend.status());
+  handle("desktop:github-issues", async (event, input) => {
+    if (!input || typeof input !== "object" || !validId(input.projectId) ||
+        typeof input.owner !== "string" || input.owner.length > 39 || typeof input.repo !== "string" || input.repo.length > 100) return { kind: "invalid_request" };
+    const keyCount = Object.keys(input).length;
+    const valid = input.action === "list" && validId(input.page) && ["open", "closed", "all"].includes(input.state) && keyCount === 6 ||
+      input.action === "import" && validId(input.number) && keyCount === 5 ||
+      input.action === "open" && (input.number === undefined ? keyCount === 4 : validId(input.number) && keyCount === 5);
+    if (!valid) return { kind: "invalid_request" };
+    if (backend.status().state !== "ready") return { kind: "unavailable" };
+    const session = backend.sessionGeneration(), access = selectionGeneration;
+    try {
+      if (input.action === "open") {
+        const reply = await backend.githubRepository({ projectId: input.projectId, action: "inspect" });
+        verifySession(event, session);
+        if (access !== selectionGeneration || reply.kind === "access_denied") return { kind: "access_denied" };
+        if (reply.kind !== "ready") return { kind: "unavailable" };
+        const link = reply.view.linked;
+        if (!link) return { kind: "not_linked" };
+        if (link.owner !== input.owner || link.repo !== input.repo) return { kind: "link_changed" };
+        if (!/^https:\/\/github\.com\/[a-z0-9-]+\/[a-z0-9_.-]+$/iu.test(link.htmlUrl)) return { kind: "unavailable" };
+        await openGitHubRepository(`${link.htmlUrl}/issues${input.number === undefined ? "" : `/${input.number}`}`);
+        return { kind: "opened" };
+      }
+      const reply = await backend.githubIssues(input);
+      verifySession(event, session);
+      return access === selectionGeneration ? reply : { kind: "access_denied" };
+    } catch { return { kind: access !== selectionGeneration ? "access_denied" : "unavailable" }; }
+  });
   handle("desktop:restart", async () => {
     if (agentsPublication) await agentsPublication.catch(() => undefined);
     if (!restarting) {
@@ -44,6 +109,7 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRo
   handle("desktop:revoke", async () => {
     selectionGeneration++;
     await backend.revokeRoots();
+    notifyGitHubProjectAccess();
     if (!window.isDestroyed() && window.webContents.getURL() === approvedUrl) window.webContents.send("desktop:state", backend.status());
     return true;
   });
@@ -83,6 +149,7 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRo
       if (!project || !validId(project.id) || typeof project.localPath !== "string" || typeof project.name !== "string") {
         throw new Error("desktop_reply_invalid");
       }
+      notifyGitHubProjectAccess();
       return restoring ? { status: "restored", project } : project;
     } finally { selecting = false; }
   }
@@ -104,7 +171,8 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRo
       verifySession(event, launch);
       if (epoch !== selectionGeneration) return false;
       selectionGeneration++;
-      await backend.revokeProjectTrustFromHost(reference);
+      try { await backend.revokeProjectTrustFromHost(reference); }
+      finally { notifyGitHubProjectAccess(); }
       verifySession(event, launch);
       return true;
     } finally { selecting = false; }
@@ -138,8 +206,9 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRo
     if (!input || typeof input !== "object" || Array.isArray(input) || !validId(input.projectId)) invalid();
     const keys = Object.keys(input);
     const withMemory = keys.includes("projectMemoryIds");
-    const shape = keys.filter(key => key !== "projectMemoryIds").sort().join(",");
-    const discard = !withMemory && shape === "discardDraftId,projectId" && validToken(input.discardDraftId);
+    const withIssue = keys.includes("githubIssue"), issue = input.githubIssue;
+    const shape = keys.filter(key => key !== "projectMemoryIds" && key !== "githubIssue").sort().join(",");
+    const discard = !withMemory && !withIssue && shape === "discardDraftId,projectId" && validToken(input.discardDraftId);
     const intelligent = shape === "authoring,description,paths,previewId,projectId,title";
     const withAuthoring = intelligent || shape === "authoring,description,paths,projectId,title";
     const prepare = (shape === "description,paths,projectId,title" || withAuthoring) &&
@@ -148,6 +217,8 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, chooseRo
       (!withAuthoring || Buffer.byteLength(JSON.stringify(input.authoring) ?? "") <= 48_000) &&
       (!withMemory || (Array.isArray(input.projectMemoryIds) && input.projectMemoryIds.length <= 256 &&
         input.projectMemoryIds.every(validId))) &&
+      (!withIssue || (issue && typeof issue === "object" && Object.keys(issue).length === 3 &&
+        typeof issue.owner === "string" && issue.owner.length <= 39 && typeof issue.repo === "string" && issue.repo.length <= 100 && validId(issue.number))) &&
       (!intelligent || (typeof input.previewId === "string" && input.previewId.length === 36)) &&
       Array.isArray(input.paths) && input.paths.length <= (intelligent ? 12 : 6) &&
       input.paths.every(file => typeof file === "string" && file.length <= 180);

@@ -5,6 +5,7 @@ import { runSqliteOperation } from "../storage/sqliteOperationQueue.js";
 import { createTaskPackDraftApplicationService, TaskPackDraftApplicationError } from "../taskPacks/taskPackDraftApplicationService.js";
 import { isSecretLikeSemanticLiteral } from "../contextEngineV2/domain/semanticLiteralSafety.js";
 import type { TaskPackDraftContent } from "../taskPacks/taskPackLifecycle.js";
+import { desktopGitHubIssueDraft } from "../taskPacks/desktopGitHubIssueSource.js";
 import { taskPackDraftContentSchema } from "../routes/taskPackDrafts.js";
 import { validGitPath } from "./gitReadSnapshot.js";
 import { isProtectedProjectPath } from "./projectAccess.js";
@@ -37,6 +38,7 @@ const boundedContent = taskPackDraftContentSchema.extend({
   desktopSuggestedSourcePaths: z.array(z.string().max(180).refine(file =>
     validGitPath(file) && !isProtectedProjectPath(file))).min(1).max(120).optional(),
   desktopExcludedMemoryIds: z.array(positive).min(1).max(256).refine(ids => new Set(ids).size === ids.length).optional(),
+  desktopGitHubIssue: desktopGitHubIssueDraft.optional(),
 }).strict().refine(value => ![
   value.rawTask, value.customRulesText, value.acceptanceCriteriaText,
   ...value.clarifications.flatMap(({ question, answer }) => [question, answer]),
@@ -90,6 +92,7 @@ export function registerLocalDrafts(app: Router, db: SqliteStorageAdapter, proje
     const input = updateInput.parse(req.body);
     const draft = await runSqliteOperation(db, async () => {
       const { draft, project } = await resolveDraft(req.params.id);
+      if (JSON.stringify(input.content.desktopGitHubIssue) !== JSON.stringify(draft.content.desktopGitHubIssue)) throw missing();
       return forProject(await service.updateDraft({ ...input, draftId: draft.id, content: normalize(input.content) }), project);
     });
     res.json({ ok: true, draft });

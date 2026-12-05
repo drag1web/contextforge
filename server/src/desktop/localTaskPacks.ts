@@ -4,7 +4,7 @@ import { z } from "zod";
 import { desktopAdditionalRuleLimit, instructionKey } from "../../../packages/shared/src/desktopInstructions.mjs";
 import { isTemplateCompatible } from "../../../packages/shared/src/templateCompatibility.mjs";
 import { isSecretLikePath } from "../selection/safetyPolicy.js";
-import { isSecretLikeSemanticLiteral } from "../contextEngineV2/domain/semanticLiteralSafety.js";
+import { containsSensitiveTaskText, desktopGitHubIssueSource } from "../taskPacks/desktopGitHubIssueSource.js";
 import type { ProjectMemoryRecord, ProjectRecord, StorageAdapter, TaskPackRecord } from "../storage/types.js";
 import { buildTaskPackRulesTemplatePromptFromCatalog, composeRulesAndTemplatesCatalog } from "../rules/rulesService.js";
 import type { DesktopIntelligentSelection } from "./taskPackAnalysis.js";
@@ -41,6 +41,7 @@ const prepareInput = projectInput.extend({
   authoring: authoringInput.optional(),
   previewId: z.string().uuid().optional(),
   projectMemoryIds: z.array(id).max(256).refine(ids => new Set(ids).size === ids.length).optional(),
+  githubIssue: desktopGitHubIssueSource.optional(),
   title: oneLine,
   description: z.string().trim().max(maxAuthoredDescription).refine(text => !unsafeText.test(text)),
   paths: z.array(z.string().min(1).max(180)).min(1).max(12),
@@ -99,10 +100,11 @@ function safeSource(file: string) {
       !/^(?:aux|nul|con|prn|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(part)) &&
     !isSecretLikePath(file) && /\.(?:md|txt|[cm]?[jt]sx?|css)$/iu.test(file);
 }
-export const sensitiveText = (text: string) => isSecretLikeSemanticLiteral(text) ||
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----|[a-z][a-z0-9+.-]*:\/\/[^/\s]+:[^@\s]+@/iu.test(text);
+export const sensitiveText = containsSensitiveTaskText;
 const escapeLine = (text: string) => text.replace(/[\\\x60*_{}[\]<>()#+.!|&~-]/gu, "\\$&");
 const textBlock = (text: string) => text.replace(/\r\n?/gu, "\n").split("\n").map(line => "    " + line).join("\n");
+const storedIssue = z.object({ desktopGitHubIssue: desktopGitHubIssueSource });
+const issueRecipe = (value: unknown) => storedIssue.safeParse(value).data ?? {};
 
 type FileIdentity = { path: string; bytes: number; identity: string };
 type PrivateSource = FileIdentity & { sha256: string; text: string; excerpt?: boolean };
@@ -114,6 +116,7 @@ type Draft = {
   grant: string; root: string; expires: number; markdown: string; documentSha256: string;
   sources: PrivateSource[]; bytes: number;
   projectMemory: MemorySnapshot[];
+  githubIssue?: z.infer<typeof desktopGitHubIssueSource>;
   authoring?: z.infer<typeof authoringInput>;
   authoringHash?: string;
   previewId?: string;
@@ -319,11 +322,14 @@ export function createLocalTaskPacks(
         projectMemory = snapshotMemory(rows, input.projectMemoryIds, project.storageId, authored?.instructionKeys);
       }
       const bytes = sources.reduce((total, source) => total + source.bytes, 0);
+      const issue = input.githubIssue;
       const markdown = [
         "# " + escapeLine(input.title), "",
         "Project / Проект: " + escapeLine(projectName), "",
         "## Task description / Описание задачи", "",
         input.description ? textBlock(input.description) : "Unspecified / Не указано.", "",
+        ...(issue ? ["## GitHub Issue / Источник задачи", "",
+          `https://github.com/${issue.owner}/${issue.repo}/issues/${issue.number}`, ""] : []),
         ...(authored ? ["## Task Pack recipe and instructions / Рецепт и инструкции", "", authored.prompt, ""] : []),
         ...(projectMemory.length ? [
           "## Project Memory / Память проекта", "",
@@ -357,7 +363,7 @@ export function createLocalTaskPacks(
       const draft: Draft = {
         draftId: randomBytes(32).toString("hex"), projectId: input.projectId, storageId: project.storageId, projectName, title: input.title,
         description: input.description, grant, root: project.localPath, expires: now() + draftLifetime,
-        markdown, documentSha256: hash(markdown), sources, bytes, projectMemory,
+        markdown, documentSha256: hash(markdown), sources, bytes, projectMemory, githubIssue: issue,
         authoring: input.authoring, recipe: authored?.recipe, authoringHash: authored ? hash(authored.prompt) : undefined,
         previewId: input.previewId, contextSeal: context?.seal,
       };
@@ -415,7 +421,8 @@ export function createLocalTaskPacks(
           rawTask: base.rawTask, taskType: base.taskType, targetTool: base.targetTool,
           generatedPrompt: revision.markdown, generationMode: base.generationMode,
           generationModel: null, generationMessage: null, generationUsedFallback: false, generationDurationMs: null,
-          generationRecipe: { format: packFormat, documentSha256: revision.documentSha256 },
+          generationRecipe: { format: packFormat, documentSha256: revision.documentSha256,
+            ...issueRecipe(base.generationRecipe) },
           diagnostics: null, groundedContextSnapshot: null, freshnessBasis: null,
           createdAt: new Date(now()).toISOString(), generatedAt: null,
         }).catch(() => unavailable("task_pack_save_failed"));
@@ -448,6 +455,7 @@ export function createLocalTaskPacks(
       if (existing) return { id: existing.id, title: existing.title, alreadySaved: true };
       const recipe = { ...draft.recipe, ...(draft.contextSeal ? { contextSeal: draft.contextSeal, contextMode: "intelligent" } : {}),
         format: packFormat, documentSha256: draft.documentSha256, sources: publicSources(draft.sources),
+        ...issueRecipe({ desktopGitHubIssue: draft.githubIssue }),
         ...(draft.projectMemory.length && { projectMemory: draft.projectMemory }) };
       const pack = await storage.createTaskPackWithInitialRevision({
         projectId: draft.storageId, title: draft.title, generatedAt: new Date(now()).toISOString(),
@@ -472,7 +480,8 @@ export function createLocalTaskPacks(
     const identity = storedIdentity.parse(revision.generationRecipe);
     const text = revision.generatedPrompt.replace(/^#{1,6} /gmu, "");
     return { id: pack.id, revisionId: revision.id, title: pack.title, markdown: revision.generatedPrompt, documentSha256: identity.documentSha256,
-      text, textSha256: hash(text), authoring: storedAuthoring.safeParse(revision.generationRecipe).data ?? null };
+      text, textSha256: hash(text), authoring: storedAuthoring.safeParse(revision.generationRecipe).data ?? null,
+      ...issueRecipe(revision.generationRecipe) };
   }
   async function exportInfo(raw: unknown) {
     const pack = await saved(raw);

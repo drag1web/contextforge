@@ -148,6 +148,9 @@ class OwnedBackend {
   projectTrustNameFromHost(reference) { return this.#control("project-trust-name", { reference }); }
   revokeProjectTrustFromHost(reference) { return this.#control("revoke-project-trust", { reference }); }
   revokeRoots() { return this.#control("revoke-roots"); }
+  retireLegacyGitHubCredential() { return this.#control("retire-legacy-github-credential"); }
+  githubRepository(payload) { return this.#control("github-repository", { payload }); }
+  githubIssues(payload) { return this.#control("github-issues", { payload }); }
   diagnosticsFromHost() { return this.#control("diagnostics"); }
   sessionGeneration() {
     if (this.#state !== "ready") throw new Error("desktop_disconnected");

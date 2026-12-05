@@ -31,6 +31,7 @@ function copyContent(
     reviewedUnderstandingSnapshotId: content.reviewedUnderstandingSnapshotId ?? null,
     ...(content.desktopSuggestedSourcePaths && { desktopSuggestedSourcePaths: [...content.desktopSuggestedSourcePaths] }),
     ...(content.desktopExcludedMemoryIds?.length && { desktopExcludedMemoryIds: [...content.desktopExcludedMemoryIds] }),
+    ...(content.desktopGitHubIssue && { desktopGitHubIssue: content.desktopGitHubIssue }),
   };
 }
 
@@ -62,6 +63,7 @@ export function deserializeTaskPackDraftContent(
     reviewedUnderstandingSnapshotId: content.reviewedUnderstandingSnapshotId ?? undefined,
     ...(content.desktopSuggestedSourcePaths && { desktopSuggestedSourcePaths: [...content.desktopSuggestedSourcePaths] }),
     ...(content.desktopExcludedMemoryIds?.length && { desktopExcludedMemoryIds: [...content.desktopExcludedMemoryIds] }),
+    ...(content.desktopGitHubIssue && { desktopGitHubIssue: content.desktopGitHubIssue }),
   };
 }
 

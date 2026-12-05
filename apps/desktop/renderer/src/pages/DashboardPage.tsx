@@ -465,6 +465,14 @@ export function DashboardPage() {
     ],
   );
 
+  const handleImportGitHubIssue = useCallback((project: Parameters<typeof dashboard.handleCreateTaskPackDraftFromIssue>[0],
+    issue: NonNullable<TaskPackDraft["desktopGitHubIssue"]>) => {
+    const draft = dashboard.handleCreateTaskPackDraftFromIssue(project, issue, appSettings);
+    if (!draft) return false;
+    openTaskPackBuilderLocation(draft);
+    return true;
+  }, [dashboard.handleCreateTaskPackDraftFromIssue, appSettings, openTaskPackBuilderLocation]);
+
   const handleOpenTaskContextComposerWithNavigation = useCallback(async () => {
     const session = dashboard.taskPackDraftSession;
     if (!session) return;
@@ -1516,7 +1524,7 @@ export function DashboardPage() {
     if (activePage === "github") {
       return (
         <GitHubPage
-          onTaskPackCreated={handleExternalTaskPackCreatedWithNavigation}
+          onImportIssue={handleImportGitHubIssue}
         />
       );
     }
@@ -1543,6 +1551,7 @@ export function DashboardPage() {
     handleCreateTaskPackDraftWithNavigation,
     handleCreateTaskPackFromContext,
     handleExternalTaskPackCreatedWithNavigation,
+    handleImportGitHubIssue,
     handleNavigate,
     handleOpenProjectDetails,
     handleOpenTaskContextComposerWithNavigation,

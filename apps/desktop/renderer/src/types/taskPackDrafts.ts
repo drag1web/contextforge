@@ -1,4 +1,5 @@
 import type { TaskClarification, TaskPack, TaskPackDraft } from "./index";
+import type { DesktopGitHubIssueDraft } from "../../../../../packages/shared/src/desktopGitHubIssues.js";
 
 /** The normalized, closed content shape accepted by the persisted-draft REST API. */
 export interface TaskPackPersistedDraftContent {
@@ -17,6 +18,7 @@ export interface TaskPackPersistedDraftContent {
   readonly reviewedUnderstandingSnapshotId: string | null;
   readonly desktopSuggestedSourcePaths?: readonly string[];
   readonly desktopExcludedMemoryIds?: readonly number[];
+  readonly desktopGitHubIssue?: DesktopGitHubIssueDraft;
 }
 
 export type TaskPackDraftLifecycle =

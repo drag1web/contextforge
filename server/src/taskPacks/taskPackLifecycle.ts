@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import type { DesktopGitHubIssueDraft } from "../../../packages/shared/src/desktopGitHubIssues.js";
+import { desktopGitHubIssueDraft } from "./desktopGitHubIssueSource.js";
 
 /**
  * TP-LC-01 is a pure domain boundary. These values are not wired to storage,
@@ -182,6 +184,7 @@ export interface TaskPackDraftContent {
   readonly reviewedUnderstandingSnapshotId: string | null;
   readonly desktopSuggestedSourcePaths?: readonly string[];
   readonly desktopExcludedMemoryIds?: readonly number[];
+  readonly desktopGitHubIssue?: DesktopGitHubIssueDraft;
 }
 
 export interface PersistedTaskPackDraft {
@@ -986,7 +989,7 @@ function assertTaskPackDraftContent(value: unknown): asserts value is TaskPackDr
     "performanceSessionId",
     "understandingSnapshotId",
     "reviewedUnderstandingSnapshotId",
-  ], ["desktopSuggestedSourcePaths", "desktopExcludedMemoryIds"]);
+  ], ["desktopSuggestedSourcePaths", "desktopExcludedMemoryIds", "desktopGitHubIssue"]);
   assertNonEmptyString(content.rawTask, "draft rawTask");
   assertNonEmptyString(content.taskType, "draft taskType");
   assertNonEmptyString(content.targetTool, "draft targetTool");
@@ -1004,6 +1007,9 @@ function assertTaskPackDraftContent(value: unknown): asserts value is TaskPackDr
   );
   if ("desktopSuggestedSourcePaths" in content) {
     assertStringArray(content.desktopSuggestedSourcePaths, "draft desktopSuggestedSourcePaths");
+  }
+  if ("desktopGitHubIssue" in content && !desktopGitHubIssueDraft.safeParse(content.desktopGitHubIssue).success) {
+    invalidContract("Invalid GitHub Issue reference in draft.");
   }
   if ("desktopExcludedMemoryIds" in content) {
     const ids = content.desktopExcludedMemoryIds;

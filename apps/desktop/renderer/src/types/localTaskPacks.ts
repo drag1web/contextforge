@@ -1,4 +1,5 @@
 import type { ContextComposerPreview, TaskClarification, TaskUnderstandingResponse } from "./index";
+import type { DesktopGitHubIssueSource } from "../../../../../packages/shared/src/desktopGitHubIssues.js";
 
 export interface LocalTaskPackSource {
   path: string;
@@ -19,6 +20,7 @@ export interface LocalTaskPackPrepareInput {
   authoring?: LocalTaskPackAuthoring;
   previewId?: string;
   projectMemoryIds?: number[];
+  githubIssue?: DesktopGitHubIssueSource;
   projectId: number;
   title: string;
   description: string;
@@ -48,6 +50,7 @@ interface LocalTaskPackAnalysisInput {
   performanceSessionId?: string;
 }
 export interface LocalSavedDocument extends LocalTaskPackDocument {
+  desktopGitHubIssue?: DesktopGitHubIssueSource;
   id: number;
   revisionId: number;
   text: string;

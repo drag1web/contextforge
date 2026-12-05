@@ -2,10 +2,7 @@ import type {
   AcceptanceCriteriaPreset,
   AppSettings,
   GitDiffSummaryResult,
-  GitHubAuthPollResult,
   GitHubCreatedIssueLink,
-  GitHubDeviceAuthStart,
-  GitHubIntegrationStatus,
   GitHubIssueReference,
   GitHubIssuesListResult,
   GitHubIssueTaskPackSource,
@@ -99,46 +96,6 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
     throw error(code, result.status);
   }
   return data as T;
-}
-
-export async function getGitHubIntegrationStatus(): Promise<GitHubIntegrationStatus> {
-  const data = await request<{ ok: true; status: GitHubIntegrationStatus }>(
-    "/integrations/github/status",
-  );
-
-  return data.status;
-}
-
-export async function startGitHubDeviceAuth(): Promise<GitHubDeviceAuthStart> {
-  const data = await request<{ ok: true; auth: GitHubDeviceAuthStart }>(
-    "/integrations/github/auth/start",
-    { method: "POST" },
-  );
-
-  return data.auth;
-}
-
-export async function pollGitHubDeviceAuth(
-  sessionId: string,
-): Promise<GitHubAuthPollResult> {
-  const data = await request<{ ok: true; result: GitHubAuthPollResult }>(
-    "/integrations/github/auth/poll",
-    {
-      method: "POST",
-      body: JSON.stringify({ sessionId }),
-    },
-  );
-
-  return data.result;
-}
-
-export async function signOutGitHub(): Promise<GitHubIntegrationStatus> {
-  const data = await request<{ ok: true; status: GitHubIntegrationStatus }>(
-    "/integrations/github/sign-out",
-    { method: "POST" },
-  );
-
-  return data.status;
 }
 
 export async function getContextForgeMcpStatus(): Promise<ContextForgeMcpStatus> {

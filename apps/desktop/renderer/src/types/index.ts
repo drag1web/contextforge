@@ -757,6 +757,7 @@ export interface AgentsPreview {
 }
 
 export interface TaskPackDraft {
+  desktopGitHubIssue?: import("../../../../../packages/shared/src/desktopGitHubIssues.js").DesktopGitHubIssueDraft;
   desktopExcludedMemoryIds?: readonly number[];
   desktopSuggestedSourcePaths?: readonly string[];
   desktopTitle?: string;
@@ -859,49 +860,6 @@ export interface ContextForgeMcpStatus {
   };
   lastTest: ContextForgeMcpTestResult | null;
 }
-
-export interface GitHubIntegrationStatus {
-  configured: boolean;
-  connected: boolean;
-  login: string | null;
-  avatarUrl: string | null;
-  htmlUrl: string | null;
-  scopes: string[];
-  connectedAt: string | null;
-  lastCheckedAt: string | null;
-  message: string;
-}
-
-export interface GitHubDeviceAuthStart {
-  sessionId: string;
-  userCode: string;
-  verificationUri: string;
-  expiresIn: number;
-  interval: number;
-  expiresAt: string;
-}
-
-export type GitHubAuthPollResult =
-  | {
-      state: "pending";
-      interval: number;
-      message: string;
-    }
-  | {
-      state: "slow_down";
-      interval: number;
-      message: string;
-    }
-  | {
-      state: "connected";
-      status: GitHubIntegrationStatus;
-      message: string;
-    }
-  | {
-      state: "expired" | "denied" | "failed";
-      message: string;
-      code?: string;
-    };
 
 export interface GitHubRepositoryLink {
   projectId: number;

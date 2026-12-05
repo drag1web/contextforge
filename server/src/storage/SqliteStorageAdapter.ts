@@ -2224,6 +2224,29 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return this.writeSettingValue(key, value, true);
   }
 
+  @sqliteOperation
+  async saveDesktopGitHubRepositoryLink(key: string, value: unknown, assertCurrent: () => Promise<void>): Promise<void> {
+    await this.withTransaction(async () => {
+      await assertCurrent();
+      await this.writeSettingValue(key, value, false);
+      await assertCurrent();
+    });
+  }
+
+  @sqliteOperation
+  async retireLegacyGitHubCredential(): Promise<void> {
+    const keys = ["github_access_token", "github_user_login", "github_user_avatar_url", "github_user_html_url",
+      "github_token_scope", "github_connected_at", "github_last_checked_at"];
+    const where = `WHERE key IN (${keys.map(() => "?").join(", ")})`;
+    if (await this.getOne(`SELECT 1 FROM app_settings ${where} LIMIT 1;`, keys)) {
+      const db = await this.getDatabase();
+      const previous = Number(db.exec("PRAGMA secure_delete;")[0]?.values[0]?.[0]);
+      db.run("PRAGMA secure_delete = ON;");
+      try { await this.run(`DELETE FROM app_settings ${where};`, keys, true); }
+      finally { db.run(`PRAGMA secure_delete = ${previous === 1 ? "ON" : previous === 2 ? "FAST" : "OFF"};`); }
+    }
+  }
+
   private async writeSettingValue(key: string, value: unknown, persist: boolean): Promise<void> {
     await this.run(
       `

@@ -14,6 +14,9 @@ import type { Project } from "./types";
 import type { LocalTaskPackBridge } from "./types/localTaskPacks";
 import type { ProjectRestoreResult } from "./types/projectRegistrations";
 import type { ReportsExportReply, ReportsExportRequest } from "./utils/reportsExport";
+import type { GitHubAuthBridge } from "./types/githubAuth";
+import type { GitHubRepositoryCommand, GitHubRepositoryReply } from "../../../../packages/shared/src/desktopGithubRepository.js";
+import type { DesktopGitHubIssuesCommand, DesktopGitHubIssuesReply } from "../../../../packages/shared/src/desktopGitHubIssues.js";
 
 declare global {
   interface OwnedDesktopStatus {
@@ -36,6 +39,12 @@ declare global {
       };
       localTaskPacks?: LocalTaskPackBridge;
       saveReportsExport?: (request: ReportsExportRequest, language: "en" | "ru") => Promise<ReportsExportReply>;
+      githubAuth?: GitHubAuthBridge;
+      githubRepository?: {
+        request(command: GitHubRepositoryCommand): Promise<GitHubRepositoryReply>;
+        onProjectAccessChanged(handler: () => void): () => void;
+      };
+      githubIssues?: { request(command: DesktopGitHubIssuesCommand): Promise<DesktopGitHubIssuesReply> };
       readonlyBackend?: {
         request: (input: { method: string; path: string; body?: unknown }) => Promise<{ status: number; data: unknown }>;
         status: () => Promise<OwnedDesktopStatus>;

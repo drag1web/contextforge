@@ -32,11 +32,12 @@ function ReviewedDocument({ document }: { document: LocalTaskPackDocument }) {
   );
 }
 
-export function LocalTaskPackContext({ projectId, title, description, authoring, selectedContext, suggestedPaths, projectMemoryIds, additionalRulesOverLimit, templateIncompatible, onReloadMemory, formVersion, active, onSaved, onPending }: {
+export function LocalTaskPackContext({ projectId, title, description, authoring, selectedContext, suggestedPaths, projectMemoryIds, githubIssue, additionalRulesOverLimit, templateIncompatible, onReloadMemory, formVersion, active, onSaved, onPending }: {
   projectId: number;
   title: string;
   description: string;
   authoring: LocalTaskPackAuthoring;
+  githubIssue?: import("../../../../../../packages/shared/src/desktopGitHubIssues.js").DesktopGitHubIssueSource;
   selectedContext?: { previewId: string; paths: string[]; engine: string };
   suggestedPaths?: readonly string[];
   projectMemoryIds: number[] | null;
@@ -171,6 +172,7 @@ export function LocalTaskPackContext({ projectId, title, description, authoring,
     void execute("prepare", async current => {
       const draft = await bridge.prepare({
         projectId, title, description, authoring, projectMemoryIds,
+        ...(githubIssue && { githubIssue }),
         paths: selectedContext?.paths ?? paths,
         ...(selectedContext && { previewId: selectedContext.previewId }),
       });

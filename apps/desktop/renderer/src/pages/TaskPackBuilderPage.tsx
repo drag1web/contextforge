@@ -4277,6 +4277,23 @@ export function TaskPackBuilderPage({
                     />
                   </div>
 
+                  {draft.desktopGitHubIssue && (
+                    <details className="mt-4 rounded-2xl border border-neutral-800 bg-black/30 px-4 py-3 text-sm text-neutral-300">
+                      <summary className="cursor-pointer font-medium text-white">
+                        {t("githubWorkspace.issues.externalSource")} · {draft.desktopGitHubIssue.source.owner}/{draft.desktopGitHubIssue.source.repo} #{draft.desktopGitHubIssue.source.number}
+                      </summary>
+                      <p className="mt-3 text-xs leading-5 text-neutral-400">{t("githubWorkspace.issues.externalSourceHint")}</p>
+                      <p className="mt-3 break-words font-medium">{draft.desktopGitHubIssue.title}</p>
+                      <p className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words text-xs leading-5">
+                        {draft.desktopGitHubIssue.body || t(draft.desktopGitHubIssue.bodyStatus === "unavailable"
+                          ? "githubWorkspace.issues.bodyUnavailable" : "githubWorkspace.issues.noBody")}
+                      </p>
+                      {draft.desktopGitHubIssue.bodyStatus === "limited" && (
+                        <p className="mt-2 text-xs text-neutral-400">{t("githubWorkspace.issues.bodyLimited")}</p>
+                      )}
+                    </details>
+                  )}
+
                   <section className="mt-4 rounded-[1.5rem] border border-neutral-900 bg-black/30 p-3">
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-3 px-1">
                       <div>
@@ -4750,6 +4767,7 @@ export function TaskPackBuilderPage({
                           </Button>
                         )}
                         <LocalTaskPackContext projectId={draft.projectId} title={localTitle} description={draft.rawTask}
+                          githubIssue={draft.desktopGitHubIssue?.source}
                           additionalRulesOverLimit={additionalRulesOverLimit}
                           templateIncompatible={Boolean(incompatibleTemplate)}
                           authoring={authoring} formVersion={localVersion} selectedContext={draft.desktopContextSelection}

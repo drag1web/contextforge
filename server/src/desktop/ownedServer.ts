@@ -25,8 +25,10 @@ import type { AppSettings } from "../settings/settingsService.js";
 import { SqliteStorageAdapter } from "../storage/SqliteStorageAdapter.js";
 import { runSqliteOperation } from "../storage/sqliteOperationQueue.js";
 import { SqliteStorageError } from "../storage/sqliteWriter.js";
-import sourceFs, { createProjectAccess, snapshotFiles, sourceSnapshotIdentity, type ProjectRootIdentity } from "./projectAccess.js";
+import sourceFs, { createProjectAccess, ProjectAccessError, snapshotFiles, sourceSnapshotIdentity, type ProjectRootIdentity } from "./projectAccess.js";
 import type { DesktopGitResult } from "./gitReadService.js";
+import { createDesktopGitHubRepositories } from "./githubRepositories.js";
+import { createDesktopGitHubIssues } from "./githubIssues.js";
 
 const denied = () => ({ ok: false, code: "desktop_access_denied", message: "Project READ access is unavailable" });
 const unavailable = () => ({ ok: false, code: "desktop_operation_denied", message: "Operation unavailable in the READ development session" });
@@ -170,11 +172,20 @@ export async function startOwnedServer(init: { credential: string; instance: str
   let trusted = new Map<number, ProjectRootIdentity>();
   let pendingProject: PendingProject | undefined;
   let changingTrust = false;
+  const githubRepositories = createDesktopGitHubRepositories(db, access, sessionId => {
+    const project = projects.get(sessionId), storageId = durableIds.get(sessionId), epoch = generation;
+    if (!project || storageId === undefined) throw new ProjectAccessError();
+    return { localPath: project.localPath, storageId, assertCurrent: async () => {
+      if (!await access.isApproved(project.localPath) || epoch !== generation ||
+          projects.get(sessionId) !== project || durableIds.get(sessionId) !== storageId) throw new ProjectAccessError();
+    } };
+  });
   // Registration references are scoped to this backend, and carry no READ authority.
   const registrationReference = (storageId: number) => createHmac("sha256", init.credential)
     .update("project-registration:" + storageId).digest("hex");
   function revoke() {
     generation++;
+    githubRepositories.revoke();
     pendingProject = undefined;
     access.revoke();
     for (const scan of rescans.values()) scan.abort();
@@ -316,6 +327,7 @@ export async function startOwnedServer(init: { credential: string; instance: str
 
       generation++;
       pendingProject = undefined;
+      githubRepositories.revoke();
       for (const storageId of siblingIds) {
         const decision = trusted.get(storageId);
         if (decision) access.remove(decision.root);
@@ -761,6 +773,9 @@ export async function startOwnedServer(init: { credential: string; instance: str
     finally { await db.close(); }
   }
   return Object.freeze({ port: address.port, prepareProject, completeProject, revokeProjectTrust,
+    retireLegacyGitHubCredential: () => db.retireLegacyGitHubCredential(),
+    githubRepository: githubRepositories.run,
+    githubIssues: createDesktopGitHubIssues(githubRepositories),
     projectName: async (reference: string) => registrationOf(reference, await db.listRegisteredProjects()).name.slice(0, 128),
     projectExportRoots: async () => [...new Set([...(await db.listRegisteredProjects()).map(row => row.localPath), ...access.roots()])],
     revoke, close, taskPacks, taskAnalysis, agentsDocument });

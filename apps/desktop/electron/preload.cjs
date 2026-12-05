@@ -41,6 +41,24 @@ contextBridge.exposeInMainWorld("contextforge", {
     export: (packId, language, format = "md", revisionId) => invokeDesktop("desktop:task-pack-export", packId, language, format, revisionId)
   },
   saveReportsExport: (request, language) => invokeDesktop("desktop:reports-export", request, language),
+  githubAuth: {
+    status: () => invokeDesktop("desktop:github-status"),
+    start: () => invokeDesktop("desktop:github-start"),
+    poll: sessionId => invokeDesktop("desktop:github-poll", sessionId),
+    cancel: sessionId => invokeDesktop("desktop:github-cancel", sessionId),
+    disconnect: () => invokeDesktop("desktop:github-disconnect"),
+    openDevice: sessionId => invokeDesktop("desktop:github-open-device", sessionId),
+    openProfile: () => invokeDesktop("desktop:github-open-profile"),
+  },
+  githubRepository: {
+    request: command => invokeDesktop("desktop:github-repository", command),
+    onProjectAccessChanged: handler => {
+      const listener = () => handler();
+      ipcRenderer.on("desktop:github-project-access-changed", listener);
+      return () => ipcRenderer.removeListener("desktop:github-project-access-changed", listener);
+    },
+  },
+  githubIssues: { request: command => invokeDesktop("desktop:github-issues", command) },
   readonlyBackend: {
     request: (input) => invokeDesktop("desktop:request", input),
     status: () => invokeDesktop("desktop:status"),

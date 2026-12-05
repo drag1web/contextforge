@@ -34,34 +34,15 @@ import {
 } from "lucide-react";
 import { siGithub } from "simple-icons/icons";
 
-import {
-  createTaskPack,
-  getGitHubIntegrationStatus,
-  getProjectGitHubIssues,
-  getProjectGitHubRepositoryLink,
-  getProjects,
-  initializeProjectGitRepository,
-  linkProjectGitHubRepository,
-  pollGitHubDeviceAuth,
-  setProjectGitHubOriginRemote,
-  signOutGitHub,
-  startGitHubDeviceAuth,
-  unlinkProjectGitHubRepository,
-} from "../api/client";
+import { useGitHubRepository } from "../hooks/useGitHubRepository";
+import { useGitHubAuthentication } from "../hooks/useGitHubAuthentication";
 import { WorkspacePageHeader } from "../components/layout/WorkspacePageHeader";
 import { Button } from "../components/ui/Button";
 import { CustomSelect, type SelectOption } from "../components/ui/CustomSelect";
 import { HorizontalSlidingSelector } from "../components/ui/SlidingSelectors";
-import type {
-  GitHubDeviceAuthStart,
-  GitHubIntegrationStatus,
-  GitHubIssueReference,
-  GitHubIssuesListResult,
-  GitHubIssueTaskPackSource,
-  GitHubRepositoryLinkCandidate,
-  Project,
-  TaskPack,
-} from "../types";
+import type { DesktopGitHubIssue, DesktopGitHubIssueDraft, DesktopGitHubIssueState } from "../../../../../packages/shared/src/desktopGitHubIssues.js";
+import { useGitHubIssues } from "../hooks/useGitHubIssues";
+import type { Project } from "../types";
 
 type GitHubTab = "overview" | "repository" | "issues" | "security";
 type NoticeTone = "neutral" | "success" | "warning" | "danger";
@@ -71,57 +52,11 @@ const CONTENT_TRANSITION = {
   ease: [0.16, 1, 0.3, 1],
 } as const;
 
-function slugifyRepositoryName(value: string | null | undefined) {
-  const fallback = "repository";
-  const normalized = (value ?? fallback)
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 96);
-
-  return normalized || fallback;
-}
-
-function buildRemoteCommands(input: {
-  projectPath: string | null;
-  owner: string;
-  repo: string;
-  hasRemote: boolean;
-  isGitRepo: boolean;
-}) {
-  const projectPath = input.projectPath?.trim();
-  const owner = input.owner.trim();
-  const repo = input.repo.trim();
-
-  if (!projectPath || !owner || !repo) {
-    return "";
-  }
-
-  const quotedPath = projectPath.includes('"')
-    ? projectPath
-    : `"${projectPath}"`;
-  const remoteUrl = `https://github.com/${owner}/${repo}.git`;
-  const lines = [`cd ${quotedPath}`];
-
-  if (!input.isGitRepo) {
-    lines.push("git init");
-  }
-
-  lines.push(
-    input.hasRemote
-      ? `git remote set-url origin ${remoteUrl}`
-      : `git remote add origin ${remoteUrl}`,
-  );
-
-  return lines.join("\n");
-}
-
-function inferTaskTypeFromIssue(issue: GitHubIssueReference) {
+function inferTaskTypeFromIssue(issue: DesktopGitHubIssue) {
   const searchable = [
     issue.title,
     issue.body ?? "",
-    issue.labels.map((label) => label.name).join(" "),
+    issue.labels.join(" "),
   ]
     .join(" ")
     .toLowerCase();
@@ -151,63 +86,6 @@ function inferTaskTypeFromIssue(issue: GitHubIssueReference) {
   }
 
   return "general";
-}
-
-function buildIssueTaskText(input: {
-  issue: GitHubIssueReference;
-  repositoryFullName: string;
-  repositoryUrl: string;
-}) {
-  const labels =
-    input.issue.labels.map((label) => label.name).join(", ") || "none";
-  const assignees =
-    input.issue.assignees.map((assignee) => assignee.login).join(", ") ||
-    "none";
-  const body = input.issue.body?.trim() || "No issue body provided.";
-
-  return `Implement GitHub issue #${input.issue.number}: ${input.issue.title}
-
-Source:
-- Repository: ${input.repositoryFullName}
-- Issue: #${input.issue.number}
-- Issue URL: ${input.issue.htmlUrl}
-- State: ${input.issue.state}
-- Author: ${input.issue.author?.login ?? "unknown"}
-- Labels: ${labels}
-- Assignees: ${assignees}
-
-Issue body:
-${body}
-
-ContextForge instructions:
-- Use this GitHub issue as the task source.
-- Keep project source local; do not assume GitHub has the full working tree context.
-- Select only files that are relevant to the issue.
-- Preserve existing behavior unless the issue explicitly asks for a behavior change.
-- Add/describe verification steps that prove the issue is solved.`;
-}
-
-function buildIssueSource(input: {
-  issue: GitHubIssueReference;
-  repositoryFullName: string;
-  repositoryUrl: string;
-}): GitHubIssueTaskPackSource {
-  const [owner = "", repo = ""] = input.repositoryFullName.split("/");
-
-  return {
-    type: "github-issue",
-    owner,
-    repo,
-    fullName: input.repositoryFullName,
-    issueNumber: input.issue.number,
-    issueTitle: input.issue.title,
-    issueUrl: input.issue.htmlUrl,
-    issueState: input.issue.state,
-    labels: input.issue.labels.map((label) => label.name),
-    authorLogin: input.issue.author?.login ?? null,
-    repositoryUrl: input.repositoryUrl,
-    linkedAt: new Date().toISOString(),
-  };
 }
 
 function formatDateTime(
@@ -490,72 +368,57 @@ function StepCard({
 }
 
 interface GitHubPageProps {
-  onTaskPackCreated?: (taskPack: TaskPack) => void;
+  onImportIssue: (project: Pick<Project, "id" | "name">, draft: DesktopGitHubIssueDraft) => boolean;
 }
 
-export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
+export function GitHubPage({ onImportIssue }: GitHubPageProps) {
   const { t, i18n } = useTranslation();
   const [activeTab, setActiveTab] = useState<GitHubTab>("overview");
-  const [status, setStatus] = useState<GitHubIntegrationStatus | null>(null);
-  const [pairing, setPairing] = useState<GitHubDeviceAuthStart | null>(null);
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [selectedProjectId, setSelectedProjectId] = useState<number | null>(
-    null,
-  );
-  const [repoCandidate, setRepoCandidate] =
-    useState<GitHubRepositoryLinkCandidate | null>(null);
+  const auth = useGitHubAuthentication();
+  const repository = useGitHubRepository();
+  const { projects, selectedId: selectedProjectId, view: repoCandidate, action: repositoryAction } = repository;
+  const repositoryBusy = Boolean(repositoryAction);
+  const issuesAvailable = Boolean(window.contextforge?.githubIssues);
   const [manualOwner, setManualOwner] = useState("");
   const [manualRepo, setManualRepo] = useState("");
-  const [authMessage, setAuthMessage] = useState<string | null>(null);
-  const [repoMessage, setRepoMessage] = useState<string | null>(null);
-  const [issueState, setIssueState] = useState<"open" | "closed" | "all">(
-    "open",
-  );
+  const [authFeedback, setAuthFeedback] = useState<"copied" | "clipboardFailed" | "openFailed" | null>(null);
+  const [issueState, setIssueState] = useState<DesktopGitHubIssueState>("open");
   const [issueSearch, setIssueSearch] = useState("");
   const [issueLabels, setIssueLabels] = useState("");
-  const [issuesResult, setIssuesResult] =
-    useState<GitHubIssuesListResult | null>(null);
-  const [selectedIssue, setSelectedIssue] =
-    useState<GitHubIssueReference | null>(null);
-  const [issueMessage, setIssueMessage] = useState<string | null>(null);
-  const [createdIssueTaskPack, setCreatedIssueTaskPack] =
-    useState<TaskPack | null>(null);
-  const [action, setAction] = useState<
-    | "refresh"
-    | "connect"
-    | "poll"
-    | "sign-out"
-    | "projects"
-    | "detect"
-    | "git-init"
-    | "set-remote"
-    | "link"
-    | "manual-link"
-    | "unlink"
-    | "issues"
-    | "issue-task-pack"
-    | null
-  >(null);
-  const [isLoading, setIsLoading] = useState(true);
-
-  const configured = Boolean(status?.configured);
-  const connected = Boolean(status?.connected);
-  const isPairing = Boolean(pairing) && !connected;
+  const authState = auth.state?.state;
+  const pairing = auth.pairing;
+  const status = auth.state?.state === "connected" ? auth.state : null;
+  const connected = status !== null;
+  const authBusy = Boolean(auth.action);
+  const canConnect = !authBusy && !auth.state?.hasCredential &&
+    authState != null && !["starting", "connected", "pairing", "missing_configuration", "storage_unavailable", "unavailable"].includes(authState);
+  const authSummary = authState === "missing_configuration" ? "githubWorkspace.summary.setup"
+    : pairing || auth.action === "connect" ? "githubWorkspace.auth.summaryPairing"
+      : authState === "network_error" ? "githubWorkspace.auth.summaryNetwork"
+        : authState === "unavailable" || authState === "storage_unavailable" ? "githubWorkspace.auth.summaryUnavailable"
+          : "githubWorkspace.status.disconnected";
+  const authMessage = auth.action === "connect" ? t("githubWorkspace.auth.state.starting")
+    : authFeedback ? t(`githubWorkspace.auth.feedback.${authFeedback}`)
+    : pairing ? t(`githubWorkspace.auth.pairing.${pairing.note}`)
+      : authState ? t(`githubWorkspace.auth.state.${authState}`) : null;
   const notChecked = t("githubWorkspace.common.notChecked");
   const dateLocale = i18n.resolvedLanguage?.startsWith("ru")
     ? "ru-RU"
     : "en-US";
   const expiresAtLabel = pairing
-    ? formatDateTime(pairing.expiresAt, notChecked, dateLocale)
+    ? formatDateTime(new Date(pairing.expiresAt).toISOString(), notChecked, dateLocale)
     : null;
-  const scopesLabel = status?.scopes.length
-    ? status.scopes.join(", ")
-    : t("githubWorkspace.security.noScopes");
+  const scopesLabel = t(connected ? "githubWorkspace.auth.publicProfile" : "githubWorkspace.security.noScopes");
   const selectedProject = useMemo(
     () => projects.find((project) => project.id === selectedProjectId) ?? null,
     [projects, selectedProjectId],
   );
   const linkedRepository = repoCandidate?.linked ?? null;
+  const issues = useGitHubIssues(activeTab === "issues" && selectedProjectId !== null && linkedRepository
+    ? { projectId: selectedProjectId, owner: linkedRepository.owner, repo: linkedRepository.repo } : null,
+    (projectId, draft) => selectedProject?.id === projectId && onImportIssue(selectedProject, draft));
+  const { page: issuesResult, selectedIssue } = issues;
+  const loadGitHubIssues = () => issues.load(issueState, 1, issueSearch, issueLabels);
   const projectOptions = useMemo<Array<SelectOption<string>>>(() => {
     if (projects.length === 0) {
       return [
@@ -572,35 +435,29 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
     return projects.map((project) => ({
       value: String(project.id),
       label: project.name,
-      description: project.localPath,
       icon: <FolderGit2 size={15} />,
     }));
   }, [projects, t]);
-  const suggestedOwner =
-    manualOwner.trim() || repoCandidate?.detectedOwner || status?.login || "";
-  const suggestedRepo =
-    manualRepo.trim() ||
-    repoCandidate?.detectedRepo ||
-    slugifyRepositoryName(selectedProject?.name);
-  const hasAnyRemote = Boolean(repoCandidate?.remoteUrl);
-  const canSetupRemote = Boolean(
-    selectedProjectId && suggestedOwner && suggestedRepo,
-  );
-  const remoteCommands = buildRemoteCommands({
-    projectPath:
-      repoCandidate?.projectPath ?? selectedProject?.localPath ?? null,
-    owner: suggestedOwner,
-    repo: suggestedRepo,
-    hasRemote: hasAnyRemote,
-    isGitRepo: Boolean(repoCandidate?.isGitRepo),
-  });
-  const createRepositoryUrl = suggestedRepo
-    ? `https://github.com/new?name=${encodeURIComponent(suggestedRepo)}`
-    : null;
-  const showQuickGitSetup = Boolean(
-    !repoCandidate?.linked &&
-      (!repoCandidate?.detectedFullName || !repoCandidate?.canLink),
-  );
+  const originRepository = repoCandidate?.origin.kind === "github" ? repoCandidate.origin.repository : null;
+  const detectedFullName = originRepository ? `${originRepository.owner}/${originRepository.repo}` : null;
+  const showManualLink = selectedProjectId != null && !linkedRepository;
+  const repoMessage = repository.failure ? t(`githubWorkspace.repositoryState.error.${repository.failure}`)
+    : repositoryAction ? t("githubWorkspace.repositoryState.loading")
+      : repository.completed === "unlink" ? t("githubWorkspace.messages.repositoryUnlinked")
+        : linkedRepository ? t("githubWorkspace.messages.repositoryLinked", { name: linkedRepository.fullName })
+          : detectedFullName ? t("githubWorkspace.messages.repositoryDetected", { name: detectedFullName })
+            : selectedProjectId !== null ? t("githubWorkspace.repositoryState.unlinked") : null;
+  const originLabel = detectedFullName ?? t(!repoCandidate ? "githubWorkspace.common.unknown"
+    : repoCandidate.origin.kind === "missing" ? "githubWorkspace.repositoryState.originMissing"
+      : repoCandidate.origin.kind === "unsupported" ? "githubWorkspace.repositoryState.originUnsupported"
+        : `githubWorkspace.repositoryState.git.${repoCandidate.git}`);
+  const branchLabel = repoCandidate?.currentBranch ?? t(repoCandidate?.detached ? "githubWorkspace.repositoryState.detached"
+    : repoCandidate ? `githubWorkspace.repositoryState.git.${repoCandidate.git}` : "githubWorkspace.common.unknown");
+
+  useEffect(() => {
+    setManualOwner(originRepository?.owner ?? "");
+    setManualRepo(originRepository?.repo ?? "");
+  }, [selectedProjectId, originRepository?.owner, originRepository?.repo]);
 
   const tabs = useMemo(
     () => [
@@ -632,526 +489,42 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
     tabs.findIndex((tab) => tab.id === activeTab),
   );
 
-  async function refreshGitHubStatus(showLoading = true) {
+  async function openAuthLink() {
     try {
-      if (showLoading) {
-        setAction("refresh");
-      }
-      const nextStatus = await getGitHubIntegrationStatus();
-      setStatus(nextStatus);
-      setAuthMessage(
-        nextStatus.connected
-          ? t("githubWorkspace.messages.statusConnected")
-          : nextStatus.configured
-            ? t("githubWorkspace.messages.statusReady")
-            : t("githubWorkspace.messages.statusSetupRequired"),
-      );
-      if (nextStatus.connected) {
-        setPairing(null);
-      }
-    } catch (requestError) {
-      setAuthMessage(
-        requestError instanceof Error
-          ? requestError.message
-          : t("githubWorkspace.messages.statusFailed"),
-      );
-    } finally {
-      if (showLoading) {
-        setAction(null);
-      }
-      setIsLoading(false);
-    }
-  }
-
-  async function loadProjectsAndCandidate(
-    projectId?: number | null,
-    refresh = false,
-  ) {
-    try {
-      setAction(refresh ? "detect" : "projects");
-      const nextProjects = await getProjects();
-      setProjects(nextProjects);
-      const nextProjectId =
-        projectId ?? selectedProjectId ?? nextProjects[0]?.id ?? null;
-      setSelectedProjectId(nextProjectId);
-
-      if (nextProjectId) {
-        const candidate = await getProjectGitHubRepositoryLink(nextProjectId, {
-          refresh,
-        });
-        const nextSelectedProject =
-          nextProjects.find((project) => project.id === nextProjectId) ?? null;
-        setRepoCandidate(candidate);
-        setRepoMessage(
-          candidate.linked
-            ? t("githubWorkspace.messages.repositoryLinked", {
-                name: candidate.linked.fullName,
-              })
-            : candidate.detectedFullName
-              ? t("githubWorkspace.messages.repositoryDetected", {
-                  name: candidate.detectedFullName,
-                })
-              : t("githubWorkspace.messages.repositoryNotDetected"),
-        );
-        setManualOwner(candidate.detectedOwner ?? status?.login ?? "");
-        setManualRepo(
-          candidate.detectedRepo ??
-            slugifyRepositoryName(nextSelectedProject?.name),
-        );
-      } else {
-        setRepoCandidate(null);
-        setRepoMessage(t("githubWorkspace.messages.addProjectFirst"));
-      }
-    } catch (requestError) {
-      setRepoMessage(
-        requestError instanceof Error
-          ? requestError.message
-          : t("githubWorkspace.messages.repositoryLoadFailed"),
-      );
-    } finally {
-      setAction(null);
-    }
-  }
-
-  async function connectGitHub() {
-    try {
-      setAction("connect");
-      setAuthMessage(null);
-      const auth = await startGitHubDeviceAuth();
-      setPairing(auth);
-      setAuthMessage(t("githubWorkspace.messages.pairingCreated"));
-    } catch (requestError) {
-      setAuthMessage(
-        requestError instanceof Error
-          ? requestError.message
-          : t("githubWorkspace.messages.pairingFailed"),
-      );
-    } finally {
-      setAction(null);
-    }
-  }
-
-  async function pollGitHubAuth(sessionId = pairing?.sessionId) {
-    if (!sessionId) {
-      return;
-    }
-
-    try {
-      setAction("poll");
-      const result = await pollGitHubDeviceAuth(sessionId);
-
-      if (result.state === "connected") {
-        setStatus(result.status);
-        setPairing(null);
-        setAuthMessage(t("githubWorkspace.messages.accountConnected"));
-        void loadProjectsAndCandidate(selectedProjectId, false);
-        return;
-      }
-
-      if (result.state === "pending") {
-        setAuthMessage(t("githubWorkspace.messages.pairingPending"));
-        return;
-      }
-
-      if (result.state === "slow_down") {
-        setPairing((current) =>
-          current
-            ? {
-                ...current,
-                interval: result.interval ?? current.interval + 5,
-              }
-            : current,
-        );
-        setAuthMessage(t("githubWorkspace.messages.pairingSlowDown"));
-        return;
-      }
-
-      if (result.state === "expired") {
-        setPairing(null);
-        setAuthMessage(t("githubWorkspace.messages.pairingExpired"));
-        return;
-      }
-
-      if (result.state === "denied") {
-        setPairing(null);
-        setAuthMessage(t("githubWorkspace.messages.pairingDenied"));
-        return;
-      }
-
-      setAuthMessage(t("githubWorkspace.messages.pairingFailed"));
-    } catch (requestError) {
-      setAuthMessage(
-        requestError instanceof Error
-          ? requestError.message
-          : t("githubWorkspace.messages.pairingPollFailed"),
-      );
-    } finally {
-      setAction(null);
-    }
-  }
-
-  async function openGitHubUrl(url: string | null | undefined) {
-    if (!url) {
-      return;
-    }
-
-    const didOpen = await window.contextforge?.openExternalUrl?.(url);
-
-    if (didOpen === false) {
-      setAuthMessage(t("githubWorkspace.messages.externalUrlBlocked"));
-    }
+      const opened = await (pairing ? auth.openDevice(pairing.sessionId) : auth.openProfile());
+      setAuthFeedback(opened ? null : "openFailed");
+    } catch { setAuthFeedback("openFailed"); }
   }
 
   async function copyGitHubCode() {
-    if (!pairing?.userCode) {
-      return;
-    }
-
-    await navigator.clipboard.writeText(pairing.userCode);
-    setAuthMessage(t("githubWorkspace.messages.pairingCodeCopied"));
-  }
-
-  async function signOutFromGitHub() {
+    if (!pairing) return;
     try {
-      setAction("sign-out");
-      const nextStatus = await signOutGitHub();
-      setStatus(nextStatus);
-      setPairing(null);
-      setAuthMessage(t("githubWorkspace.messages.accountDisconnected"));
-      void loadProjectsAndCandidate(selectedProjectId, false);
-    } catch (requestError) {
-      setAuthMessage(
-        requestError instanceof Error
-          ? requestError.message
-          : t("githubWorkspace.messages.signOutFailed"),
-      );
-    } finally {
-      setAction(null);
-    }
+      await navigator.clipboard.writeText(pairing.userCode);
+      setAuthFeedback("copied");
+    } catch { setAuthFeedback("clipboardFailed"); }
   }
 
-  async function initializeSelectedProjectGit() {
-    if (!selectedProjectId) {
-      return;
-    }
+  useEffect(() => setAuthFeedback(null), [authState, pairing?.note]);
 
-    try {
-      setAction("git-init");
-      const candidate = await initializeProjectGitRepository(selectedProjectId);
-      setRepoCandidate(candidate);
-      setRepoMessage(
-        candidate.isGitRepo
-          ? t("githubWorkspace.messages.gitInitialized")
-          : candidate.message,
-      );
-    } catch (requestError) {
-      setRepoMessage(
-        requestError instanceof Error
-          ? requestError.message
-          : t("githubWorkspace.messages.gitInitializeFailed"),
-      );
-    } finally {
-      setAction(null);
-    }
-  }
+  if (auth.state === null) return <GitHubWorkspaceSkeleton />;
 
-  async function setupSelectedProjectRemote() {
-    if (!selectedProjectId || !canSetupRemote) {
-      return;
-    }
-
-    try {
-      setAction("set-remote");
-      const candidate = await setProjectGitHubOriginRemote(selectedProjectId, {
-        owner: suggestedOwner,
-        repo: suggestedRepo,
-        overwrite: hasAnyRemote,
-        initIfMissing: true,
-      });
-      setRepoCandidate(candidate);
-      setRepoMessage(
-        candidate.detectedFullName
-          ? t("githubWorkspace.messages.remoteSet", {
-              name: candidate.detectedFullName,
-            })
-          : t("githubWorkspace.messages.remoteUpdated"),
-      );
-      if (candidate.detectedOwner) {
-        setManualOwner(candidate.detectedOwner);
-      }
-      if (candidate.detectedRepo) {
-        setManualRepo(candidate.detectedRepo);
-      }
-    } catch (requestError) {
-      setRepoMessage(
-        requestError instanceof Error
-          ? requestError.message
-          : t("githubWorkspace.messages.remoteSetFailed"),
-      );
-    } finally {
-      setAction(null);
-    }
-  }
-
-  async function copyRemoteCommands() {
-    if (!remoteCommands) {
-      return;
-    }
-
-    await navigator.clipboard.writeText(remoteCommands);
-    setRepoMessage(t("githubWorkspace.messages.commandsCopied"));
-  }
-
-  async function linkDetectedRepository() {
-    if (!selectedProjectId) {
-      return;
-    }
-
-    try {
-      setAction("link");
-      const result = await linkProjectGitHubRepository(selectedProjectId, {
-        source: "remote-origin",
-      });
-      setRepoCandidate(result.candidate);
-      setRepoMessage(
-        t("githubWorkspace.messages.repositoryLinked", {
-          name: result.link.fullName,
-        }),
-      );
-    } catch (requestError) {
-      setRepoMessage(
-        requestError instanceof Error
-          ? requestError.message
-          : t("githubWorkspace.messages.repositoryLinkFailed"),
-      );
-    } finally {
-      setAction(null);
-    }
-  }
-
-  async function linkManualRepository() {
-    if (!selectedProjectId) {
-      return;
-    }
-
-    try {
-      setAction("manual-link");
-      const result = await linkProjectGitHubRepository(selectedProjectId, {
-        owner: manualOwner,
-        repo: manualRepo,
-        source: "manual",
-      });
-      setRepoCandidate(result.candidate);
-      setRepoMessage(
-        t("githubWorkspace.messages.repositoryLinked", {
-          name: result.link.fullName,
-        }),
-      );
-    } catch (requestError) {
-      setRepoMessage(
-        requestError instanceof Error
-          ? requestError.message
-          : t("githubWorkspace.messages.repositoryManualLinkFailed"),
-      );
-    } finally {
-      setAction(null);
-    }
-  }
-
-  async function unlinkRepository() {
-    if (!selectedProjectId) {
-      return;
-    }
-
-    try {
-      setAction("unlink");
-      const candidate = await unlinkProjectGitHubRepository(selectedProjectId);
-      setRepoCandidate(candidate);
-      setRepoMessage(t("githubWorkspace.messages.repositoryUnlinked"));
-    } catch (requestError) {
-      setRepoMessage(
-        requestError instanceof Error
-          ? requestError.message
-          : t("githubWorkspace.messages.repositoryUnlinkFailed"),
-      );
-    } finally {
-      setAction(null);
-    }
-  }
-
-  async function loadGitHubIssues() {
-    if (!selectedProjectId || !linkedRepository) {
-      setIssuesResult(null);
-      setSelectedIssue(null);
-      setIssueMessage(t("githubWorkspace.messages.linkBeforeIssues"));
-      return;
-    }
-
-    try {
-      setAction("issues");
-      setIssueMessage(null);
-      const result = await getProjectGitHubIssues(selectedProjectId, {
-        state: issueState,
-        search: issueSearch,
-        labels: issueLabels,
-        perPage: 30,
-      });
-      setIssuesResult(result);
-      setIssueMessage(
-        t("githubWorkspace.messages.issuesLoaded", { count: result.total }),
-      );
-      setSelectedIssue((currentIssue) => {
-        if (
-          currentIssue &&
-          result.issues.some((issue) => issue.number === currentIssue.number)
-        ) {
-          return currentIssue;
-        }
-
-        return result.issues[0] ?? null;
-      });
-    } catch (requestError) {
-      setIssuesResult(null);
-      setSelectedIssue(null);
-      setIssueMessage(
-        requestError instanceof Error
-          ? requestError.message
-          : t("githubWorkspace.messages.issuesLoadFailed"),
-      );
-    } finally {
-      setAction(null);
-    }
-  }
-
-  async function createTaskPackFromSelectedIssue() {
-    if (
-      !selectedProjectId ||
-      !selectedProject ||
-      !linkedRepository ||
-      !selectedIssue
-    ) {
-      setIssueMessage(t("githubWorkspace.messages.selectIssueFirst"));
-      return;
-    }
-
-    try {
-      setAction("issue-task-pack");
-      setIssueMessage(
-        t("githubWorkspace.messages.packageCreating", {
-          number: selectedIssue.number,
-        }),
-      );
-
-      const rawTask = buildIssueTaskText({
-        issue: selectedIssue,
-        repositoryFullName: linkedRepository.fullName,
-        repositoryUrl: linkedRepository.htmlUrl,
-      });
-
-      const taskPack = await createTaskPack({
-        projectId: selectedProjectId,
-        rawTask,
-        taskType: inferTaskTypeFromIssue(selectedIssue),
-        targetTool: "codex",
-        githubIssueSource: buildIssueSource({
-          issue: selectedIssue,
-          repositoryFullName: linkedRepository.fullName,
-          repositoryUrl: linkedRepository.htmlUrl,
-        }),
-      });
-
-      setCreatedIssueTaskPack(taskPack);
-      onTaskPackCreated?.(taskPack);
-      setIssueMessage(
-        t("githubWorkspace.messages.packageCreated", {
-          id: taskPack.id,
-          number: selectedIssue.number,
-        }),
-      );
-    } catch (requestError) {
-      setIssueMessage(
-        requestError instanceof Error
-          ? requestError.message
-          : t("githubWorkspace.messages.packageCreateFailed"),
-      );
-    } finally {
-      setAction(null);
-    }
-  }
-
-  function handleProjectChange(value: string) {
-    const nextProjectId = Number(value);
-    setSelectedProjectId(
-      Number.isInteger(nextProjectId) ? nextProjectId : null,
-    );
-    void loadProjectsAndCandidate(
-      Number.isInteger(nextProjectId) ? nextProjectId : null,
-      false,
-    );
-  }
-
-  useEffect(() => {
-    void refreshGitHubStatus(false);
-    void loadProjectsAndCandidate(null, false);
-  }, []);
-
-  useEffect(() => {
-    if (!connected || !selectedProjectId || !linkedRepository) {
-      setIssuesResult(null);
-      setSelectedIssue(null);
-      return;
-    }
-
-    void loadGitHubIssues();
-  }, [connected, selectedProjectId, linkedRepository?.fullName, issueState]);
-
-  useEffect(() => {
-    if (!pairing || connected) {
-      return;
-    }
-
-    const expiresAt = new Date(pairing.expiresAt).getTime();
-    if (Number.isFinite(expiresAt) && Date.now() >= expiresAt) {
-      setPairing(null);
-      setAuthMessage(t("githubWorkspace.messages.pairingExpired"));
-      return;
-    }
-
-    const timer = window.setTimeout(
-      () => {
-        void pollGitHubAuth(pairing.sessionId);
-      },
-      Math.max(pairing.interval, 1) * 1000,
-    );
-
-    return () => window.clearTimeout(timer);
-  }, [pairing, connected]);
-
-  if (isLoading && status === null) {
-    return <GitHubWorkspaceSkeleton />;
-  }
-
-  const accountValue = connected
-    ? `@${status?.login ?? t("githubWorkspace.summary.connected")}`
-    : configured
-      ? t("githubWorkspace.summary.ready")
-      : t("githubWorkspace.summary.setup");
+  const accountValue = status ? `@${status.login}` : t(authSummary);
   const repositoryFullValue =
     linkedRepository?.fullName ??
-    repoCandidate?.detectedFullName ??
+    detectedFullName ??
     selectedProject?.name ??
     t("githubWorkspace.summary.notSelected");
   const repositoryValue =
     linkedRepository?.repo ??
-    repoCandidate?.detectedRepo ??
+    originRepository?.repo ??
     selectedProject?.name ??
     t("githubWorkspace.summary.notSelected");
-  const issueValue = linkedRepository
-    ? String(issuesResult?.total ?? "—")
+  const issueValue = issuesAvailable && linkedRepository
+    ? String(issuesResult?.issues.length ?? "—")
     : "—";
 
   const repositoryStepComplete = Boolean(selectedProjectId);
-  const remoteStepComplete = Boolean(repoCandidate?.detectedFullName);
+  const remoteStepComplete = Boolean(detectedFullName);
   const linkStepComplete = Boolean(linkedRepository);
 
   return (
@@ -1193,7 +566,7 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
           <span className="flex items-center justify-center gap-2 text-sm font-medium">
             {tab.icon}
             <span>{tab.label}</span>
-            {tab.id === "issues" && issuesResult?.total ? (
+            {tab.id === "issues" && issuesResult?.issues.length ? (
               <span
                 className={[
                   "rounded-full px-2 py-0.5 text-[10px]",
@@ -1202,7 +575,7 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                     : "bg-white/[0.055] text-neutral-500",
                 ].join(" ")}
               >
-                {issuesResult.total}
+                {issuesResult.issues.length}
               </span>
             ) : null}
           </span>
@@ -1248,10 +621,10 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                       <Button
                         type="button"
                         variant="secondary"
-                        onClick={() => refreshGitHubStatus(true)}
-                        disabled={Boolean(action)}
+                        onClick={() => { setAuthFeedback(null); void auth.refresh(); }}
+                        disabled={authBusy || Boolean(pairing)}
                       >
-                        {action === "refresh" ? (
+                        {auth.action === "refresh" ? (
                           <Loader2 size={15} className="animate-spin" />
                         ) : (
                           <RefreshCw size={15} />
@@ -1263,27 +636,27 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                         <Button
                           type="button"
                           variant="primary"
-                          onClick={connectGitHub}
-                          disabled={Boolean(action) || !configured}
+                          onClick={() => void auth.connect()}
+                          disabled={!canConnect}
                           className="disabled:pointer-events-none disabled:opacity-45"
                         >
-                          {action === "connect" ? (
+                          {auth.action === "connect" ? (
                             <Loader2 size={15} className="animate-spin" />
                           ) : (
                             <Github size={15} />
                           )}
                           {t("githubWorkspace.common.connect")}
                         </Button>
-                      ) : status?.htmlUrl ? (
+                      ) : (
                         <Button
                           type="button"
                           variant="secondary"
-                          onClick={() => openGitHubUrl(status.htmlUrl)}
+                          onClick={() => void openAuthLink()}
                         >
                           <ExternalLink size={15} />
                           {t("githubWorkspace.common.openProfile")}
                         </Button>
-                      ) : null}
+                      )}
                     </div>
                   </div>
 
@@ -1336,21 +709,15 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                         <span className="grid size-9 place-items-center rounded-xl border border-neutral-800 bg-neutral-950 text-neutral-400">
                           <CircleDot size={16} />
                         </span>
-                        <StatusPill tone={linkedRepository ? "success" : "neutral"}>
-                          {linkedRepository
-                            ? t("githubWorkspace.status.available")
-                            : t("githubWorkspace.status.waiting")}
+                        <StatusPill tone="neutral">
+                          {t("githubWorkspace.repositoryState.issuesUnavailableTitle")}
                         </StatusPill>
                       </div>
                       <p className="mt-4 text-sm font-semibold text-white">
                         {t("githubWorkspace.overview.issuesCard")}
                       </p>
                       <p className="mt-1 text-xs leading-5 text-neutral-500">
-                        {linkedRepository
-                          ? t("githubWorkspace.overview.issuesCardReady", {
-                              count: issuesResult?.total ?? 0,
-                            })
-                          : t("githubWorkspace.overview.issuesCardEmpty")}
+                        {t("githubWorkspace.repositoryState.issuesUnavailable")}
                       </p>
                     </div>
                   </div>
@@ -1367,57 +734,36 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                     </span>
                     <StatusPill
                       tone={
-                        connected && linkedRepository
+                        linkedRepository && issuesAvailable
                           ? "success"
-                          : configured
+                          : canConnect || pairing
                             ? "neutral"
                             : "warning"
                       }
                     >
-                      {connected && linkedRepository
+                      {linkedRepository && issuesAvailable
                         ? t("githubWorkspace.overview.ready")
                         : t("githubWorkspace.overview.nextAction")}
                     </StatusPill>
                   </div>
                   <h2 className="mt-5 text-xl font-semibold tracking-[-0.035em] text-white">
-                    {!connected
-                      ? t("githubWorkspace.overview.nextConnectTitle")
-                      : !linkedRepository
-                        ? t("githubWorkspace.overview.nextLinkTitle")
-                        : t("githubWorkspace.overview.nextIssueTitle")}
+                    {t(linkedRepository && issuesAvailable ? "githubWorkspace.overview.nextIssueTitle" : "githubWorkspace.overview.nextLinkTitle")}
                   </h2>
                   <p className="mt-2 text-sm leading-6 text-neutral-500">
-                    {!connected
-                      ? t("githubWorkspace.overview.nextConnectDescription")
-                      : !linkedRepository
-                        ? t("githubWorkspace.overview.nextLinkDescription")
-                        : t("githubWorkspace.overview.nextIssueDescription")}
+                    {t(linkedRepository && issuesAvailable ? "githubWorkspace.overview.nextIssueDescription" : "githubWorkspace.overview.nextLinkDescription")}
                   </p>
                   <Button
                     type="button"
                     variant="primary"
                     className="mt-5 w-full"
-                    onClick={() => {
-                      if (!connected) {
-                        void connectGitHub();
-                        return;
-                      }
-                      setActiveTab(linkedRepository ? "issues" : "repository");
-                    }}
-                    disabled={!configured || Boolean(action)}
+                    onClick={() => setActiveTab(issuesAvailable && linkedRepository ? "issues" : "repository")}
                   >
-                    {!connected ? (
-                      <Github size={15} />
-                    ) : linkedRepository ? (
+                    {linkedRepository && issuesAvailable ? (
                       <CircleDot size={15} />
                     ) : (
                       <Link2 size={15} />
                     )}
-                    {!connected
-                      ? t("githubWorkspace.common.connect")
-                      : linkedRepository
-                        ? t("githubWorkspace.common.openIssues")
-                        : t("githubWorkspace.common.openRepository")}
+                    {t(linkedRepository && issuesAvailable ? "githubWorkspace.common.openIssues" : "githubWorkspace.common.openRepository")}
                   </Button>
                 </aside>
               </div>
@@ -1430,11 +776,12 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -3 }}
                     transition={CONTENT_TRANSITION}
+                    role="status"
                     className={[
                       "flex min-h-11 items-center gap-2 rounded-xl border px-3 py-2 text-xs",
                       connected
                         ? "border-emerald-400/15 bg-emerald-400/[0.035] text-emerald-100/80"
-                        : configured
+                        : canConnect || pairing
                           ? "border-neutral-900 bg-black/30 text-neutral-500"
                           : "border-amber-400/15 bg-amber-400/[0.035] text-amber-100/80",
                     ].join(" ")}
@@ -1446,12 +793,12 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                         <Github size={14} />
                       )}
                     </span>
-                    <p className="min-w-0 truncate">{authMessage}</p>
+                    <p className="min-w-0">{authMessage}</p>
                   </motion.div>
                 ) : null}
               </AnimatePresence>
 
-              {!configured ? (
+              {authState === "missing_configuration" ? (
                 <Notice
                   tone="warning"
                   icon={<AlertTriangle size={15} />}
@@ -1464,7 +811,7 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                 </Notice>
               ) : null}
 
-              {isPairing && pairing ? (
+              {pairing ? (
                 <article className="cf-card p-5">
                   <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
                     <div>
@@ -1477,7 +824,6 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                       <p className="mt-2 text-xs leading-5 text-neutral-500">
                         {t("githubWorkspace.overview.pairingDescription", {
                           expires: expiresAtLabel,
-                          interval: pairing.interval,
                         })}
                       </p>
                     </div>
@@ -1489,7 +835,7 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                       <Button
                         type="button"
                         variant="primary"
-                        onClick={() => openGitHubUrl(pairing.verificationUri)}
+                        onClick={() => void openAuthLink()}
                       >
                         <ExternalLink size={15} />
                         {t("githubWorkspace.common.openGitHub")}
@@ -1497,15 +843,19 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                       <Button
                         type="button"
                         variant="secondary"
-                        onClick={() => pollGitHubAuth(pairing.sessionId)}
-                        disabled={action === "poll"}
+                        onClick={() => void auth.poll(pairing.sessionId)}
+                        disabled={authBusy}
                       >
-                        {action === "poll" ? (
+                        {auth.action === "poll" ? (
                           <Loader2 size={15} className="animate-spin" />
                         ) : (
                           <RefreshCw size={15} />
                         )}
                         {t("githubWorkspace.common.checkNow")}
+                      </Button>
+                      <Button type="button" variant="secondary" disabled={auth.action === "cancel"}
+                        onClick={() => void auth.cancel(pairing.sessionId)}>
+                        {t("githubWorkspace.auth.cancel")}
                       </Button>
                     </div>
                   </div>
@@ -1574,10 +924,10 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                     <Button
                       type="button"
                       variant="secondary"
-                      onClick={() => loadProjectsAndCandidate(selectedProjectId, false)}
-                      disabled={Boolean(action)}
+                      onClick={() => void repository.reload()}
+                      disabled={repositoryBusy}
                     >
-                      {action === "projects" ? (
+                      {repositoryAction === "projects" ? (
                         <Loader2 size={15} className="animate-spin" />
                       ) : (
                         <RefreshCw size={15} />
@@ -1587,10 +937,10 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                     <Button
                       type="button"
                       variant="secondary"
-                      onClick={() => loadProjectsAndCandidate(selectedProjectId, true)}
-                      disabled={Boolean(action) || !selectedProjectId}
+                      onClick={() => void repository.run({ action: "inspect" })}
+                      disabled={repositoryBusy || !selectedProjectId}
                     >
-                      {action === "detect" ? (
+                      {repositoryAction === "inspect" ? (
                         <Loader2 size={15} className="animate-spin" />
                       ) : (
                         <GitBranch size={15} />
@@ -1647,9 +997,9 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                       <CustomSelect
                         value={selectedProjectId ? String(selectedProjectId) : ""}
                         options={projectOptions}
-                        onChange={handleProjectChange}
+                        onChange={value => repository.select(value ? Number(value) : null)}
                         placeholder={t("githubWorkspace.repository.chooseProjectPlaceholder")}
-                        disabled={projects.length === 0 || Boolean(action)}
+                        disabled={projects.length === 0}
                       />
                     </div>
                     <p className="mt-2 text-xs leading-5 text-neutral-600">
@@ -1658,12 +1008,12 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                     <div className="mt-4 grid gap-3 md:grid-cols-2">
                       <SmallMeta
                         label={t("githubWorkspace.repository.currentBranch")}
-                        value={repoCandidate?.currentBranch ?? t("githubWorkspace.common.unknown")}
+                        value={branchLabel}
                         icon={<GitBranch size={13} />}
                       />
                       <SmallMeta
                         label={t("githubWorkspace.repository.originRemote")}
-                        value={repoCandidate?.remoteUrl ?? t("githubWorkspace.repository.noRemote")}
+                        value={originLabel}
                         icon={<Link2 size={13} />}
                       />
                     </div>
@@ -1671,28 +1021,14 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
 
                   {repoMessage ? (
                     <Notice
-                      tone={linkedRepository || repoCandidate?.detectedFullName ? "success" : "neutral"}
+                      tone={repository.failure ? "warning" : linkedRepository && !repositoryBusy ? "success" : "neutral"}
                       icon={linkedRepository ? <CheckCircle2 size={15} /> : <GitBranch size={15} />}
                     >
                       {repoMessage}
                     </Notice>
                   ) : null}
 
-                  {repoCandidate?.warnings.length ? (
-                    <Notice
-                      tone="warning"
-                      icon={<AlertTriangle size={15} />}
-                      title={t("githubWorkspace.repository.warningsTitle")}
-                    >
-                      <ul className="list-disc space-y-1 pl-5">
-                        {repoCandidate.warnings.map((warning) => (
-                          <li key={warning}>{warning}</li>
-                        ))}
-                      </ul>
-                    </Notice>
-                  ) : null}
-
-                  {showQuickGitSetup ? (
+                  {showManualLink ? (
                     <article className="cf-card p-5">
                       <div className="flex items-start justify-between gap-4">
                         <div className="flex items-start gap-3">
@@ -1701,13 +1037,13 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                           </span>
                           <div>
                             <p className="cf-tech-label text-[10px] uppercase text-neutral-600">
-                              {t("githubWorkspace.repository.quickSetupEyebrow")}
+                              {t("githubWorkspace.repository.manualFallback")}
                             </p>
                             <h3 className="mt-1 text-lg font-semibold text-white">
-                              {t("githubWorkspace.repository.quickSetupTitle")}
+                              {t("githubWorkspace.repositoryState.manualTitle")}
                             </h3>
                             <p className="mt-2 max-w-2xl text-sm leading-6 text-neutral-500">
-                              {t("githubWorkspace.repository.quickSetupDescription")}
+                              {t("githubWorkspace.repositoryState.manualDescription")}
                             </p>
                           </div>
                         </div>
@@ -1721,6 +1057,8 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                           <input
                             value={manualOwner}
                             onChange={(event) => setManualOwner(event.target.value)}
+                            aria-label={t("githubWorkspace.repository.owner")}
+                            maxLength={39}
                             placeholder="owner"
                             className="mt-2 w-full rounded-xl border border-neutral-800 bg-neutral-950 px-3 py-2.5 text-sm text-white outline-none transition placeholder:text-neutral-700 focus:border-white/25"
                           />
@@ -1732,6 +1070,8 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                           <input
                             value={manualRepo}
                             onChange={(event) => setManualRepo(event.target.value)}
+                            aria-label={t("githubWorkspace.repository.repositoryName")}
+                            maxLength={104}
                             placeholder="repository"
                             className="mt-2 w-full rounded-xl border border-neutral-800 bg-neutral-950 px-3 py-2.5 text-sm text-white outline-none transition placeholder:text-neutral-700 focus:border-white/25"
                           />
@@ -1739,63 +1079,16 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                       </div>
 
                       <div className="mt-4 flex flex-wrap gap-2">
-                        {!repoCandidate?.isGitRepo ? (
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            onClick={initializeSelectedProjectGit}
-                            disabled={Boolean(action) || !selectedProjectId}
-                          >
-                            {action === "git-init" ? (
-                              <Loader2 size={15} className="animate-spin" />
-                            ) : (
-                              <GitBranch size={15} />
-                            )}
-                            {t("githubWorkspace.repository.initGit")}
-                          </Button>
-                        ) : null}
-                        <Button
-                          type="button"
-                          variant="primary"
-                          onClick={setupSelectedProjectRemote}
-                          disabled={Boolean(action) || !canSetupRemote}
-                          className="disabled:pointer-events-none disabled:opacity-45"
-                        >
-                          {action === "set-remote" ? (
-                            <Loader2 size={15} className="animate-spin" />
-                          ) : (
-                            <Link2 size={15} />
-                          )}
-                          {hasAnyRemote
-                            ? t("githubWorkspace.repository.updateRemote")
-                            : t("githubWorkspace.repository.setRemote")}
+                        <Button type="button" variant="secondary" disabled>
+                          <GitBranch size={15} />
+                          {t("githubWorkspace.repository.initGit")}
                         </Button>
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          onClick={copyRemoteCommands}
-                          disabled={!remoteCommands}
-                        >
-                          <Copy size={15} />
-                          {t("githubWorkspace.repository.copyCommands")}
+                        <Button type="button" variant="secondary" disabled>
+                          <Link2 size={15} />
+                          {t("githubWorkspace.repository.setRemote")}
                         </Button>
-                        {createRepositoryUrl ? (
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            onClick={() => openGitHubUrl(createRepositoryUrl)}
-                          >
-                            <ExternalLink size={15} />
-                            {t("githubWorkspace.repository.createOnGitHub")}
-                          </Button>
-                        ) : null}
                       </div>
-
-                      {remoteCommands ? (
-                        <pre className="mt-4 overflow-x-auto rounded-xl border border-neutral-900 bg-black/45 p-3 text-xs leading-5 text-neutral-400">
-                          {remoteCommands}
-                        </pre>
-                      ) : null}
+                      <p className="mt-3 text-xs leading-5 text-neutral-500">{t("githubWorkspace.repositoryState.gitWriteUnavailable")}</p>
                     </article>
                   ) : null}
                 </div>
@@ -1806,7 +1099,7 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                     <StatusPill tone={linkedRepository ? "success" : "neutral"}>
                       {linkedRepository
                         ? t("githubWorkspace.status.linked")
-                        : repoCandidate?.detectedFullName
+                        : detectedFullName
                           ? t("githubWorkspace.status.detected")
                           : t("githubWorkspace.status.notLinked")}
                     </StatusPill>
@@ -1816,13 +1109,13 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                   </p>
                   <h3 className="mt-2 break-words text-xl font-semibold text-white">
                     {repoCandidate?.linked?.fullName ??
-                      repoCandidate?.detectedFullName ??
+                      detectedFullName ??
                       t("githubWorkspace.repository.noRepository")}
                   </h3>
                   <p className="mt-2 text-sm leading-6 text-neutral-500">
                     {repoCandidate?.linked
                       ? t("githubWorkspace.repository.linkedDescription")
-                      : repoCandidate?.detectedFullName
+                      : detectedFullName
                         ? t("githubWorkspace.repository.detectedDescription")
                         : t("githubWorkspace.repository.emptyDescription")}
                   </p>
@@ -1832,11 +1125,11 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                       <Button
                         type="button"
                         variant="primary"
-                        onClick={linkDetectedRepository}
-                        disabled={Boolean(action) || !repoCandidate?.canLink}
+                        onClick={() => void repository.run({ action: "link_origin" })}
+                        disabled={repositoryBusy || !originRepository}
                         className="disabled:pointer-events-none disabled:opacity-45"
                       >
-                        {action === "link" ? (
+                        {repositoryAction === "link_origin" ? (
                           <Loader2 size={15} className="animate-spin" />
                         ) : (
                           <Link2 size={15} />
@@ -1848,10 +1141,10 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                         <Button
                           type="button"
                           variant="secondary"
-                          onClick={() => loadProjectsAndCandidate(selectedProjectId, true)}
-                          disabled={Boolean(action)}
+                          onClick={() => void repository.run({ action: "refresh" })}
+                          disabled={repositoryBusy}
                         >
-                          {action === "detect" ? (
+                          {repositoryAction === "refresh" ? (
                             <Loader2 size={15} className="animate-spin" />
                           ) : (
                             <RefreshCw size={15} />
@@ -1861,10 +1154,10 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                         <Button
                           type="button"
                           variant="secondary"
-                          onClick={unlinkRepository}
-                          disabled={Boolean(action)}
+                          onClick={() => void repository.run({ action: "unlink" })}
+                          disabled={repositoryBusy}
                         >
-                          {action === "unlink" ? (
+                          {repositoryAction === "unlink" ? (
                             <Loader2 size={15} className="animate-spin" />
                           ) : (
                             <Unlink2 size={15} />
@@ -1874,17 +1167,9 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                       </>
                     )}
 
-                    {(repoCandidate?.linked?.htmlUrl ?? repoCandidate?.detectedHtmlUrl) ? (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        onClick={() =>
-                          openGitHubUrl(
-                            repoCandidate?.linked?.htmlUrl ??
-                              repoCandidate?.detectedHtmlUrl,
-                          )
-                        }
-                      >
+                    {linkedRepository ? (
+                      <Button type="button" variant="secondary" disabled={repositoryBusy}
+                        onClick={() => void repository.run({ action: "open" })}>
                         <ExternalLink size={15} />
                         {t("githubWorkspace.common.openRepository")}
                       </Button>
@@ -1898,7 +1183,7 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                     />
                     <SmallMeta
                       label={t("githubWorkspace.repository.visibility")}
-                      value={repoCandidate?.linked?.visibility ?? t("githubWorkspace.status.notLinked")}
+                      value={linkedRepository ? t("githubWorkspace.repositoryState.public") : t("githubWorkspace.status.notLinked")}
                     />
                     <SmallMeta
                       label={t("githubWorkspace.repository.language")}
@@ -1910,7 +1195,7 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                     />
                   </div>
 
-                  {!repoCandidate?.linked ? (
+                  {showManualLink ? (
                     <div className="mt-5 rounded-2xl border border-neutral-900 bg-black/35 p-4">
                       <p className="cf-tech-label text-[10px] uppercase text-neutral-600">
                         {t("githubWorkspace.repository.manualFallback")}
@@ -1921,16 +1206,15 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                       <Button
                         type="button"
                         variant="secondary"
-                        onClick={linkManualRepository}
+                        onClick={() => void repository.run({ action: "link_manual", owner: manualOwner.trim(), repo: manualRepo.trim() })}
                         disabled={
-                          Boolean(action) ||
-                          !connected ||
+                          repositoryBusy || !repoCandidate ||
                           !manualOwner.trim() ||
                           !manualRepo.trim()
                         }
                         className="mt-3 disabled:pointer-events-none disabled:opacity-45"
                       >
-                        {action === "manual-link" ? (
+                        {repositoryAction === "link_manual" ? (
                           <Loader2 size={15} className="animate-spin" />
                         ) : (
                           <Link2 size={15} />
@@ -1946,16 +1230,27 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
 
           {activeTab === "issues" ? (
             <>
-              {!linkedRepository ? (
+              {projects.length > 0 && (
+                <article className="cf-card flex flex-wrap items-center justify-between gap-3 p-4">
+                  <h3 className="text-sm font-semibold text-white">{t("githubWorkspace.repository.chooseProject")}</h3>
+                  <CustomSelect className="max-w-xs" value={selectedProjectId ? String(selectedProjectId) : ""}
+                    options={projectOptions} onChange={value => repository.select(value ? Number(value) : null)}
+                    placeholder={t("githubWorkspace.repository.chooseProjectPlaceholder")} />
+                </article>
+              )}
+              {!issuesAvailable || !linkedRepository ? (
                 <article className="cf-card p-8 text-center">
                   <span className="mx-auto grid size-12 place-items-center rounded-2xl border border-neutral-800 bg-neutral-950 text-neutral-400">
                     <CircleDot size={20} />
                   </span>
                   <h2 className="mt-5 text-xl font-semibold text-white">
-                    {t("githubWorkspace.issues.linkRequiredTitle")}
+                    {t(repositoryBusy ? "githubWorkspace.repositoryState.loading" : repository.failure === "access_denied"
+                      ? "githubWorkspace.issues.readRequiredTitle" : issuesAvailable
+                      ? "githubWorkspace.issues.linkRequiredTitle" : "githubWorkspace.repositoryState.issuesUnavailableTitle")}
                   </h2>
                   <p className="mx-auto mt-2 max-w-xl text-sm leading-6 text-neutral-500">
-                    {t("githubWorkspace.issues.linkRequiredDescription")}
+                    {repository.failure === "access_denied" ? t("githubWorkspace.repositoryState.error.access_denied") : repositoryBusy
+                      ? null : t(issuesAvailable ? "githubWorkspace.issues.linkRequiredDescription" : "githubWorkspace.issues.error.unavailable")}
                   </p>
                   <Button
                     type="button"
@@ -1992,9 +1287,9 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                           type="button"
                           variant="secondary"
                           onClick={loadGitHubIssues}
-                          disabled={Boolean(action)}
+                          disabled={Boolean(issues.action)}
                         >
-                          {action === "issues" ? (
+                          {issues.action === "list" ? (
                             <Loader2 size={15} className="animate-spin" />
                           ) : (
                             <RefreshCw size={15} />
@@ -2004,7 +1299,8 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                         <Button
                           type="button"
                           variant="secondary"
-                          onClick={() => openGitHubUrl(`${linkedRepository.htmlUrl}/issues`)}
+                          onClick={() => void issues.open()}
+                          disabled={Boolean(issues.action)}
                         >
                           <ExternalLink size={15} />
                           {t("githubWorkspace.common.openGitHub")}
@@ -2035,7 +1331,7 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                             icon: <Inbox size={15} />,
                           },
                         ]}
-                        onChange={(value) => setIssueState(value as "open" | "closed" | "all")}
+                        onChange={(value) => setIssueState(value as DesktopGitHubIssueState)}
                       />
                       <label className="relative block">
                         <Search
@@ -2044,6 +1340,7 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                         />
                         <input
                           value={issueSearch}
+                          maxLength={200}
                           onChange={(event) => setIssueSearch(event.target.value)}
                           placeholder={t("githubWorkspace.issues.searchPlaceholder")}
                           className="h-full min-h-11 w-full rounded-xl border border-neutral-800 bg-neutral-950 py-2.5 pl-9 pr-3 text-sm text-white outline-none transition placeholder:text-neutral-700 focus:border-white/25"
@@ -2051,6 +1348,7 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                       </label>
                       <input
                         value={issueLabels}
+                        maxLength={250}
                         onChange={(event) => setIssueLabels(event.target.value)}
                         placeholder={t("githubWorkspace.issues.labelsPlaceholder")}
                         className="min-h-11 rounded-xl border border-neutral-800 bg-neutral-950 px-3 py-2.5 text-sm text-white outline-none transition placeholder:text-neutral-700 focus:border-white/25"
@@ -2059,7 +1357,7 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                         type="button"
                         variant="primary"
                         onClick={loadGitHubIssues}
-                        disabled={Boolean(action)}
+                        disabled={Boolean(issues.action)}
                       >
                         <Search size={15} />
                         {t("githubWorkspace.issues.apply")}
@@ -2067,14 +1365,11 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                     </div>
                   </article>
 
-                  {issueMessage ? (
-                    <Notice
-                      tone={createdIssueTaskPack ? "success" : "neutral"}
-                      icon={createdIssueTaskPack ? <CheckCircle2 size={15} /> : <CircleDot size={15} />}
-                    >
-                      {issueMessage}
+                  {issues.error && (
+                    <Notice tone="warning" icon={<AlertTriangle size={15} />}>
+                      {t(`githubWorkspace.issues.error.${issues.error}`)}
                     </Notice>
-                  ) : null}
+                  )}
 
                   {issuesResult?.issues.length ? (
                     <div className="grid gap-4 xl:grid-cols-[minmax(0,0.95fr)_minmax(380px,0.72fr)]">
@@ -2086,7 +1381,7 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                             </p>
                             <p className="mt-1 text-xs text-neutral-600">
                               {t("githubWorkspace.issues.listCount", {
-                                count: issuesResult?.total ?? 0,
+                                count: issuesResult?.issues.length ?? 0,
                               })}
                             </p>
                           </div>
@@ -2097,14 +1392,15 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
 
                         <div className="max-h-[620px] overflow-y-auto">
                           {issuesResult.issues.map((issue) => {
-                            const isSelected = selectedIssue?.number === issue.number;
+                            const isSelected = selectedIssue?.source.number === issue.source.number;
                             const isOpen = issue.state === "open";
 
                             return (
                               <button
-                                key={issue.number}
+                                key={issue.source.number}
                                 type="button"
-                                onClick={() => setSelectedIssue(issue)}
+                                onClick={() => issues.select(issue.source.number)}
+                                disabled={issues.action === "import"}
                                 className={[
                                   "group flex w-full items-start gap-3 border-b border-neutral-900 px-5 py-4 text-left transition last:border-b-0",
                                   isSelected
@@ -2125,18 +1421,18 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                                     {issue.title}
                                   </p>
                                   <p className="mt-1 text-xs leading-5 text-neutral-600">
-                                    #{issue.number} · {t("githubWorkspace.issues.updated", {
+                                    #{issue.source.number} · {t("githubWorkspace.issues.updated", {
                                       date: formatDateTime(issue.updatedAt, notChecked, dateLocale),
-                                    })} · {issue.author?.login ?? t("githubWorkspace.common.unknown")}
+                                    })} · {issue.author ?? t("githubWorkspace.common.unknown")}
                                   </p>
                                   {issue.labels.length > 0 ? (
                                     <div className="mt-2 flex flex-wrap gap-1.5">
                                       {issue.labels.slice(0, 5).map((label) => (
                                         <span
-                                          key={label.name}
+                                          key={label}
                                           className="rounded-full border border-neutral-800 bg-neutral-950 px-2 py-0.5 text-[10px] text-neutral-500"
                                         >
-                                          {label.name}
+                                          {label}
                                         </span>
                                       ))}
                                     </div>
@@ -2178,7 +1474,7 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                                   {selectedIssue.title}
                                 </h3>
                                 <p className="mt-1 text-sm leading-6 text-neutral-500">
-                                  #{selectedIssue.number} · {selectedIssue.author?.login ?? t("githubWorkspace.common.unknown")}
+                                  #{selectedIssue.source.number} · {selectedIssue.author ?? t("githubWorkspace.common.unknown")}
                                 </p>
                               </div>
                             </div>
@@ -2187,10 +1483,10 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                               <Button
                                 type="button"
                                 variant="primary"
-                                onClick={createTaskPackFromSelectedIssue}
-                                disabled={Boolean(action)}
+                                onClick={issues.importIssue}
+                                disabled={Boolean(issues.action)}
                               >
-                                {action === "issue-task-pack" ? (
+                                {issues.action === "import" ? (
                                   <Loader2 size={15} className="animate-spin" />
                                 ) : (
                                   <ListChecks size={15} />
@@ -2200,7 +1496,8 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                               <Button
                                 type="button"
                                 variant="secondary"
-                                onClick={() => openGitHubUrl(selectedIssue.htmlUrl)}
+                                onClick={() => void issues.open(selectedIssue.source.number)}
+                                disabled={Boolean(issues.action)}
                               >
                                 <ExternalLink size={15} />
                                 {t("githubWorkspace.issues.openIssue")}
@@ -2210,7 +1507,7 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                             <div className="mt-5 grid gap-3 sm:grid-cols-2">
                               <SmallMeta
                                 label={t("githubWorkspace.issues.labels")}
-                                value={selectedIssue.labels.map((label) => label.name).join(", ") || t("githubWorkspace.issues.none")}
+                                value={selectedIssue.labels.join(", ") || t("githubWorkspace.issues.none")}
                               />
                               <SmallMeta
                                 label={t("githubWorkspace.issues.suggestedType")}
@@ -2226,21 +1523,11 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                               />
                             </div>
 
-                            <div className="mt-5 max-h-[320px] overflow-y-auto whitespace-pre-wrap rounded-2xl border border-neutral-900 bg-black/45 p-4 text-sm leading-6 text-neutral-400">
-                              {selectedIssue.body?.trim() || t("githubWorkspace.issues.noBody")}
+                            <div className="mt-5 max-h-[320px] overflow-y-auto whitespace-pre-wrap break-words rounded-2xl border border-neutral-900 bg-black/45 p-4 text-sm leading-6 text-neutral-400">
+                              {selectedIssue.body || t(selectedIssue.bodyStatus === "unavailable"
+                                ? "githubWorkspace.issues.bodyUnavailable" : "githubWorkspace.issues.noBody")}
                             </div>
-
-                            {createdIssueTaskPack ? (
-                              <Notice
-                                tone="success"
-                                icon={<CheckCircle2 size={15} />}
-                                title={t("githubWorkspace.issues.packageReadyTitle", {
-                                  id: createdIssueTaskPack.id,
-                                })}
-                              >
-                                {t("githubWorkspace.issues.packageReadyDescription")}
-                              </Notice>
-                            ) : null}
+                            {selectedIssue.bodyStatus === "limited" && <p className="mt-2 text-xs text-neutral-500">{t("githubWorkspace.issues.bodyLimited")}</p>}
                           </>
                         ) : (
                           <div className="mt-4 rounded-2xl border border-dashed border-neutral-800 bg-black/25 p-8 text-center text-sm leading-6 text-neutral-500">
@@ -2249,31 +1536,31 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                         )}
                       </aside>
                     </div>
-                  ) : (
+                  ) : !issues.error ? (
                     <article className="cf-card p-10 text-center">
                       <span className="mx-auto grid size-12 place-items-center rounded-2xl border border-neutral-800 bg-neutral-950 text-neutral-500">
-                        {action === "issues" && issuesResult === null ? (
+                        {issues.action === "list" && !issuesResult ? (
                           <Loader2 size={19} className="animate-spin" />
                         ) : (
                           <MessageSquareText size={19} />
                         )}
                       </span>
                       <h2 className="mt-5 text-lg font-semibold text-white">
-                        {action === "issues" && issuesResult === null
+                        {issues.action === "list" && !issuesResult
                           ? t("githubWorkspace.common.loading")
-                          : t("githubWorkspace.issues.emptyTitle")}
+                          : t(issuesResult ? "githubWorkspace.issues.emptyTitle" : "githubWorkspace.issues.idleTitle")}
                       </h2>
                       <p className="mx-auto mt-2 max-w-xl text-sm leading-6 text-neutral-500">
-                        {t("githubWorkspace.issues.emptyDescription")}
+                        {issues.action !== "list" && t(issuesResult ? "githubWorkspace.issues.emptyDescription" : "githubWorkspace.issues.idleDescription")}
                       </p>
                       <div className="mt-5 flex flex-wrap justify-center gap-2">
                         <Button
                           type="button"
                           variant="primary"
                           onClick={loadGitHubIssues}
-                          disabled={Boolean(action)}
+                          disabled={Boolean(issues.action)}
                         >
-                          {action === "issues" ? (
+                          {issues.action === "list" ? (
                             <Loader2 size={15} className="animate-spin" />
                           ) : (
                             <RefreshCw size={15} />
@@ -2283,15 +1570,23 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                         <Button
                           type="button"
                           variant="secondary"
-                          onClick={() =>
-                            openGitHubUrl(`${linkedRepository.htmlUrl}/issues`)
-                          }
+                          onClick={() => void issues.open()}
+                          disabled={Boolean(issues.action)}
                         >
                           <ExternalLink size={15} />
                           {t("githubWorkspace.common.openGitHub")}
                         </Button>
                       </div>
                     </article>
+                  ) : null}
+                  {issuesResult && (issuesResult.number > 1 || issuesResult.hasNext) && (
+                    <div className="flex items-center justify-end gap-3">
+                      <Button type="button" variant="secondary" disabled={Boolean(issues.action) || issuesResult.number === 1}
+                        onClick={() => issues.load(issueState, issuesResult.number - 1, issueSearch, issueLabels)}>{t("githubWorkspace.issues.previousPage")}</Button>
+                      <span className="text-xs text-neutral-400">{t("githubWorkspace.issues.page", { count: issuesResult.number })}</span>
+                      <Button type="button" variant="secondary" disabled={Boolean(issues.action) || !issuesResult.hasNext}
+                        onClick={() => issues.load(issueState, issuesResult.number + 1, issueSearch, issueLabels)}>{t("githubWorkspace.issues.nextPage")}</Button>
+                    </div>
                   )}
                 </>
               )}
@@ -2430,10 +1725,10 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
                     type="button"
                     variant="secondary"
                     className="mt-5 w-full border-red-400/20 text-red-200 hover:bg-red-400/[0.06]"
-                    onClick={signOutFromGitHub}
-                    disabled={!connected || Boolean(action)}
+                    onClick={() => void auth.disconnect()}
+                    disabled={!auth.state?.hasCredential || authBusy}
                   >
-                    {action === "sign-out" ? (
+                    {auth.action === "sign-out" ? (
                       <Loader2 size={15} className="animate-spin" />
                     ) : (
                       <Unlink2 size={15} />
@@ -2466,11 +1761,6 @@ export function GitHubPage({ onTaskPackCreated }: GitHubPageProps) {
         </motion.div>
       </AnimatePresence>
 
-      {isLoading ? (
-        <Notice icon={<Loader2 size={15} className="animate-spin" />}>
-          {t("githubWorkspace.common.loading")}
-        </Notice>
-      ) : null}
     </section>
   );
 }

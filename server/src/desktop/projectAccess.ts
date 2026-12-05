@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Stats, BigIntStats, Dirent } from "node:fs";
 import type { AgentsRootPin } from "./windowsAgentsDocument.js";
-import { GitReadError, withGitReadSnapshot } from "./gitReadSnapshot.js";
+import { GitReadError, readGitOriginConfig, withGitReadSnapshot } from "./gitReadSnapshot.js";
 import { collectDesktopGit, type DesktopGitResult } from "./gitReadService.js";
 
 export class ProjectAccessError extends Error {
@@ -465,7 +465,24 @@ export function createProjectAccess(options: { ttlMs?: number; now?: () => numbe
       return { kind: error instanceof GitReadError ? error.code : "read_error" };
     }
   }
-  return Object.freeze({ identifyRoot, approve, revoke, run, remove, isApproved, agentsRootPin, readGitHead, readProjectGit,
+  async function readProjectGitOrigin(root: string) {
+    const record = approved.get(rootKey(root));
+    if (!record || !samePath(root, record.root)) return denied();
+    const grant: Approval = record;
+    const assertActive = () => validGrant(grant);
+    async function checkRoot() {
+      assertActive();
+      if (identity(await checkedDirectory(root)) !== grant.identity) denied();
+      assertActive();
+    }
+    const head = await readGitHead(root);
+    if (head.state !== "branch" && head.state !== "detached") return { head, urls: [] };
+    const urls = await readGitOriginConfig(root, { assertActive, verifyRoot: checkRoot, verifyReparse: noReparse });
+    const currentHead = await readGitHead(root);
+    if (JSON.stringify(currentHead) !== JSON.stringify(head)) throw new GitReadError("read_error");
+    return { head, urls };
+  }
+  return Object.freeze({ identifyRoot, approve, revoke, run, remove, isApproved, agentsRootPin, readGitHead, readProjectGit, readProjectGitOrigin,
     roots: () => [...approved.values()].map(grant => grant.root) });
 }
 

@@ -20,6 +20,7 @@ import {
 import { getAverageReadinessScore } from "../lib/score";
 import type {
   AgentsPreview,
+  AppSettings,
   ContextComposerPreview,
   Project,
   ProjectContextFile,
@@ -867,6 +868,17 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
     }
   }
 
+  function handleCreateTaskPackDraftFromIssue(project: Pick<Project, "id" | "name">, issue: NonNullable<TaskPackDraft["desktopGitHubIssue"]>,
+    settings: Pick<AppSettings, "defaultTaskType" | "defaultTargetTool"> | null) {
+    if (draftSessionRef.current || draftOperationRef.current || materializationRef.current || isLoading) return null;
+    return startTransientDraft({
+      projectId: project.id, projectName: project.name, desktopGitHubIssue: issue,
+      rawTask: i18n.t("githubWorkspace.issues.draftStarter", { number: issue.source.number }),
+      taskType: settings?.defaultTaskType ?? "general", targetTool: settings?.defaultTargetTool ?? "codex",
+      enabledRuleIds: [], customRulesText: "", acceptanceCriteriaText: "",
+    });
+  }
+
   async function createTaskContextPreview(draftOverride?: TaskPackDraft) {
     const expectedSessionId = taskPackDraftSession?.sessionId;
     if (draftSessionRef.current?.sessionId !== expectedSessionId) return null;
@@ -1242,6 +1254,7 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
     handleAgentsSaved,
     handleCreateTaskPackDraft,
     handleCreateTaskPackDraftFromChanges,
+    handleCreateTaskPackDraftFromIssue,
     handleAnalyzeTaskContext,
     handleOpenTaskContextComposer,
     handleCreateTaskPackFromComposer,

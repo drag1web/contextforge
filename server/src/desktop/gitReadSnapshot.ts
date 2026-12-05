@@ -53,6 +53,87 @@ async function findGit(project: string) {
   throw new GitReadError("unavailable");
 }
 
+const nullFile = process.platform === "win32" ? "NUL" : "/dev/null";
+
+function runScratchGit(executable: string, scratch: string, args: string[], allowedExitCodes: readonly number[], timeout: number, input?: Buffer) {
+  return new Promise<{ text: string; exitCode: number }>((resolve, reject) => {
+    const child = execFile(executable, ["--no-optional-locks", "--no-pager", "-c", "protocol.allow=never", ...args], {
+      cwd: scratch, shell: false, windowsHide: true, timeout, maxBuffer: 2 * 1024 * 1024, encoding: "buffer",
+      env: {
+        SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, PATH: "",
+        GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: nullFile, GIT_CONFIG_SYSTEM: nullFile,
+        GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0", GIT_ATTR_NOSYSTEM: "1",
+        GIT_TERMINAL_PROMPT: "0", GIT_PROTOCOL_FROM_USER: "0", GIT_PAGER: "", LC_ALL: "C",
+      },
+    }, (error, stdout) => {
+      const code = error?.code ?? 0;
+      if (typeof code !== "number" || !allowedExitCodes.includes(code)) {
+        reject(new GitReadError(code === "ENOENT" ? "unavailable" : error?.killed || code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "limited" : "read_error"));
+        return;
+      }
+      try { resolve({ text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(stdout), exitCode: code }); }
+      catch { reject(new GitReadError("unsupported")); }
+    });
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(input);
+  });
+}
+
+async function scratchForGit(root: string) {
+  const scratchParent = await fs.realpath(os.tmpdir());
+  const relative = path.relative(root, scratchParent);
+  if (!relative || (!relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative))) {
+    throw new GitReadError("unsupported");
+  }
+  return fs.mkdtemp(path.join(scratchParent, "contextforge-git-"));
+}
+
+// Read one fixed key using the same isolation as Working Tree. The project
+// config is passed on stdin and is never loaded as an active Git config.
+export async function readGitOriginConfig(root: string, boundary: Omit<GitReadBoundary, "isProtected">) {
+  await boundary.verifyRoot();
+  const directory = path.join(root, ".git");
+  const file = path.join(directory, "config");
+  const dir = await fs.lstat(directory);
+  if (!dir.isDirectory() || dir.isSymbolicLink() || !samePath(await fs.realpath(directory), directory)) {
+    throw new GitReadError("unsupported");
+  }
+  const expected = await fs.lstat(file).catch(noEntry);
+  if (!expected) {
+    await boundary.verifyRoot();
+    return [];
+  }
+  if (!expected.isFile() || expected.isSymbolicLink() || expected.nlink !== 1 || expected.size > 65536 ||
+      !samePath(await fs.realpath(file), file)) throw new GitReadError("unsupported");
+  await boundary.verifyReparse([root, directory, file]);
+  await boundary.verifyRoot();
+  const input = await fs.open(file, "r");
+  const bytes = Buffer.alloc(expected.size);
+  try {
+    if (!sameIdentity(expected, await input.stat())) throw new GitReadError("read_error");
+    if ((await input.read(bytes, 0, bytes.length, 0)).bytesRead !== bytes.length ||
+        !sameIdentity(expected, await input.stat())) throw new GitReadError("read_error");
+  } finally { await input.close(); }
+  const executable = await findGit(root);
+  const scratch = await scratchForGit(root);
+  try {
+    boundary.assertActive();
+    const value = await runScratchGit(executable, scratch, [
+      `--git-dir=${scratch}`, `--work-tree=${scratch}`,
+      "config", "--file", "-", "--no-includes", "--null", "--get-all", "remote.origin.url",
+    ], [0, 1], 2000, bytes);
+    await boundary.verifyReparse([root, directory, file]);
+    const final = await fs.lstat(file);
+    if (final.isSymbolicLink() || final.nlink !== 1 || !sameIdentity(expected, final) ||
+        !sameIdentity(dir, await fs.lstat(directory))) throw new GitReadError("read_error");
+    await boundary.verifyRoot();
+    return value.exitCode === 1 ? [] : value.text.split("\0").slice(0, -1);
+  } finally {
+    bytes.fill(0);
+    await fs.rm(scratch, { recursive: true, force: true, maxRetries: 2 });
+  }
+}
+
 export interface GitReadSnapshot {
   git(args: string[], allowedExitCodes?: readonly number[], input?: Buffer): Promise<{ text: string; exitCode: number }>;
   isProtected(relative: string): boolean;
@@ -67,44 +148,17 @@ export async function withGitReadSnapshot<T>(root: string, head: Extract<GitHead
     if (performance.now() - started > 6000) throw new GitReadError("limited");
   }
   const gitExecutable = await findGit(root);
-  const scratchParent = await fs.realpath(os.tmpdir());
-  const relative = path.relative(root, scratchParent);
-  if (!relative || (!relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative))) {
-    throw new GitReadError("unsupported");
-  }
-  const scratch = await fs.mkdtemp(path.join(scratchParent, "contextforge-git-"));
+  const scratch = await scratchForGit(root);
   const gitDir = path.join(scratch, "metadata"), worktree = path.join(scratch, "files");
   const sourceGitDir = path.join(root, ".git");
-  const nullFile = process.platform === "win32" ? "NUL" : "/dev/null";
   const git = async (args: string[], allowedExitCodes: readonly number[] = [0], input?: Buffer) => {
     check();
-    const result = await new Promise<{ text: string; exitCode: number }>((resolve, reject) => {
-      const child = execFile(gitExecutable, [
-        "--no-optional-locks", "--no-pager", "--no-replace-objects", `--git-dir=${gitDir}`, `--work-tree=${worktree}`,
-        "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + nullFile,
-        "-c", "core.attributesFile=" + nullFile, "-c", "status.renameLimit=500", "-c", "diff.renameLimit=500",
-        "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "protocol.allow=never", ...args,
-      ], {
-        cwd: scratch, shell: false, windowsHide: true, timeout: Math.max(100, Math.ceil(6000 - (performance.now() - started))),
-        maxBuffer: 2 * 1024 * 1024, encoding: "buffer",
-        env: {
-          SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, PATH: "",
-          GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: nullFile, GIT_CONFIG_SYSTEM: nullFile,
-          GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0", GIT_ATTR_NOSYSTEM: "1",
-          GIT_TERMINAL_PROMPT: "0", GIT_PROTOCOL_FROM_USER: "0", GIT_PAGER: "", LC_ALL: "C",
-        },
-      }, (error, stdout) => {
-        const code = error?.code ?? 0;
-        if (typeof code !== "number" || !allowedExitCodes.includes(code)) {
-          reject(new GitReadError(code === "ENOENT" ? "unavailable" : error?.killed || code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "limited" : "read_error"));
-          return;
-        }
-        try { resolve({ text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(stdout), exitCode: code }); }
-        catch { reject(new GitReadError("unsupported")); }
-      });
-      child.stdin?.on("error", () => {});
-      child.stdin?.end(input);
-    });
+    const result = await runScratchGit(gitExecutable, scratch, [
+      "--no-replace-objects", `--git-dir=${gitDir}`, `--work-tree=${worktree}`,
+      "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + nullFile,
+      "-c", "core.attributesFile=" + nullFile, "-c", "status.renameLimit=500", "-c", "diff.renameLimit=500",
+      "-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args,
+    ], allowedExitCodes, Math.max(100, Math.ceil(6000 - (performance.now() - started))), input);
     check();
     return result;
   };

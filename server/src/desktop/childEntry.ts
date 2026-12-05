@@ -58,6 +58,9 @@ process.on("message", async (message: unknown) => {
           for (const controller of analyses.values()) controller.abort();
         }
         else if (input.type === "diagnostics") value = (await import("./projectAccess.js")).acquisitionCounts();
+        else if (input.type === "retire-legacy-github-credential") await server.retireLegacyGitHubCredential();
+        else if (input.type === "github-repository") value = await server.githubRepository(input.payload);
+        else if (input.type === "github-issues") value = await server.githubIssues(input.payload);
         else if (input.type === "task-pack-understand") value = await server.taskAnalysis.understand(input.payload, signal);
         else if (input.type === "task-pack-preview") value = await server.taskAnalysis.composer(input.payload, signal);
         else if (input.type === "task-pack-candidates") value = await server.taskPacks.candidates(input.payload);

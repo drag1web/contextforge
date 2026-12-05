@@ -38,6 +38,7 @@ export function serializeTaskPackDraftContent(content: TaskPackDraftContent): st
     reviewedUnderstandingSnapshotId: content.reviewedUnderstandingSnapshotId,
     ...(content.desktopSuggestedSourcePaths && { desktopSuggestedSourcePaths: [...content.desktopSuggestedSourcePaths] }),
     ...(content.desktopExcludedMemoryIds?.length && { desktopExcludedMemoryIds: [...content.desktopExcludedMemoryIds] }),
+    ...(content.desktopGitHubIssue && { desktopGitHubIssue: content.desktopGitHubIssue }),
   });
 }
 

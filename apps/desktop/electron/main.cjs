@@ -30,6 +30,7 @@ const {
 const { trustedFrame } = require("./ipc-authority.cjs");
 const { registerDesktopBridge } = require("./desktop-bridge.cjs");
 const { developmentRuntime, secureWindow } = require("./desktop-runtime.cjs");
+const { createGitHubAuth, readGitHubClientId } = require("./github-auth.cjs");
 
 const isDev = !app.isPackaged;
 let desktopWindow = null, runtime = null, quitting = false;
@@ -591,11 +592,19 @@ function createWindow() {
 
   desktopWindow = win;
   secureWindow(win, runtime);
+  const githubAuth = createGitHubAuth({
+    clientId: readGitHubClientId(runtime.sourceDirectory),
+    storageDirectory: runtime.storageDirectory,
+    retireLegacyCredential: () => runtime.backend.retireLegacyGitHubCredential(),
+    openExternal: uri => shell.openExternal(uri),
+  });
   const release = registerDesktopBridge({
     ipcMain,
     window: win,
     approvedUrl: runtime.url.href,
     backend: runtime.backend,
+    githubAuth,
+    openGitHubRepository: uri => shell.openExternal(uri),
     protectedDirectories: [runtime.profile, runtime.storageDirectory, runtime.sourceDirectory, app.getAppPath(), path.dirname(process.execPath)],
     chooseRoot: async (ru) => {
       const result = await dialog.showOpenDialog(win, {
@@ -713,7 +722,7 @@ function createWindow() {
       return result.canceled ? null : result.filePath;
     },
   });
-  win.once("closed", () => { release(); if (desktopWindow === win) desktopWindow = null; });
+  win.once("closed", () => { githubAuth.dispose(); release(); if (desktopWindow === win) desktopWindow = null; });
   void win.loadURL(runtime.url.href).catch(() => { if (!win.isDestroyed()) win.destroy(); });
 }
 
