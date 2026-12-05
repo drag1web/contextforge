@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import { createHash, createHmac, randomInt, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { catalogLimits } from "../../../packages/shared/src/catalogLimits.mjs";
+import { isShortcutOverrides, type ShortcutOverrides } from "../../../packages/shared/src/keyboardShortcuts.mjs";
 import { allowedRequest } from "../../../packages/shared/src/desktopTransport.cjs";
 import { scanAdmittedProject, type ProjectScanResult, type ScannedProject } from "../scanner/projectScanner.js";
 import { readProjectAwareness, type ProjectAwarenessView } from "../projects/projectAwareness.js";
@@ -122,8 +123,9 @@ const preferences = z.object({
   onboardingShowEveryLaunch: z.boolean().optional(),
   onboardingCompleted: z.boolean().optional(),
   taskbarActivity: z.boolean().optional(),
+  shortcutOverrides: z.custom<ShortcutOverrides>(isShortcutOverrides).optional(),
 }).strict();
-type OwnedSettings = AppSettings & { taskbarActivity: boolean };
+type OwnedSettings = AppSettings & { taskbarActivity: boolean; shortcutOverrides: ShortcutOverrides };
 const shellSettings: OwnedSettings = Object.freeze({
   ollamaUrl: "", generationMode: "template", aiProvider: "ollama",
   defaultTargetTool: "codex", defaultTaskType: "general", defaultOllamaModel: null,
@@ -135,7 +137,7 @@ const shellSettings: OwnedSettings = Object.freeze({
   taskUnderstandingInteractionMode: "balanced",
   composerFileLimits: { default: 8, ui: 7, backend: 8, fullstack: 10, build: 7, bugfix: 7, refactor: 8, docs: 6, tests: 7 },
   sidebarShowDescriptions: false, focusModeBehavior: "manual", workspaceDensity: "adaptive",
-  onboardingEnabled: true, onboardingShowEveryLaunch: true, onboardingCompleted: false, taskbarActivity: true,
+  onboardingEnabled: true, onboardingShowEveryLaunch: true, onboardingCompleted: false, taskbarActivity: true, shortcutOverrides: {},
 });
 
 function fileReference(relative: string, sizeBytes: number) {

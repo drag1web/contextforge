@@ -819,7 +819,7 @@ type DesktopPreferences = Partial<Pick<AppSettings,
   "defaultTaskType" | "defaultTargetTool" | "taskUnderstandingInteractionMode" |
   "contextQualityMode" | "selectorPipelineMode" | "composerFileLimits" | "taskbarActivity" |
   "language" | "sidebarShowDescriptions" | "focusModeBehavior" | "workspaceDensity" |
-  "onboardingEnabled" | "onboardingShowEveryLaunch" | "onboardingCompleted"
+  "onboardingEnabled" | "onboardingShowEveryLaunch" | "onboardingCompleted" | "shortcutOverrides"
 >>;
 
 export async function updateDesktopPreferences(input: DesktopPreferences): Promise<AppSettings> {

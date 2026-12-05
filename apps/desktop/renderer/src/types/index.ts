@@ -1038,6 +1038,7 @@ export interface AppSettings {
   onboardingShowEveryLaunch: boolean;
   onboardingCompleted: boolean;
   taskbarActivity?: boolean;
+  shortcutOverrides?: import("../../../../../packages/shared/src/keyboardShortcuts.mjs").ShortcutOverrides;
 }
 
 export interface UpdateAppSettingsInput extends Partial<AppSettings> {

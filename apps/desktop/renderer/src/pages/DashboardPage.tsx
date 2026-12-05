@@ -99,6 +99,7 @@ import {
   type WorkspaceNavigationLocation,
 } from "../hooks/useWorkspaceNavigationHistory";
 import i18n, { applyAppLanguage } from "../i18n";
+import { restoreKeyboardShortcutOverrides } from "../lib/keyboardShortcutPreferences";
 
 const PAGE_ORDER: AppPageId[] = [
   "dashboard",
@@ -1104,6 +1105,7 @@ export function DashboardPage() {
         if (!active) return;
         await applyAppLanguage(settings.language ?? "system");
         if (!active) return;
+        restoreKeyboardShortcutOverrides(settings.shortcutOverrides);
         setAppSettings(settings);
         setShellSettings({ generation, state: "ready" });
       } catch {

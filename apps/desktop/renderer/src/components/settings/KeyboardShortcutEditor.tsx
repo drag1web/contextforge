@@ -9,13 +9,14 @@ import {
   RotateCcw,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { ShortcutActionId } from "../../config/keyboardShortcuts";
 import {
   getEffectiveKeyboardShortcuts,
   isKeyboardShortcutOverridden,
+  isKeyboardShortcutSaving,
   keyboardEventToBinding,
   keyboardEventToDisplayParts,
   resetAllKeyboardShortcutBindings,
@@ -24,6 +25,7 @@ import {
   setKeyboardShortcutCaptureActive,
   splitKeyboardShortcutDisplay,
   subscribeKeyboardShortcutChanges,
+  type ShortcutBindingResult,
 } from "../../lib/keyboardShortcutPreferences";
 
 function KeyCaps({
@@ -72,7 +74,11 @@ function KeyCaps({
   );
 }
 
-export function KeyboardShortcutEditor() {
+export function KeyboardShortcutEditor({
+  onPersistenceStatusChange,
+}: {
+  onPersistenceStatusChange: (status: "saving" | "saveError" | null) => void;
+}) {
   const { t } = useTranslation();
 
   const [revision, setRevision] = useState(0);
@@ -81,7 +87,12 @@ export function KeyboardShortcutEditor() {
   const [previewKeys, setPreviewKeys] = useState<string[]>([]);
   const [savedId, setSavedId] =
     useState<ShortcutActionId | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Extract<ShortcutBindingResult, { ok: false }> | null>(null);
+  const saving = isKeyboardShortcutSaving();
+  const persistenceStatus = saving ? "saving" : failure?.reason === "writeFailed" ? "saveError" : null;
+  const error = failure?.reason === "conflict"
+    ? t("keyboardShortcutEditor.conflict", { name: t(`settings.shortcut.${failure.conflictId}.label`) })
+    : failure && t(failure.reason === "invalid" ? "keyboardShortcutEditor.invalid" : "keyboardShortcutEditor.writeFailed");
 
   const shortcuts = useMemo(
     () => getEffectiveKeyboardShortcuts(),
@@ -97,6 +108,18 @@ export function KeyboardShortcutEditor() {
   );
 
   useEffect(() => {
+    onPersistenceStatusChange(persistenceStatus);
+  }, [onPersistenceStatusChange, persistenceStatus]);
+
+  useEffect(() => () => onPersistenceStatusChange(null), [onPersistenceStatusChange]);
+
+  const showError = useCallback((result: ShortcutBindingResult) => {
+    if (result.ok === true) return false;
+    setFailure(result);
+    return true;
+  }, []);
+
+  useEffect(() => {
     setKeyboardShortcutCaptureActive(recordingId !== null);
 
     if (!recordingId) {
@@ -106,14 +129,15 @@ export function KeyboardShortcutEditor() {
       };
     }
 
-    const handleKeyDown = (event: KeyboardEvent) => {
+    const handleKeyDown = async (event: KeyboardEvent) => {
       event.preventDefault();
       event.stopPropagation();
+      if (event.repeat || isKeyboardShortcutSaving()) return;
 
       if (event.key === "Escape") {
         setRecordingId(null);
         setPreviewKeys([]);
-        setError(null);
+        setFailure(null);
         return;
       }
 
@@ -130,34 +154,23 @@ export function KeyboardShortcutEditor() {
         ].includes(event.key);
 
         if (!modifierOnly) {
-          setError(t("keyboardShortcutEditor.invalid"));
+          setFailure({ ok: false, reason: "invalid" });
         }
         return;
       }
 
-      const result = setKeyboardShortcutBinding(
+      setFailure(null);
+      const result = await setKeyboardShortcutBinding(
         recordingId,
         binding,
       );
 
-      if ("conflictId" in result) {
-        const conflictId = result.conflictId;
-        const conflict = shortcuts.find(
-          (shortcut) => shortcut.id === conflictId,
-        );
-
-        setError(t("keyboardShortcutEditor.conflict", {
-          name: conflict
-            ? t(`settings.shortcut.${conflict.id}.label`)
-            : conflictId,
-        }));
-        return;
-      }
+      if (showError(result)) return;
 
       const committedId = recordingId;
       setSavedId(committedId);
       setRecordingId(null);
-      setError(null);
+      setFailure(null);
 
       window.setTimeout(() => {
         setSavedId((current) =>
@@ -179,10 +192,10 @@ export function KeyboardShortcutEditor() {
       window.removeEventListener("keyup", handleKeyUp, true);
       setKeyboardShortcutCaptureActive(false);
     };
-  }, [recordingId, shortcuts, t]);
+  }, [recordingId, showError]);
 
   const startRecording = (id: ShortcutActionId) => {
-    setError(null);
+    setFailure(null);
     setSavedId(null);
     setPreviewKeys([]);
     setRecordingId(id);
@@ -191,25 +204,23 @@ export function KeyboardShortcutEditor() {
   const cancelRecording = () => {
     setRecordingId(null);
     setPreviewKeys([]);
-    setError(null);
+    setFailure(null);
   };
 
-  const resetOne = (id: ShortcutActionId) => {
-    resetKeyboardShortcutBinding(id);
-    setError(null);
+  const resetOne = async (id: ShortcutActionId) => {
+    setFailure(null);
     setSavedId(null);
 
     if (recordingId === id) {
       cancelRecording();
     }
+    showError(await resetKeyboardShortcutBinding(id));
   };
 
-  const resetAll = () => {
-    resetAllKeyboardShortcutBindings();
-    setRecordingId(null);
-    setPreviewKeys([]);
+  const resetAll = async () => {
+    cancelRecording();
     setSavedId(null);
-    setError(null);
+    showError(await resetAllKeyboardShortcutBindings());
   };
 
   return (
@@ -217,13 +228,14 @@ export function KeyboardShortcutEditor() {
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-neutral-900 bg-black/35 px-4 py-3">
         <div className="flex items-center gap-2 text-xs text-neutral-600">
           <Keyboard size={14} />
-          <span>{t("keyboardShortcutEditor.local")}</span>
+          <span role="status">{t(saving ? "keyboardShortcutEditor.saving" : "keyboardShortcutEditor.local")}</span>
         </div>
 
         <button
           type="button"
-          onClick={resetAll}
-          className="inline-flex items-center gap-2 rounded-xl border border-neutral-800 bg-neutral-950 px-3 py-2 text-xs font-medium text-neutral-400 transition duration-150 hover:border-neutral-700 hover:text-white active:scale-[0.98]"
+          disabled={saving}
+          onClick={() => void resetAll()}
+          className="inline-flex items-center gap-2 rounded-xl border border-neutral-800 bg-neutral-950 px-3 py-2 text-xs font-medium text-neutral-400 transition duration-150 hover:border-neutral-700 hover:text-white active:scale-[0.98] disabled:opacity-50"
         >
           <RotateCcw size={13} />
           {t("keyboardShortcutEditor.resetAll")}
@@ -239,7 +251,7 @@ export function KeyboardShortcutEditor() {
             transition={{ duration: 0.18 }}
             className="overflow-hidden"
           >
-            <div className="flex items-start gap-2 rounded-2xl border border-amber-400/15 bg-amber-400/[0.035] px-4 py-3 text-xs leading-5 text-amber-100/70">
+            <div role="alert" className="flex items-start gap-2 rounded-2xl border border-amber-400/15 bg-amber-400/[0.035] px-4 py-3 text-xs leading-5 text-amber-100/70">
               <AlertTriangle
                 size={14}
                 className="mt-0.5 shrink-0"
@@ -328,6 +340,7 @@ export function KeyboardShortcutEditor() {
                     <>
                       <button
                         type="button"
+                        disabled={saving}
                         onClick={() =>
                           recording
                             ? cancelRecording()
@@ -335,7 +348,7 @@ export function KeyboardShortcutEditor() {
                         }
                         className={[
                           "group min-w-[146px] rounded-xl border px-3 py-2 transition duration-150",
-                          "active:scale-[0.985]",
+                          "active:scale-[0.985] disabled:opacity-50",
                           recording
                             ? "border-white/25 bg-white/[0.06] text-white shadow-[0_0_24px_rgba(255,255,255,0.04)]"
                             : "border-neutral-800 bg-neutral-950 hover:border-neutral-700",
@@ -364,10 +377,11 @@ export function KeyboardShortcutEditor() {
                       {overridden && (
                         <button
                           type="button"
+                          disabled={saving}
                           title={t("keyboardShortcutEditor.reset")}
                           aria-label={t("keyboardShortcutEditor.reset")}
                           onClick={() =>
-                            resetOne(shortcut.id)
+                            void resetOne(shortcut.id)
                           }
                           className="grid size-9 place-items-center rounded-xl border border-neutral-900 bg-black/35 text-neutral-600 transition duration-150 hover:border-neutral-700 hover:text-white active:scale-[0.96]"
                         >
@@ -422,6 +436,7 @@ export function KeyboardShortcutEditor() {
 
                         <button
                           type="button"
+                          disabled={saving}
                           onClick={cancelRecording}
                           className="grid size-8 place-items-center rounded-xl border border-neutral-800 bg-neutral-950 text-neutral-600 transition hover:border-neutral-700 hover:text-white"
                           title={t("keyboardShortcutEditor.escape")}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import { useOwnedDesktopStatus } from "../hooks/useOwnedDesktopStatus";
@@ -23,6 +23,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  TriangleAlert,
   WandSparkles,
   XCircle,
   type LucideIcon
@@ -45,6 +46,7 @@ import {
 import type { AppSettings, OllamaModel, OllamaStatus, SelectorPipelineDiagnostics, StorageAuditResult, WorkspaceBackupExportResult } from "../types";
 import { CustomSelect } from "../components/ui/CustomSelect";
 import { Button } from "../components/ui/Button";
+import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { DesktopExperiencePanel } from "../components/settings/DesktopExperiencePanel";
 import { KeyboardShortcutEditor } from "../components/settings/KeyboardShortcutEditor";
 import { HorizontalSlidingSelector, VerticalSlidingSelector } from "../components/ui/SlidingSelectors";
@@ -306,12 +308,42 @@ function withSettingsDefaults(settings: AppSettings): AppSettings {
   };
 }
 
-function isSameSettings(
-  current: AppSettings | null,
-  draft: AppSettings | null
-) {
-  return JSON.stringify(current) === JSON.stringify(draft);
+type SettingsStatus = "loading" | "saved" | "dirty" | "saving" | "loadError" | "saveError";
+type SettingsOperation = { kind: "load" } | { kind: "save" } | {
+  kind: "language";
+  language: AppLanguage;
+  previousLanguage: AppLanguage;
+};
+type SettingsFailure = { kind: "load" | "save" } | { kind: "language"; language: AppLanguage };
+
+function draftChanges<T extends object>(baseline: T, draft: T): Partial<T> {
+  const changes: Partial<T> = {};
+  for (const key of Object.keys(draft) as Array<keyof T>) {
+    if (JSON.stringify(draft[key]) !== JSON.stringify(baseline[key])) changes[key] = draft[key];
+  }
+  return changes;
 }
+
+function rebaseSettingsDraft(baseline: AppSettings | null, draft: AppSettings | null, confirmed: AppSettings): AppSettings {
+  if (!baseline || !draft) return confirmed;
+  return {
+    ...confirmed,
+    ...draftChanges(baseline, draft),
+    composerFileLimits: {
+      ...confirmed.composerFileLimits,
+      ...draftChanges(baseline.composerFileLimits, draft.composerFileLimits)
+    }
+  };
+}
+
+const settingsStatusColors: Record<SettingsStatus, string> = {
+  loading: "border-neutral-800 bg-black/35 text-neutral-300",
+  saved: "border-emerald-400/20 bg-emerald-400/10 text-emerald-200",
+  dirty: "border-white/20 bg-white/10 text-white",
+  saving: "border-neutral-800 bg-black/35 text-neutral-300",
+  loadError: "border-rose-400/20 bg-rose-400/10 text-rose-200",
+  saveError: "border-rose-400/20 bg-rose-400/10 text-rose-200"
+};
 
 function clampLimit(value: number, fallback = 8) {
   if (!Number.isFinite(value)) {
@@ -519,6 +551,7 @@ function SettingCard({
   className?: string;
   storageId?: string;
 }) {
+  const { t } = useTranslation();
   const hasContent = Boolean(children);
   const storageKey = useMemo(
     () =>
@@ -594,7 +627,7 @@ function SettingCard({
             type="button"
             onClick={toggleOpen}
             aria-expanded={isOpen}
-            aria-label={isOpen ? `Collapse ${title}` : `Expand ${title}`}
+            aria-label={t(isOpen ? "settings.collapseCard" : "settings.expandCard", { title })}
             className="mt-1 grid size-9 shrink-0 place-items-center rounded-2xl border border-neutral-900 bg-black/35 text-neutral-500 transition duration-200 hover:border-white/20 hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/20"
           >
             <motion.span
@@ -735,11 +768,13 @@ const SETTINGS_NAV_ITEM_GAP = 4;
 
 function SettingsSidebar({
   activeSection,
-  hasUnsavedChanges,
+  status,
+  statusLabel,
   onChange
 }: {
   activeSection: SettingsSectionId;
-  hasUnsavedChanges: boolean;
+  status: SettingsStatus;
+  statusLabel: string;
   onChange: (section: SettingsSectionId) => void;
 }) {
   const { t } = useTranslation();
@@ -809,7 +844,7 @@ function SettingsSidebar({
                       : "border-neutral-800 bg-black/35 text-neutral-600 group-hover:border-white/15 group-hover:text-neutral-300"
                   ].join(" ")}
                 >
-                  {t("common.soon")}
+                  {t("settings.planned")}
                 </span>
               )}
             </>
@@ -822,14 +857,13 @@ function SettingsSidebar({
           <span className="text-xs text-neutral-600">{t("settings.state")}</span>
 
           <span
+            data-settings-status={status}
             className={[
               "rounded-full border px-2 py-0.5 text-[10px]",
-              hasUnsavedChanges
-                ? "border-white/20 bg-white/10 text-white"
-                : "border-emerald-400/25 bg-emerald-400/10 text-emerald-300"
+              settingsStatusColors[status]
             ].join(" ")}
           >
-            {hasUnsavedChanges ? t("common.unsaved") : t("common.saved")}
+            {statusLabel}
           </span>
         </div>
       </div>
@@ -1022,9 +1056,11 @@ function ComposerLimitRow({
 }
 
 function PlaceholderSettingsPanel({
-  sectionId
+  sectionId,
+  updatesUnavailable = false
 }: {
   sectionId: PlaceholderSectionId;
+  updatesUnavailable?: boolean;
 }) {
   const { t } = useTranslation();
 
@@ -1066,11 +1102,11 @@ function PlaceholderSettingsPanel({
     : {
         label: t("settings.updates"),
         title: t("settings.updatesTitle"),
-        description: t("settings.updatesDescription"),
+        description: t(updatesUnavailable ? "settings.desktopUpdatesUnavailable" : "settings.updatesDescription"),
         cards: [
           {
             title: t("settings.updatePolicy"),
-            description: t("settings.updatePolicyDesc"),
+            description: t(updatesUnavailable ? "settings.desktopUpdatePolicyUnavailable" : "settings.updatePolicyDesc"),
             points: [
               t("settings.backgroundChecks"),
               t("settings.downloadConfirmation"),
@@ -1079,7 +1115,7 @@ function PlaceholderSettingsPanel({
           },
           {
             title: t("settings.releaseNotes"),
-            description: t("settings.releaseNotesDesc"),
+            description: t(updatesUnavailable ? "settings.desktopReleaseNotesUnavailable" : "settings.releaseNotesDesc"),
             points: [
               t("settings.coreChanges"),
               t("settings.uiChanges"),
@@ -1088,7 +1124,7 @@ function PlaceholderSettingsPanel({
           },
           {
             title: t("settings.releaseChannelLocation"),
-            description: t("settings.releaseChannelLocationDesc"),
+            description: t(updatesUnavailable ? "settings.desktopReleaseChannelUnavailable" : "settings.releaseChannelLocationDesc"),
             points: [
               t("settings.accountSyncSection"),
               t("settings.channelAwareBuilds"),
@@ -1228,7 +1264,7 @@ function StorageSettingsPanel({
     {
       id: "backups" as const,
       label: t("storageSettings.views.backups.label"),
-      description: t("storageSettings.views.backups.description"),
+      description: t(managed ? "settings.backupUnavailableLabel" : "storageSettings.views.backups.description"),
       icon: Download
     },
     {
@@ -1662,31 +1698,48 @@ export function SettingsPage() {
   const { t } = useTranslation();
   const localDesktop = Boolean(window.contextforge?.readonlyBackend);
   const backendStatus = useOwnedDesktopStatus();
+  const backendReady = !localDesktop || backendStatus?.state === "ready";
+  const backendStarting = localDesktop && (!backendStatus || backendStatus.state === "starting");
   const [activeSection, setActiveSection] = useState<SettingsSectionId>("general");
-  const [settings, setSettings] = useState<AppSettings | null>(null);
-  const [settingsDraft, setSettingsDraft] = useState<AppSettings | null>(null);
+  const [{ confirmed: settings, draft: settingsDraft }, setEditor] = useState<{
+    confirmed: AppSettings | null;
+    draft: AppSettings | null;
+  }>({ confirmed: null, draft: null });
   const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus | null>(null);
   const [storageAudit, setStorageAudit] = useState<StorageAuditResult | null>(null);
   const [managedStorage, setManagedStorage] = useState<DesktopStorageStatus | null>(null);
   const [storageFailed, setStorageFailed] = useState(false);
-  const [settingsFailed, setSettingsFailed] = useState(false);
   const [isStorageAuditLoading, setIsStorageAuditLoading] = useState(false);
+  const storageRequest = useRef(0);
   const [models, setModels] = useState<OllamaModel[]>([]);
   const [selectorDiagnosticsHistory, setSelectorDiagnosticsHistory] = useState<SelectorPipelineDiagnostics[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
-  const [activeAction, setActiveAction] = useState<"refresh" | "save" | null>(null);
-  const [isLanguageSaving, setIsLanguageSaving] = useState(false);
-  const [languageSaveFailed, setLanguageSaveFailed] = useState(false);
-  const languageSaveRequestRef = useRef(0);
+  const [operation, setOperation] = useState<SettingsOperation | null>(null);
+  const activeOperation = useRef<SettingsOperation | null>(null);
+  const [failure, setFailure] = useState<SettingsFailure | null>(null);
+  const [confirmRefresh, setConfirmRefresh] = useState(false);
+  const [shortcutStatus, setShortcutStatus] = useState<"saving" | "saveError" | null>(null);
 
-  const hasUnsavedChanges = useMemo(() => {
-    return !isSameSettings(settings, settingsDraft);
-  }, [settings, settingsDraft]);
+  const composerEngineMode = settingsDraft?.contextComposerEngineMode ?? (localDesktop ? "v2_primary" : "legacy");
+  const selectorUnavailable = localDesktop && composerEngineMode === "v2_primary";
+  const hasUnsavedChanges = Boolean(settings && settingsDraft && Object.keys(draftChanges(settings, settingsDraft)).length);
+  const preferencesStatus: SettingsStatus = !backendReady ? (backendStarting ? "loading" : "loadError")
+    : operation ? (operation.kind === "load" ? "loading" : "saving")
+    : failure ? (failure.kind === "load" ? "loadError" : "saveError")
+    : !settings ? "loading" : hasUnsavedChanges ? "dirty" : "saved";
+  const status = activeSection === "shortcuts" && shortcutStatus && (preferencesStatus === "saved" || preferencesStatus === "dirty")
+    ? shortcutStatus : preferencesStatus;
+  const canRequest = backendReady && !operation;
+  const isLanguageSaving = operation?.kind === "language";
+  const languageSaveFailed = failure?.kind === "language";
+  const languageAwaitingLoad = status === "loading" || status === "loadError";
+  const statusLabel = t(status === "saved" ? "settings.allChangesSaved" : `settings.editorState.${status}`);
+  const StatusIcon = status === "saved" ? CheckCircle2 : status === "dirty" ? Save
+    : status === "loading" || status === "saving" ? Loader2 : TriangleAlert;
 
   const composerLimits = settingsDraft?.composerFileLimits ?? DEFAULT_COMPOSER_FILE_LIMITS;
   const composerLimitValues = Object.values(composerLimits) as number[];
   const activePresetId = getActivePreset(composerLimits)?.id;
-  const currentLanguage = (settingsDraft?.language ?? "system") as AppLanguage;
+  const currentLanguage = operation?.kind === "language" ? operation.language : settingsDraft?.language ?? "system";
   const resolvedLanguage = resolveAppLanguage(currentLanguage);
   const settingsDateTimeFormatter = useMemo(
     () => new Intl.DateTimeFormat(resolvedLanguage === "ru" ? "ru-RU" : "en-US", {
@@ -1946,71 +1999,59 @@ export function SettingsPage() {
       ? "first-run"
       : "every-launch";
 
+  function beginSettingsOperation(request: SettingsOperation) {
+    if (!backendReady || activeOperation.current) return false;
+    activeOperation.current = request;
+    setOperation(request);
+    setFailure(null);
+    return true;
+  }
+
+  function finishSettingsOperation(request: SettingsOperation) {
+    if (activeOperation.current !== request) return;
+    activeOperation.current = null;
+    setOperation(null);
+  }
+
+  function applyConfirmedSettings(confirmed: AppSettings, baseline: AppSettings | null) {
+    setEditor(({ draft }) => ({
+      confirmed,
+      draft: rebaseSettingsDraft(baseline, draft, confirmed)
+    }));
+    void applyAppLanguage(confirmed.language);
+    window.dispatchEvent(new CustomEvent("contextforge:settings-updated", { detail: confirmed }));
+  }
+
   async function handleLanguageChange(language: AppLanguage) {
-    if (!settings || !settingsDraft || language === currentLanguage || isLanguageSaving) {
-      return;
-    }
-
-    const requestId = ++languageSaveRequestRef.current;
-    const previousLanguage = (settings.language ?? "system") as AppLanguage;
-    const nextPersistedSettings = withSettingsDefaults({
-      ...settings,
-      language
-    });
-
-    setLanguageSaveFailed(false);
-    setIsLanguageSaving(true);
-    setSettings(nextPersistedSettings);
-    setSettingsDraft((current) => current ? { ...current, language } : current);
-    void applyAppLanguage(language);
+    if (!settings || !settingsDraft || language === settings.language) return;
+    const request: SettingsOperation = { kind: "language", language, previousLanguage: settings.language };
+    if (!beginSettingsOperation(request)) return;
 
     try {
-      const updatedSettings = withSettingsDefaults(
-        await (localDesktop ? updateDesktopPreferences({ language }) : updateAppSettings(nextPersistedSettings))
+      void applyAppLanguage(language);
+      const confirmed = withSettingsDefaults(
+        await (localDesktop ? updateDesktopPreferences({ language }) : updateAppSettings({ language }))
       );
-
-      if (languageSaveRequestRef.current !== requestId) {
-        return;
-      }
-
-      setSettings(updatedSettings);
-      setSettingsDraft((current) => current
-        ? { ...current, language: updatedSettings.language ?? language }
-        : updatedSettings
-      );
-      window.dispatchEvent(
-        new CustomEvent("contextforge:settings-updated", {
-          detail: updatedSettings
-        })
-      );
+      if (activeOperation.current !== request) return;
+      applyConfirmedSettings(confirmed, settings);
     } catch (error) {
-      if (languageSaveRequestRef.current !== requestId) {
-        return;
-      }
-
+      if (activeOperation.current !== request) return;
+      setFailure({ kind: "language", language });
+      void applyAppLanguage(request.previousLanguage);
       console.error("Failed to save application language", error);
-      setLanguageSaveFailed(true);
-      setSettings((current) => current ? { ...current, language: previousLanguage } : current);
-      setSettingsDraft((current) => current ? { ...current, language: previousLanguage } : current);
-      void applyAppLanguage(previousLanguage);
     } finally {
-      if (languageSaveRequestRef.current === requestId) {
-        setIsLanguageSaving(false);
-      }
+      finishSettingsOperation(request);
     }
   }
 
-  function updateSettingsDraft(patch: Partial<AppSettings>) {
-    setSettingsDraft((current) => {
-      if (!current) {
-        return current;
+  function updateSettingsDraft(patch: Partial<AppSettings> | ((draft: AppSettings) => Partial<AppSettings>)) {
+    setEditor((current) => current.draft ? {
+      ...current,
+      draft: {
+        ...current.draft,
+        ...(typeof patch === "function" ? patch(current.draft) : patch)
       }
-
-      return {
-        ...current,
-        ...patch
-      };
-    });
+    } : current);
   }
 
   function updateComposerLimits(nextLimits: AppSettings["composerFileLimits"]) {
@@ -2020,17 +2061,16 @@ export function SettingsPage() {
   }
 
   function updateComposerLimit(key: ComposerLimitKey, value: number) {
-    updateComposerLimits({
-      ...composerLimits,
-      [key]: clampLimit(value)
-    });
+    updateSettingsDraft((draft) => ({
+      composerFileLimits: { ...draft.composerFileLimits, [key]: clampLimit(value) }
+    }));
   }
 
-  async function loadOllamaInfo() {
+  async function loadSettings(discardDraft = false) {
+    const request: SettingsOperation = { kind: "load" };
+    if (!beginSettingsOperation(request)) return;
+    const baseline = discardDraft ? settingsDraft : settings;
     try {
-      setIsLoading(true);
-      setActiveAction("refresh");
-
       const [appSettings, status, modelList, diagnosticsHistory] = await Promise.all([
         getAppSettings(),
         localDesktop ? Promise.resolve(null) : getOllamaStatus(),
@@ -2041,91 +2081,87 @@ export function SettingsPage() {
         })
       ]);
 
-      const normalizedSettings = withSettingsDefaults(appSettings);
-      setSettingsFailed(false);
-
-      setSettings(normalizedSettings);
-      setSettingsDraft(normalizedSettings);
-      void applyAppLanguage(normalizedSettings.language ?? "system");
+      if (activeOperation.current !== request) return;
+      applyConfirmedSettings(withSettingsDefaults(appSettings), baseline);
       setOllamaStatus(status);
       setModels(modelList);
       setSelectorDiagnosticsHistory(diagnosticsHistory);
-
     } catch (error) {
-      setSettingsFailed(true);
+      if (activeOperation.current !== request) return;
+      setFailure({ kind: "load" });
       console.error("Failed to refresh settings", error);
     } finally {
-      setIsLoading(false);
-      setActiveAction(null);
+      finishSettingsOperation(request);
     }
   }
 
+  function requestRefresh() {
+    if (!canRequest) return;
+    if (hasUnsavedChanges) setConfirmRefresh(true);
+    else void loadSettings();
+  }
+
   async function loadStorageAudit() {
+    const request = ++storageRequest.current;
     try {
       setIsStorageAuditLoading(true);
-      if (localDesktop) setManagedStorage(await getDesktopStorageStatus());
-      else setStorageAudit(await getStorageAudit());
+      if (localDesktop) {
+        const storage = await getDesktopStorageStatus();
+        if (storageRequest.current !== request) return;
+        setManagedStorage(storage);
+      } else {
+        const audit = await getStorageAudit();
+        if (storageRequest.current !== request) return;
+        setStorageAudit(audit);
+      }
       setStorageFailed(false);
     } catch (error) {
+      if (storageRequest.current !== request) return;
       setManagedStorage(null);
       setStorageFailed(true);
       console.error("Failed to load storage audit", error);
     } finally {
-      setIsStorageAuditLoading(false);
+      if (storageRequest.current === request) setIsStorageAuditLoading(false);
     }
   }
 
   async function handleSaveSettings() {
-    if (!settingsDraft) {
-      return;
-    }
-
+    if (!settingsDraft || (!hasUnsavedChanges && failure?.kind !== "save")) return;
+    const request: SettingsOperation = { kind: "save" };
+    if (!beginSettingsOperation(request)) return;
+    const submitted = settingsDraft;
     try {
-      setIsLoading(true);
-      setActiveAction("save");
-
       const updatedSettings = withSettingsDefaults(
         await (localDesktop ? updateDesktopPreferences({
-          defaultTargetTool: settingsDraft.defaultTargetTool,
-          defaultTaskType: settingsDraft.defaultTaskType,
-          taskUnderstandingInteractionMode: settingsDraft.taskUnderstandingInteractionMode,
-          contextQualityMode: settingsDraft.contextQualityMode,
-          selectorPipelineMode: settingsDraft.selectorPipelineMode,
-          composerFileLimits: settingsDraft.composerFileLimits,
-          sidebarShowDescriptions: settingsDraft.sidebarShowDescriptions,
-          focusModeBehavior: settingsDraft.focusModeBehavior,
-          workspaceDensity: settingsDraft.workspaceDensity,
-          onboardingEnabled: settingsDraft.onboardingEnabled,
-          onboardingShowEveryLaunch: settingsDraft.onboardingShowEveryLaunch,
-        }) : updateAppSettings(settingsDraft))
+          defaultTargetTool: submitted.defaultTargetTool,
+          defaultTaskType: submitted.defaultTaskType,
+          taskUnderstandingInteractionMode: submitted.taskUnderstandingInteractionMode,
+          contextQualityMode: submitted.contextQualityMode,
+          ...(!selectorUnavailable ? { selectorPipelineMode: submitted.selectorPipelineMode } : {}),
+          composerFileLimits: submitted.composerFileLimits,
+          sidebarShowDescriptions: submitted.sidebarShowDescriptions,
+          focusModeBehavior: submitted.focusModeBehavior,
+          workspaceDensity: submitted.workspaceDensity,
+          onboardingEnabled: submitted.onboardingEnabled,
+          onboardingShowEveryLaunch: submitted.onboardingShowEveryLaunch,
+        }) : updateAppSettings(submitted))
       );
 
-      setSettings(updatedSettings);
-      setSettingsDraft(updatedSettings);
-      setSettingsFailed(false);
-      void applyAppLanguage(updatedSettings.language ?? "system");
-      window.dispatchEvent(
-        new CustomEvent("contextforge:settings-updated", {
-          detail: updatedSettings
-        })
-      );
-
-      if (localDesktop) return;
-      const [status, modelList] = await Promise.all([
-        getOllamaStatus(),
-        getOllamaModels()
-      ]);
-
-      setOllamaStatus(status);
-      setModels(modelList);
-
-
+      if (activeOperation.current !== request) return;
+      applyConfirmedSettings(updatedSettings, submitted);
+      if (!localDesktop) {
+        const info = await Promise.all([getOllamaStatus(), getOllamaModels()]).catch(() => null);
+        if (info && activeOperation.current === request) {
+          setOllamaStatus(info[0]);
+          setModels(info[1]);
+        }
+      }
     } catch (error) {
-      setSettingsFailed(true);
+      if (activeOperation.current !== request) return;
+      setFailure({ kind: "save" });
       console.error("Failed to save settings", error);
     } finally {
-      setIsLoading(false);
-      setActiveAction(null);
+      finishSettingsOperation(request);
     }
   }
 
@@ -2138,15 +2174,34 @@ export function SettingsPage() {
     }
   }
 
-  useEffect(() => {
-    if (!localDesktop || backendStatus?.state === "ready") void loadOllamaInfo();
-  }, [localDesktop, backendStatus?.state, backendStatus?.generation]);
+  useLayoutEffect(() => {
+    if (backendReady) void loadSettings();
+    else setOperation(null);
+    return () => {
+      const previous = activeOperation.current;
+      activeOperation.current = null;
+      if (previous?.kind === "language") void applyAppLanguage(previous.previousLanguage);
+    };
+  }, [backendReady, backendStatus?.generation]);
 
-  useEffect(() => {
-    if (activeSection === "storage" && (!localDesktop || backendStatus?.state === "ready")) void loadStorageAudit();
-    else if (localDesktop) setManagedStorage(null);
-  }, [activeSection, localDesktop, backendStatus?.state, backendStatus?.generation]);
+  useLayoutEffect(() => {
+    if (activeSection === "storage" && backendReady) void loadStorageAudit();
+    else {
+      setIsStorageAuditLoading(false);
+      if (localDesktop) setManagedStorage(null);
+    }
+    return () => { ++storageRequest.current; };
+  }, [activeSection, localDesktop, backendReady, backendStatus?.generation]);
 
+  const showLoadError = status === "loadError";
+  const showSaveError = preferencesStatus === "saveError";
+  const errorMessage = showLoadError ? t(backendReady ? "settings.editorState.loadFailed" : "settings.editorState.unavailable")
+    : t(languageSaveFailed ? "settings.languageSaveFailed" : "settings.editorState.saveFailed");
+  function retryFailedOperation() {
+    if (failure?.kind === "language") void handleLanguageChange(failure.language);
+    else if (showSaveError) void handleSaveSettings();
+    else void loadSettings();
+  }
 
   return (
     <section className="settings-page space-y-5 text-render-crisp">
@@ -2154,7 +2209,7 @@ export function SettingsPage() {
         icon={<Settings size={18} />}
         eyebrow={t("settings.workspaceEyebrow")}
         title={t("settings.workspaceTitle")}
-        description={t("settings.workspaceDescription")}
+        description={t(localDesktop ? "settings.desktopWorkspaceDescription" : "settings.workspaceDescription")}
         aside={
           <div className="flex flex-wrap items-center justify-end gap-3">
             {backendStatus?.profileMode ? (
@@ -2174,13 +2229,21 @@ export function SettingsPage() {
               icon={RefreshCw}
               label={t("common.refresh")}
               loadingLabel={t("common.refreshing")}
-              loading={activeAction === "refresh"}
-              disabled={isLoading}
+              loading={operation?.kind === "load"}
+              disabled={!canRequest}
               variant="secondary"
-              onClick={loadOllamaInfo}
+              onClick={requestRefresh}
             />
+            <div
+              role="status"
+              data-settings-status={status}
+              className={`inline-flex h-10 items-center gap-2 rounded-full border px-4 text-sm ${settingsStatusColors[status]}`}
+            >
+              <StatusIcon size={15} aria-hidden="true" className={status === "loading" || status === "saving" ? "animate-spin motion-reduce:animate-none" : undefined} />
+              {statusLabel}
+            </div>
             <AnimatePresence mode="wait" initial={false}>
-              {hasUnsavedChanges ? (
+              {(hasUnsavedChanges || operation?.kind === "save") && (
                 <motion.div
                   key="save-action"
                   initial={{ opacity: 0, x: 6 }}
@@ -2192,25 +2255,12 @@ export function SettingsPage() {
                     icon={Save}
                     label={t("common.saveChanges")}
                     loadingLabel={t("common.saving")}
-                    loading={activeAction === "save"}
-                    disabled={isLoading || isLanguageSaving || !settingsDraft}
+                    loading={operation?.kind === "save"}
+                    disabled={!canRequest || !settingsDraft}
                     variant="primary"
                     pulse
                     onClick={handleSaveSettings}
                   />
-                </motion.div>
-              ) : (
-                <motion.div
-                  key="saved-state"
-                  role="status"
-                  initial={{ opacity: 0, x: 6 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: 6 }}
-                  transition={{ duration: 0.16 }}
-                  className="inline-flex h-10 items-center gap-2 rounded-full border border-emerald-400/20 bg-emerald-400/10 px-4 text-sm text-emerald-200"
-                >
-                  <CheckCircle2 size={15} />
-                  {t("settings.allChangesSaved")}
                 </motion.div>
               )}
             </AnimatePresence>
@@ -2218,10 +2268,37 @@ export function SettingsPage() {
         }
       />
 
+      {(showLoadError || showSaveError) && (
+        <div className="cf-card flex flex-wrap items-center justify-between gap-3 p-4">
+          <p role="alert" className="text-sm text-rose-300">{errorMessage}</p>
+          <Button type="button" variant="secondary" disabled={!canRequest} onClick={retryFailedOperation}>
+            <RefreshCw size={15} />
+            {t(showLoadError ? "settings.editorState.retryLoad" : languageSaveFailed
+              ? "settings.editorState.retryLanguage" : "settings.editorState.retrySave")}
+          </Button>
+        </div>
+      )}
+
+      {confirmRefresh && (
+        <ConfirmDialog
+          title={t("settings.editorState.refreshTitle")}
+          description={t("settings.editorState.refreshDescription")}
+          confirmLabel={t("settings.editorState.refreshDiscard")}
+          cancelLabel={t("settings.editorState.refreshCancel")}
+          confirmDisabled={!canRequest}
+          onClose={() => setConfirmRefresh(false)}
+          onConfirm={() => {
+            setConfirmRefresh(false);
+            void loadSettings(true);
+          }}
+        />
+      )}
+
       <div className="grid gap-5 xl:grid-cols-[260px_minmax(0,1fr)]">
         <SettingsSidebar
           activeSection={activeSection}
-          hasUnsavedChanges={hasUnsavedChanges}
+          status={status}
+          statusLabel={statusLabel}
           onChange={setActiveSection}
         />
 
@@ -2236,22 +2313,24 @@ export function SettingsPage() {
               className="space-y-5"
               style={{ willChange: "opacity" }}
             >
-              {settingsFailed && <p role="alert" className="text-sm text-rose-300">{t("settings.operationFailed")}</p>}
-              <div className="min-w-0 space-y-5">
+              <fieldset
+                disabled={!settingsDraft && ["general", "ai", "generation", "composer", "interface"].includes(activeSection)}
+                className="min-w-0 space-y-5"
+              >
               {activeSection === "ai" && (
                 <>
                   <SectionHeader
                     icon={<Bot size={13} />}
                     label={t("settings.aiEngine")}
-                    title={t("settings.aiTitle")}
-                    description={t("settings.aiDescription")}
+                    title={t(localDesktop ? "settings.desktopAiTitle" : "settings.aiTitle")}
+                    description={t(localDesktop ? "settings.desktopAiDescription" : "settings.aiDescription")}
                   />
 
                   <SettingCard
                     icon={<Bot size={18} />}
                     label={t("settings.aiEngine")}
                     title={t("settings.ollamaIntegration")}
-                    description={t("settings.ollamaIntegrationDesc")}
+                    description={t(localDesktop ? "settings.desktopOllamaSettings" : "settings.ollamaIntegrationDesc")}
                   >
                     <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
                       {localDesktop ? <span className="cf-badge">{t("settings.providerDisabled")}</span> : <StatusBadge status={ollamaStatus} />}
@@ -2276,7 +2355,7 @@ export function SettingsPage() {
                             })
                           }
                           className="cf-input mt-3"
-                          placeholder="http://localhost:11434"
+                          placeholder={localDesktop ? t("settings.noUrl") : "http://localhost:11434"}
                         />
                       </div>
 
@@ -2296,12 +2375,10 @@ export function SettingsPage() {
                   <SettingCard
                     icon={<Server size={18} />}
                     label={t("settings.localModels")}
-                    title={t("settings.detectedModels")}
-                    description={t("settings.detectedModelsDesc")}
+                    title={t(localDesktop ? "settings.ollamaModels" : "settings.detectedModels")}
+                    description={t(localDesktop ? "settings.modelDiscoveryRestricted" : "settings.detectedModelsDesc")}
                   >
-                    {localDesktop ? (
-                      <p className="text-sm text-neutral-400">{t("settings.modelDiscoveryRestricted")}</p>
-                    ) : models.length === 0 ? (
+                    {localDesktop ? null : models.length === 0 ? (
                       <div className="rounded-2xl border border-neutral-900 bg-black/40 p-5">
                         <p className="text-sm font-medium text-white">
                           {t("settings.noModels")}
@@ -2388,7 +2465,7 @@ export function SettingsPage() {
                     icon={<SlidersHorizontal size={13} />}
                     label={t("settings.generation")}
                     title={t("settings.generationTitle")}
-                    description={t("settings.generationDescription")}
+                    description={t(localDesktop ? "settings.desktopGenerationDescription" : "settings.generationDescription")}
                   />
 
                   <div className="grid items-start gap-5">
@@ -2396,7 +2473,7 @@ export function SettingsPage() {
                       icon={<SlidersHorizontal size={18} />}
                       label={t("settings.generationPreferences")}
                       title={t("settings.defaultTaskPackBehavior")}
-                      description={t("settings.defaultTaskPackBehaviorDesc")}
+                      description={t(localDesktop ? "settings.desktopTaskPackDefaults" : "settings.defaultTaskPackBehaviorDesc")}
                     >
                       <div className="grid gap-4 md:grid-cols-2">
                         <div>
@@ -2426,6 +2503,7 @@ export function SettingsPage() {
                               }
                             ]}
                           />
+                          {localDesktop && <p className="mt-2 text-xs text-neutral-400">{t("settings.templateOnlyLocal")}</p>}
                         </div>
 
                         <div>
@@ -2487,7 +2565,7 @@ export function SettingsPage() {
                             }
                             options={defaultModelOptions}
                           />
-                          {localDesktop && <p className="mt-2 text-xs text-neutral-400">{t("settings.templateOnlyLocal")}</p>}
+                          {localDesktop && <p className="mt-2 text-xs text-neutral-400">{t("settings.modelDiscoveryRestricted")}</p>}
                         </div>
                       </div>
                     </SettingCard>
@@ -2496,7 +2574,7 @@ export function SettingsPage() {
                       icon={<Sparkles size={18} />}
                       label={t("settings.generationModes")}
                       title={t("settings.templateVsOllama")}
-                      description={t("settings.templateVsOllamaDesc")}
+                      description={t(localDesktop ? "settings.desktopGenerationModes" : "settings.templateVsOllamaDesc")}
                       defaultOpen={false}
                       storageId="generation-mode-guide-v2"
                     >
@@ -2530,7 +2608,7 @@ export function SettingsPage() {
                             ) : (
                               <XCircle
                                 size={16}
-                                className="mt-0.5 text-red-400"
+                                className={localDesktop ? "mt-0.5 text-neutral-500" : "mt-0.5 text-red-400"}
                               />
                             )}
 
@@ -2607,7 +2685,7 @@ export function SettingsPage() {
                     <HorizontalSlidingSelector
                       items={composerEngineModeOptions}
                       activeIndex={composerEngineModeOptions.findIndex(
-                        (option) => option.value === (settingsDraft?.contextComposerEngineMode ?? (localDesktop ? "v2_primary" : "legacy"))
+                        (option) => option.value === composerEngineMode
                       )}
                       getItemKey={(option) => option.value}
                       isItemDisabled={(option) => localDesktop && option.value !== "v2_primary"}
@@ -2632,21 +2710,20 @@ export function SettingsPage() {
                     icon={<Layers3 size={18} />}
                     label={t("settings.selectorExperimentalLabel")}
                     title={t("settings.selectorRolloutTitle")}
-                    description={t("settings.selectorRolloutDescription")}
+                    description={t(selectorUnavailable ? "settings.selectorUnavailableV2" : "settings.selectorRolloutDescription")}
                   >
                     <HorizontalSlidingSelector
                       items={selectorModeOptions}
-                      activeIndex={selectorModeOptions.findIndex(
+                      activeIndex={selectorUnavailable ? -1 : selectorModeOptions.findIndex(
                         (option) =>
                           option.value ===
                           (settingsDraft?.selectorPipelineMode ?? "legacy")
                       )}
                       getItemKey={(option) => option.value}
-                      onSelect={(option) =>
-                        updateSettingsDraft({
-                          selectorPipelineMode: option.value
-                        })
-                      }
+                      isItemDisabled={() => selectorUnavailable}
+                      onSelect={(option) => {
+                        if (!selectorUnavailable) updateSettingsDraft({ selectorPipelineMode: option.value });
+                      }}
                       ariaLabel={t("settings.selectorRolloutTitle")}
                       itemClassName="rounded-[0.95rem] text-left"
                       renderItem={(option, isActive) => (
@@ -2658,6 +2735,11 @@ export function SettingsPage() {
                         />
                       )}
                     />
+                    {selectorUnavailable && settings && (
+                      <p className="mt-3 text-xs leading-5 text-neutral-400">
+                        {t("settings.selectorSavedPreference", { mode: getSelectorModeCopy(settings.selectorPipelineMode, t).label })}
+                      </p>
+                    )}
 
                     <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-neutral-900 bg-black/35 p-4">
                       <div>
@@ -2814,6 +2896,7 @@ export function SettingsPage() {
                         (option) => option.value === currentLanguage
                       )}
                       getItemKey={(option) => option.value}
+                      isItemDisabled={() => !canRequest || !settingsDraft}
                       onSelect={(option) => handleLanguageChange(option.value)}
                       ariaLabel={t("settings.languageTitle")}
                       itemClassName="rounded-[0.95rem] text-left"
@@ -2836,7 +2919,7 @@ export function SettingsPage() {
 
                         <div>
                           <p className="text-sm font-medium text-white">
-                            {t("settings.languageCurrent")}: {resolvedLanguage.toUpperCase()}
+                            {t("settings.languageCurrent")}: {settings ? resolvedLanguage.toUpperCase() : "—"}
                           </p>
                           <p className={[
                             "mt-0.5 text-xs",
@@ -2846,7 +2929,7 @@ export function SettingsPage() {
                               ? t("settings.languageSaveFailed")
                               : isLanguageSaving
                                 ? t("settings.languageSavingDescription")
-                                : t("settings.languageSavedAutomatically")}
+                                : !languageAwaitingLoad ? t("settings.languageSavedAutomatically") : null}
                           </p>
                         </div>
                       </div>
@@ -2855,7 +2938,7 @@ export function SettingsPage() {
                         "rounded-full border px-3 py-1 text-[10px] uppercase tracking-[0.14em]",
                         languageSaveFailed
                           ? "border-rose-400/20 bg-rose-400/10 text-rose-200"
-                          : isLanguageSaving
+                          : isLanguageSaving || languageAwaitingLoad
                             ? "border-white/10 bg-white/[0.045] text-neutral-400"
                             : "border-emerald-400/20 bg-emerald-400/10 text-emerald-200"
                       ].join(" ")}>
@@ -2863,7 +2946,7 @@ export function SettingsPage() {
                           ? t("settings.languageSaveErrorBadge")
                           : isLanguageSaving
                             ? t("settings.languageSavingBadge")
-                            : t("settings.languageSavedBadge")}
+                            : languageAwaitingLoad ? statusLabel : t("settings.languageSavedBadge")}
                       </span>
                     </div>
                   </SettingCard>
@@ -3151,7 +3234,7 @@ export function SettingsPage() {
                     title={t("settings.keyboardShortcuts")}
                     description={t("settings.keyboardShortcutsDesc")}
                   >
-                    <KeyboardShortcutEditor />
+                    <KeyboardShortcutEditor onPersistenceStatusChange={setShortcutStatus} />
                   </SettingCard>                </>
               )}
 
@@ -3163,7 +3246,7 @@ export function SettingsPage() {
               )}
 
               {activeSection === "updates" && (
-                <PlaceholderSettingsPanel sectionId="updates" />
+                <PlaceholderSettingsPanel sectionId="updates" updatesUnavailable={localDesktop} />
               )}
 
               {activeSection === "storage" && (
@@ -3271,11 +3354,11 @@ export function SettingsPage() {
                     <div className="grid gap-3 md:grid-cols-3">
                       <PlannedInterfaceFeature icon={Download} title={t("settings.diagnosticsBundle")} description={t("settings.diagnosticsBundleDesc")} badge={t("settings.planned")} />
                       <PlannedInterfaceFeature icon={Server} title={t("settings.dataLocation")} description={t("settings.dataLocationDesc")} badge={t("settings.planned")} />
-                      <PlannedInterfaceFeature icon={Trash2} title={t("settings.resetSettings")} description={t("settings.resetSettingsDesc")} badge={t("settings.planned")} />
+                      <PlannedInterfaceFeature icon={Trash2} title={t("settings.resetSettings")} description={t(localDesktop ? "settings.desktopResetUnavailable" : "settings.resetSettingsDesc")} badge={t("settings.planned")} />
                     </div>
                   </SettingCard>                </>
               )}
-              </div>
+              </fieldset>
             </motion.div>
           </AnimatePresence>
         </div>
