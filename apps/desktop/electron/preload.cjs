@@ -59,6 +59,16 @@ contextBridge.exposeInMainWorld("contextforge", {
     },
   },
   githubIssues: { request: command => invokeDesktop("desktop:github-issues", command) },
+  discordPresence: {
+    getStatus: () => invokeDesktop("desktop:discord-status"),
+    setEnabled: (enabled, language) => invokeDesktop("desktop:discord-consent", enabled, language),
+    setActivity: activity => invokeDesktop("desktop:discord-activity", activity),
+    onStatus: callback => {
+      const listener = (_event, status) => callback(status);
+      ipcRenderer.on("desktop:discord-status-changed", listener);
+      return () => ipcRenderer.removeListener("desktop:discord-status-changed", listener);
+    },
+  },
   readonlyBackend: {
     request: (input) => invokeDesktop("desktop:request", input),
     status: () => invokeDesktop("desktop:status"),

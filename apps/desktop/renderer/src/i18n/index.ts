@@ -400,6 +400,16 @@ const resources = {
         discordTitle: "Discord activity",
         discordDescription:
           "Show generic ContextForge status and activity type in Discord without project names, tasks, or paths.",
+        discordConnection: {
+          loading: "Checking the Discord preference…",
+          disabled: "Activity sharing is off.",
+          connecting: "Connecting to Discord…",
+          waiting: "Waiting for Discord. ContextForge will try again.",
+          connected: "Connected to Discord.",
+          retrying: "Connected to Discord. Retrying the activity update…",
+          unavailable: "Could not check or update the Discord preference.",
+        },
+        discordStorageError: "Could not read or save consent in this local profile. Check the setting before restarting.",
         notificationsTitle: "Windows notifications",
         notificationsDescription:
           "Notify when a Task Pack or Validation Lab run finishes while ContextForge is in the background.",
@@ -6706,6 +6716,16 @@ const resources = {
         discordTitle: "Активность в Discord",
         discordDescription:
           "Показывать в профиле Discord общий статус ContextForge и текущий тип активности без названий проектов, задач и путей.",
+        discordConnection: {
+          loading: "Проверяем настройку Discord…",
+          disabled: "Передача активности выключена.",
+          connecting: "Подключаемся к Discord…",
+          waiting: "Ожидаем Discord. ContextForge повторит подключение.",
+          connected: "Подключено к Discord.",
+          retrying: "Связь с Discord установлена. Повторяем отправку активности…",
+          unavailable: "Не удалось проверить или обновить настройку Discord.",
+        },
+        discordStorageError: "Не удалось прочитать или сохранить согласие в локальном профиле. Проверьте настройку перед перезапуском.",
         notificationsTitle: "Уведомления Windows",
         notificationsDescription:
           "Сообщать о завершении пакета задачи или Validation Lab, когда окно ContextForge находится в фоне.",

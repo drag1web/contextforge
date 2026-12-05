@@ -2,6 +2,11 @@ const { Client } = require("@xhayper/discord-rpc");
 
 const DEFAULT_ACTIVITY = "dashboard";
 const RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000];
+const PUBLISH_RETRY_DELAYS_MS = [1_000, 2_000, 5_000];
+const CONNECT_TIMEOUT_MS = 10_000;
+const PUBLISH_TIMEOUT_MS = 5_000;
+const CLEAR_TIMEOUT_MS = 750;
+const DESTROY_TIMEOUT_MS = 250;
 
 const ACTIVITY_COPY = Object.freeze({
   dashboard: {
@@ -91,209 +96,167 @@ function isKnownActivity(activity) {
     Object.prototype.hasOwnProperty.call(ACTIVITY_COPY, activity);
 }
 
-function createDiscordPresenceService({ clientId }) {
+function rpcOutcome(call, timeoutMs, signal) {
+  return new Promise(resolve => {
+    if (signal?.aborted) { resolve("cancelled"); return; }
+    const timer = setTimeout(() => finish("timeout"), timeoutMs);
+    const cancel = () => finish("cancelled");
+    function finish(outcome) {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+      resolve(outcome);
+    }
+    signal?.addEventListener("abort", cancel, { once: true });
+    try { Promise.resolve(call()).then(() => finish("ok"), () => finish("failed")); }
+    catch { finish("failed"); }
+  });
+}
+
+function createDiscordPresenceService({ clientId, onStatus = () => {} }) {
   if (typeof clientId !== "string" || !/^\d{17,20}$/.test(clientId)) {
     throw new Error("DISCORD_PRESENCE_INVALID_CLIENT_ID");
   }
 
-  let client = null;
-  let connectInFlight = false;
-  let reconnectTimer = null;
-  let retryIndex = 0;
-  let stopped = true;
+  let running = false;
+  let session = null;
+  let closing = null;
+  let retryTimer = null;
+  let connectionFailures = 0;
   let desiredActivity = DEFAULT_ACTIVITY;
-  let lastAppliedActivity = null;
-
+  let state = "disabled";
   const sessionStartedAt = new Date();
 
-  function clearReconnectTimer() {
-    if (!reconnectTimer) return;
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
+  function report(next) {
+    if (state === next) return;
+    state = next;
+    onStatus(state);
   }
 
-  async function retireClient(target, { clearActivity = false } = {}) {
-    if (!target) return;
+  function clearRetry() {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
 
-    try {
-      target.removeAllListeners?.();
-    } catch {
-      // Listener cleanup must never affect the desktop application.
-    }
+  function retry(delays, failures, next) {
+    clearRetry();
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      next();
+    }, delays[Math.min(failures - 1, delays.length - 1)]);
+    retryTimer.unref?.();
+  }
 
-    if (clearActivity && target.isConnected && target.user) {
-      try {
-        await target.user.clearActivity();
-      } catch {
-        // Discord may already be closed. Presence shutdown is best-effort.
+  const isCurrent = current => running && session === current;
+
+  function retire(current, clearActivity) {
+    if (!current) return closing ?? Promise.resolve();
+    session = null;
+    current.abort.abort();
+    const { client } = current;
+    const finished = (async () => {
+      // The IPC transport writes synchronously. Clear is queued after every
+      // submitted activity on this socket, with no later activity writes.
+      if (clearActivity && client.isConnected && client.user) {
+        await rpcOutcome(() => client.user.clearActivity(), CLEAR_TIMEOUT_MS);
       }
-    }
-
-    try {
-      await target.destroy();
-    } catch {
-      // Discord IPC teardown is intentionally fail-silent.
-    }
+      await rpcOutcome(() => client.destroy(), DESTROY_TIMEOUT_MS);
+    })();
+    closing = finished;
+    void finished.then(() => { if (closing === finished) closing = null; });
+    return finished;
   }
 
-  function buildActivity(activity) {
-    const copy = ACTIVITY_COPY[activity] ?? ACTIVITY_COPY[DEFAULT_ACTIVITY];
-
-    return {
-      details: copy.details,
-      state: copy.state,
-      startTimestamp: sessionStartedAt
-    };
+  function dropped(current, clearActivity = false) {
+    if (!isCurrent(current)) return;
+    void retire(current, clearActivity);
+    report("waiting");
+    retry(RETRY_DELAYS_MS, ++connectionFailures, () => void connect());
   }
 
-  async function applyDesiredActivity(target = client) {
-    if (
-      stopped ||
-      !target ||
-      target !== client ||
-      !target.isConnected ||
-      !target.user ||
-      lastAppliedActivity === desiredActivity
-    ) {
+  async function publish(current) {
+    if (!current || !isCurrent(current) || !current.ready || current.sending || retryTimer || current.applied === desiredActivity) return;
+    const { client } = current;
+    if (!client.isConnected || !client.user) {
+      dropped(current);
       return;
     }
-
-    const activityToApply = desiredActivity;
-
-    try {
-      await target.user.setActivity(buildActivity(activityToApply));
-
-      if (!stopped && target === client) {
-        lastAppliedActivity = activityToApply;
-      }
-    } catch {
-      if (target === client) {
-        lastAppliedActivity = null;
-      }
+    const activity = desiredActivity;
+    current.sending = true;
+    const result = await rpcOutcome(() => client.user.setActivity({
+      ...ACTIVITY_COPY[activity], startTimestamp: sessionStartedAt,
+    }), PUBLISH_TIMEOUT_MS, current.abort.signal);
+    if (!isCurrent(current)) return;
+    current.sending = false;
+    if (result === "ok") {
+      current.applied = activity;
+      current.failures = 0;
+      report("connected");
+      void publish(current);
+    } else if (result === "timeout" || !client.isConnected) {
+      dropped(current, true);
+    } else {
+      current.applied = null;
+      report("retrying");
+      retry(PUBLISH_RETRY_DELAYS_MS, ++current.failures, () => void publish(current));
     }
-  }
-
-  function scheduleReconnect() {
-    if (stopped || reconnectTimer || connectInFlight || client) {
-      return;
-    }
-
-    const delay =
-      RETRY_DELAYS_MS[Math.min(retryIndex, RETRY_DELAYS_MS.length - 1)];
-    retryIndex += 1;
-
-    reconnectTimer = setTimeout(() => {
-      reconnectTimer = null;
-      void connect();
-    }, delay);
-
-    reconnectTimer.unref?.();
   }
 
   async function connect() {
-    if (stopped || connectInFlight || client) {
+    if (closing) await closing;
+    if (!running || session || retryTimer) return;
+    report("connecting");
+    let client;
+    try {
+      client = new Client({ clientId });
+    } catch {
+      report("waiting");
+      retry(RETRY_DELAYS_MS, ++connectionFailures, () => void connect());
       return;
     }
+    const current = { client, abort: new AbortController(), ready: false, sending: false, applied: null, failures: 0 };
+    session = current;
+    client.on("disconnected", () => dropped(current));
 
-    connectInFlight = true;
-    const nextClient = new Client({ clientId });
-    client = nextClient;
-
-    nextClient.on("disconnected", () => {
-      if (client !== nextClient) {
-        return;
-      }
-
-      client = null;
-      connectInFlight = false;
-      lastAppliedActivity = null;
-
-      try {
-        nextClient.removeAllListeners?.();
-      } catch {
-        // Ignore listener cleanup errors.
-      }
-
-      scheduleReconnect();
-    });
-
-    try {
-      await nextClient.login();
-
-      if (stopped || client !== nextClient) {
-        await retireClient(nextClient);
-        return;
-      }
-
-      connectInFlight = false;
-      retryIndex = 0;
-      lastAppliedActivity = null;
-      await applyDesiredActivity(nextClient);
-    } catch {
-      if (client === nextClient) {
-        client = null;
-      }
-
-      connectInFlight = false;
-      lastAppliedActivity = null;
-
-      await retireClient(nextClient);
-      scheduleReconnect();
+    const result = await rpcOutcome(async () => {
+      await client.login();
+      // A transport still acquiring its socket can finish after cancellation.
+      if (!isCurrent(current)) await rpcOutcome(() => client.destroy(), DESTROY_TIMEOUT_MS);
+    }, CONNECT_TIMEOUT_MS, current.abort.signal);
+    if (!isCurrent(current)) return;
+    if (result !== "ok" || !client.isConnected || !client.user) {
+      dropped(current);
+      return;
     }
+    current.ready = true;
+    connectionFailures = 0;
+    report("connected");
+    void publish(current);
   }
 
   function start() {
-    if (!stopped) {
-      return;
-    }
-
-    stopped = false;
-    retryIndex = 0;
-    clearReconnectTimer();
+    if (running) return;
+    running = true;
+    connectionFailures = 0;
+    report("connecting");
     void connect();
   }
 
   function setActivity(activity) {
-    if (!isKnownActivity(activity)) {
-      return false;
-    }
-
+    if (!isKnownActivity(activity)) return false;
     desiredActivity = activity;
-    void applyDesiredActivity();
+    if (session?.ready) void publish(session);
     return true;
   }
 
   function stop() {
-    if (stopped) {
-      return;
-    }
-
-    stopped = true;
-    clearReconnectTimer();
-    connectInFlight = false;
-    lastAppliedActivity = null;
-
-    const currentClient = client;
-    client = null;
-
-    if (currentClient) {
-      void retireClient(currentClient, { clearActivity: true });
-    }
+    running = false;
+    clearRetry();
+    const finished = retire(session, true);
+    report("disabled");
+    return finished;
   }
 
-  function getStatus() {
-    return {
-      connected: Boolean(client?.isConnected),
-      activity: desiredActivity
-    };
-  }
-
-  return {
-    start,
-    stop,
-    setActivity,
-    getStatus
-  };
+  return { start, stop, setActivity };
 }
 
 module.exports = {

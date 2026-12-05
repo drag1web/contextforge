@@ -13,7 +13,7 @@ function checkAgentsMarkdown(markdown) {
   }
 }
 // Trusted host assembly. chooseRoot is main's native dialog, never a renderer callback.
-function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, githubAuth, openGitHubRepository, chooseRoot, chooseProjectTrust, confirmProjectTrustRevocation,
+function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, githubAuth, openGitHubRepository, discordPresence, confirmDiscordPresence, chooseRoot, chooseProjectTrust, confirmProjectTrustRevocation,
   confirmTaskPack, chooseExport, chooseAgentsExport, chooseReportExport, confirmAgentsWrite, copyTaskPackText, protectedDirectories }) {
   let selecting = false, restarting = null, taskDialog = false;
   let agentsPublication = null;
@@ -45,6 +45,28 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, githubAu
     handle("desktop:github-disconnect", () => githubAuth.disconnect());
     handle("desktop:github-open-device", (_event, sessionId) => githubAuth.openDevice(sessionId));
     handle("desktop:github-open-profile", () => githubAuth.openProfile());
+  }
+  if (discordPresence) {
+    let consentInFlight = false, consentRevision = 0;
+    handle("desktop:discord-status", () => discordPresence.status());
+    handle("desktop:discord-activity", (_event, activity) => discordPresence.setActivity(activity));
+    handle("desktop:discord-consent", async (event, enabled, language) => {
+      if (typeof enabled !== "boolean" || !["ru", "en"].includes(language)) throw new Error("discord_request_invalid");
+      if (!enabled) {
+        consentRevision++;
+        return discordPresence.setEnabled(false);
+      }
+      if (consentInFlight || discordPresence.status().enabled) return discordPresence.status();
+      consentInFlight = true;
+      const revision = consentRevision;
+      try {
+        if (await confirmDiscordPresence(language === "ru")) {
+          trustedFrame(event, window, approvedUrl);
+          if (revision === consentRevision) return discordPresence.setEnabled(true);
+        }
+        return discordPresence.status();
+      } finally { consentInFlight = false; }
+    });
   }
   handle("desktop:github-repository", async (event, input) => {
     if (!input || typeof input !== "object" || !validId(input.projectId) ||

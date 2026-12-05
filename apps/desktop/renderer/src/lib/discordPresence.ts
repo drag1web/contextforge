@@ -20,12 +20,18 @@ export type DiscordPresenceActivity =
   | "account_sync"
   | "settings";
 
-type DiscordPresenceBridge = {
-  setActivity: (activity: DiscordPresenceActivity) => Promise<boolean>;
+export type DiscordPresenceStatus = {
+  enabled: boolean;
+  state: "disabled" | "connecting" | "waiting" | "connected" | "retrying";
+  storageError: boolean;
+  revision: number;
 };
 
-type ContextForgeDesktopBridge = {
-  discordPresence?: DiscordPresenceBridge;
+export type DiscordPresenceBridge = {
+  getStatus: () => Promise<DiscordPresenceStatus>;
+  setEnabled: (enabled: boolean, language: "ru" | "en") => Promise<DiscordPresenceStatus>;
+  setActivity: (activity: DiscordPresenceActivity) => Promise<boolean>;
+  onStatus: (listener: (status: DiscordPresenceStatus) => void) => () => void;
 };
 
 const PAGE_ACTIVITY: Record<string, DiscordPresenceActivity> = {
@@ -77,12 +83,8 @@ export function resolveDiscordPresenceActivity(input: {
 export async function setDiscordPresenceActivity(
   activity: DiscordPresenceActivity,
 ): Promise<void> {
-  const desktopBridge = (
-    window as Window & { contextforge?: ContextForgeDesktopBridge }
-  ).contextforge;
-
   try {
-    await desktopBridge?.discordPresence?.setActivity(activity);
+    await window.contextforge?.discordPresence?.setActivity(activity);
   } catch {
     // Discord Presence is optional and must never affect renderer behavior.
   }

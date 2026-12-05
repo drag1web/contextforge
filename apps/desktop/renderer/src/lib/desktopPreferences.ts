@@ -20,7 +20,7 @@ type ContextForgeDesktopBridge = {
 };
 
 const DEFAULT_PREFERENCES: DesktopPreferences = {
-  discordRichPresence: true,
+  discordRichPresence: false,
   windowsNotifications: true,
   taskbarActivity: true,
   windowsJumpList: true,

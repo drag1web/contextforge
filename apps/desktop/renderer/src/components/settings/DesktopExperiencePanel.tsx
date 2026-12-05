@@ -16,6 +16,7 @@ import {
 import { Switch } from "../ui/Switch";
 import { getAppSettings, updateDesktopPreferences as saveLocalPreferences } from "../../api/client";
 import { setDesktopTaskbarProgress } from "../../lib/desktopTaskbarProgress";
+import type { DiscordPresenceStatus } from "../../lib/discordPresence";
 
 type PreferenceKey = keyof DesktopPreferences;
 
@@ -43,8 +44,11 @@ function DiscordMark({
 }
 
 export function DesktopExperiencePanel() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const localDesktop = Boolean(window.contextforge?.readonlyBackend);
+  const discord = window.contextforge?.discordPresence;
+  const [discordStatus, setDiscordStatus] = useState<DiscordPresenceStatus | null>(null);
+  const [discordLoadError, setDiscordLoadError] = useState(false);
   const [failed, setFailed] = useState(false);
   const [preferences, setPreferences] = useState<DesktopPreferences | null>(null);
   const [savingKey, setSavingKey] = useState<PreferenceKey | null>(null);
@@ -72,18 +76,40 @@ export function DesktopExperiencePanel() {
     };
   }, [localDesktop]);
 
+  function acceptDiscordStatus(next: DiscordPresenceStatus) {
+    setDiscordStatus(previous => !previous || next.revision >= previous.revision ? next : previous);
+  }
+
+  useEffect(() => {
+    if (!discord) return;
+    let disposed = false;
+    const unsubscribe = discord.onStatus(status => {
+      if (!disposed) { setDiscordLoadError(false); acceptDiscordStatus(status); }
+    });
+    void discord.getStatus().then(status => {
+      if (!disposed) acceptDiscordStatus(status);
+    }).catch(() => {
+      if (!disposed) setDiscordLoadError(true);
+    });
+    return () => { disposed = true; unsubscribe(); };
+  }, [discord]);
+
   const updatePreference = async (
     key: PreferenceKey,
     value: boolean,
   ) => {
-    if (!preferences || savingKey || (localDesktop && key !== "taskbarActivity")) return;
+    if (!preferences || savingKey || (localDesktop && key !== "taskbarActivity" && key !== "discordRichPresence")) return;
+    if (key === "discordRichPresence" && (!discord || !discordStatus)) return;
 
     const previous = preferences;
     setSavingKey(key);
     setFailed(false);
 
     try {
-      if (localDesktop) {
+      if (key === "discordRichPresence" && discord) {
+        const language = i18n.resolvedLanguage?.startsWith("ru") ? "ru" : "en";
+        acceptDiscordStatus(await discord.setEnabled(value, language));
+      } else if (localDesktop) {
         const next = await saveLocalPreferences({ taskbarActivity: value });
         setPreferences({ ...previous, taskbarActivity: next.taskbarActivity === true });
         if (next.taskbarActivity !== true) await setDesktopTaskbarProgress(false);
@@ -91,8 +117,8 @@ export function DesktopExperiencePanel() {
         setPreferences(await updateDesktopPreferences({ [key]: value }));
       }
     } catch {
-      setFailed(true);
-      setPreferences(previous);
+      if (key === "discordRichPresence") setDiscordLoadError(true);
+      else { setFailed(true); setPreferences(previous); }
     } finally {
       setSavingKey(null);
     }
@@ -155,8 +181,10 @@ export function DesktopExperiencePanel() {
       ) : (
         rows.map((row, index) => {
           const Icon = row.icon;
-          const checked = preferences![row.key];
-          const restricted = localDesktop && row.key !== "taskbarActivity";
+          const isDiscord = row.key === "discordRichPresence";
+          const checked = isDiscord ? discordStatus?.enabled ?? false : preferences![row.key];
+          const restricted = isDiscord ? !discord : localDesktop && row.key !== "taskbarActivity";
+          const discordConnection = discordLoadError ? "unavailable" : discordStatus?.state ?? "loading";
 
           return (
             <motion.div
@@ -193,6 +221,13 @@ export function DesktopExperiencePanel() {
                   <p className="mt-1 max-w-4xl text-xs leading-5 text-neutral-600">
                     {restricted ? t(`settings.desktopOperationRestricted.${row.key}`) : row.description}
                   </p>
+                  {isDiscord && discord && (
+                    <p role={discordStatus?.storageError || discordLoadError ? "alert" : "status"}
+                      className="mt-1 text-xs leading-5 text-neutral-400">
+                      {t(`desktopExperience.discordConnection.${discordConnection}`)}
+                      {discordStatus?.storageError && ` ${t("desktopExperience.discordStorageError")}`}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -204,7 +239,7 @@ export function DesktopExperiencePanel() {
                 </span>
                 <Switch
                   checked={checked}
-                  disabled={savingKey !== null || restricted}
+                  disabled={savingKey !== null || restricted || (isDiscord && !discordStatus)}
                   label={t("desktopExperience.preferenceToggle", {
                     name: row.title,
                     state: checked

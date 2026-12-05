@@ -23,9 +23,7 @@ const {
   findDesktopConnectUrl,
   parseDesktopConnectUrl
 } = require("./deep-link.cjs");
-const {
-  createDiscordPresenceService
-} = require("./discord-presence.cjs");
+const { createDiscordPresenceProfile } = require("./discord-presence-profile.cjs");
 
 const { trustedFrame } = require("./ipc-authority.cjs");
 const { registerDesktopBridge } = require("./desktop-bridge.cjs");
@@ -33,7 +31,7 @@ const { developmentRuntime, secureWindow } = require("./desktop-runtime.cjs");
 const { createGitHubAuth, readGitHubClientId } = require("./github-auth.cjs");
 
 const isDev = !app.isPackaged;
-let desktopWindow = null, runtime = null, quitting = false;
+let desktopWindow = null, runtime = null, quitting = false, stopping = false;
 const presentStartup = new WeakMap();
 const presentedWindows = new WeakSet();
 try {
@@ -69,7 +67,7 @@ const DESKTOP_NAVIGATION_PAGES = new Set([
 ]);
 let desktopHeartbeatTimer = null;
 let desktopSyncService = null;
-let discordPresenceService = null;
+let discordPresence = null;
 let pendingDesktopLaunchRequest = null;
 let pendingDesktopNavigationPage = null;
 
@@ -80,7 +78,7 @@ const appIconPath = path.join(
 );
 
 const DEFAULT_DESKTOP_PREFERENCES = Object.freeze({
-  discordRichPresence: true,
+  discordRichPresence: false,
   windowsNotifications: true,
   taskbarActivity: true,
   windowsJumpList: true
@@ -604,6 +602,22 @@ function createWindow() {
     approvedUrl: runtime.url.href,
     backend: runtime.backend,
     githubAuth,
+    discordPresence,
+    confirmDiscordPresence: async (ru) => {
+      const { response } = await dialog.showMessageBox(win, {
+        type: "question",
+        title: ru ? "Активность в Discord" : "Discord activity",
+        message: ru ? "Показывать активность ContextForge в Discord?" : "Show ContextForge activity in Discord?",
+        detail: ru
+          ? "Discord получит общий статус и время начала сеанса. Названия проектов, задачи и пути останутся на этом устройстве. Активность можно выключить в настройках ContextForge."
+          : "Discord will receive a generic status and the session start time. Project names, tasks and paths stay on this device. You can turn sharing off in ContextForge settings.",
+        buttons: ru ? ["Отмена", "Включить"] : ["Cancel", "Enable"],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      return response === 1;
+    },
     openGitHubRepository: uri => shell.openExternal(uri),
     protectedDirectories: [runtime.profile, runtime.storageDirectory, runtime.sourceDirectory, app.getAppPath(), path.dirname(process.execPath)],
     chooseRoot: async (ru) => {
@@ -883,10 +897,6 @@ handleLegacy("desktop-preferences:update", async (_event, input) => {
     ...desktopPreferences
   };
 
-  if (typeof input?.discordRichPresence === "boolean") {
-    next.discordRichPresence = input.discordRichPresence;
-  }
-
   if (typeof input?.windowsNotifications === "boolean") {
     next.windowsNotifications = input.windowsNotifications;
   }
@@ -901,12 +911,6 @@ handleLegacy("desktop-preferences:update", async (_event, input) => {
 
   desktopPreferences = sanitizeDesktopPreferences(next);
   writeDesktopPreferences(desktopPreferences);
-
-  if (desktopPreferences.discordRichPresence) {
-    discordPresenceService?.start();
-  } else {
-    discordPresenceService?.stop();
-  }
 
   if (!desktopPreferences.taskbarActivity) {
     clearTaskbarProgressForAllWindows();
@@ -988,17 +992,6 @@ handleLegacy("desktop-notification:show", (event, kind) => {
   return true;
 });
 
-handleLegacy("discord-presence:set-activity", async (_event, activity) => {
-  return discordPresenceService?.setActivity(activity) ?? false;
-});
-
-handleLegacy("discord-presence:get-status", async () => {
-  return discordPresenceService?.getStatus() ?? {
-    connected: false,
-    activity: "dashboard"
-  };
-});
-
 app.setName("ContextForge");
 
 const hasSingleInstanceLock = runtime !== null && app.requestSingleInstanceLock();
@@ -1032,7 +1025,18 @@ app.whenReady().then(async () => {
   if (!hasSingleInstanceLock) return;
   Menu.setApplicationMenu(null);
   // External services and persistent legacy preferences are deferred in M2.
-  desktopPreferences = { ...DEFAULT_DESKTOP_PREFERENCES, discordRichPresence: false, windowsJumpList: false };
+  desktopPreferences = { ...DEFAULT_DESKTOP_PREFERENCES, windowsJumpList: false };
+  discordPresence = createDiscordPresenceProfile({
+    directory: runtime.storageDirectory ?? runtime.profile,
+    onStatus: status => {
+      try {
+        if (desktopWindow && !desktopWindow.isDestroyed() && desktopWindow.webContents.getURL() === runtime.url.href) {
+          desktopWindow.webContents.send("desktop:discord-status-changed", status);
+        }
+      } catch { /* The window may have closed during the update. */ }
+    },
+  });
+  discordPresence.restore();
   const initialNavigationPage = findDesktopNavigationPage(process.argv);
   if (initialNavigationPage) pendingDesktopNavigationPage = initialNavigationPage;
   void runtime.backend.start().catch(() => { /* Expose the sanitized status over IPC. */ });
@@ -1048,7 +1052,10 @@ app.whenReady().then(async () => {
 app.on("before-quit", event => {
   if (!runtime || quitting) return;
   event.preventDefault();
-  void runtime.backend.stop().then(() => { quitting = true; app.quit(); }).catch(() => {
+  if (stopping) return;
+  stopping = true;
+  void Promise.all([discordPresence?.dispose(), runtime.backend.stop()]).then(() => { quitting = true; app.quit(); }).catch(() => {
+    stopping = false;
     dialog.showErrorBox("ContextForge", "Desktop backend shutdown did not complete.");
   });
 });
