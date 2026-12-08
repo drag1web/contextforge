@@ -4,12 +4,9 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { OwnedBackend } = require("./owned-backend.cjs");
 
-function syntheticStorageDirectory(option) {
-  const match = /^--synthetic-profile=([a-f0-9]{32})$/u.exec(option);
-  if (!match) throw new Error("desktop_synthetic_profile_invalid");
-  const directory = path.join(os.tmpdir(), "contextforge-m3-synthetic-" + match[1]);
+function ensureSyntheticStorage(directory, identityId) {
   const marker = path.join(directory, ".contextforge-synthetic-storage");
-  const identity = Buffer.from("contextforge-m3-synthetic-v1\n" + match[1] + "\n");
+  const identity = Buffer.from("contextforge-m3-synthetic-v1\n" + identityId + "\n");
   try {
     fs.mkdirSync(directory, { mode: 0o700 });
     fs.writeFileSync(marker, identity, { flag: "wx", mode: 0o600 });
@@ -22,7 +19,6 @@ function syntheticStorageDirectory(option) {
   const metadata = fs.lstatSync(marker);
   if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.nlink !== 1 || metadata.size !== identity.length ||
       !fs.readFileSync(marker).equals(identity)) throw new Error("desktop_synthetic_profile_invalid");
-  return directory;
 }
 
 function overlaps(left, right) {
@@ -46,7 +42,7 @@ function localStorageDirectory(app, sourceDirectory) {
   return directory;
 }
 
-function developmentRuntime(app, onState) {
+function prepareDevelopmentRuntime(app) {
   const url = new URL(process.env.CONTEXTFORGE_DESKTOP_VITE_URL ?? "");
   const nonce = process.env.CONTEXTFORGE_DESKTOP_CSP_NONCE;
   if (app.isPackaged || url.origin !== "http://127.0.0.1:" + url.port || !url.port ||
@@ -61,8 +57,34 @@ function developmentRuntime(app, onState) {
     throw new Error("desktop_local_profile_launcher_required");
   }
   const sourceDirectory = path.resolve(__dirname, "../../..");
+  const syntheticId = !localProfile && profiles.length
+    ? /^--synthetic-profile=([a-f0-9]{32})$/u.exec(profiles[0])?.[1] : undefined;
+  if (!localProfile && profiles.length && !syntheticId) throw new Error("desktop_synthetic_profile_invalid");
   const storageDirectory = localProfile ? localStorageDirectory(app, sourceDirectory)
-    : profiles.length ? syntheticStorageDirectory(profiles[0]) : undefined;
+    : syntheticId ? path.join(os.tmpdir(), "contextforge-m3-synthetic-" + syntheticId) : undefined;
+  return { url, nonce, sourceDirectory, storageDirectory, localProfile, syntheticId };
+}
+
+function acquireProfileInstanceLock(app, { storageDirectory }) {
+  if (!storageDirectory) return true;
+
+  // Electron keys its instance lock by userData at the time of this call.
+  // Keep the lock location stable while Chromium uses an isolated directory.
+  const lockDirectory = storageDirectory + ".instance";
+  try { fs.mkdirSync(lockDirectory, { mode: 0o700 }); }
+  catch (error) { if (error.code !== "EEXIST") throw error; }
+  const stat = fs.lstatSync(lockDirectory);
+  if (!stat.isDirectory() || stat.isSymbolicLink() ||
+      fs.realpathSync.native(lockDirectory).toLowerCase() !== lockDirectory.toLowerCase()) {
+    throw new Error("desktop_instance_profile_invalid");
+  }
+  app.setPath("userData", lockDirectory);
+  return app.requestSingleInstanceLock();
+}
+
+function developmentRuntime(app, configuration, onState) {
+  const { url, nonce, sourceDirectory, storageDirectory, localProfile, syntheticId } = configuration;
+  if (syntheticId) ensureSyntheticStorage(storageDirectory, syntheticId);
 
   // Chromium state stays isolated on every launch, including with local storage.
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "contextforge-m3-profile-"));
@@ -73,7 +95,7 @@ function developmentRuntime(app, onState) {
   app.setPath("downloads", downloads);
   const loader = pathToFileURL(require.resolve("tsx")).href;
   const entry = path.join(__dirname, "../../../server/src/desktop/childEntry.ts");
-  const profileMode = localProfile ? "local" : profiles.length ? "synthetic" : "temporary";
+  const profileMode = localProfile ? "local" : syntheticId ? "synthetic" : "temporary";
   const directory = storageDirectory ?? profile;
   const databasePath = path.join(directory, "contextforge.sqlite");
   const backend = new OwnedBackend({ entry, execArgv: ["--import", loader], databasePath, profileMode, onState });
@@ -127,5 +149,5 @@ function secureWindow(win, runtime) {
   });
 }
 
-module.exports = { developmentRuntime, secureWindow };
+module.exports = { prepareDevelopmentRuntime, acquireProfileInstanceLock, developmentRuntime, secureWindow };
 

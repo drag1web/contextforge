@@ -7,6 +7,7 @@ import {
   type ChangeEvent,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { showDesktopNotification } from "../../lib/desktopNotifications";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -455,6 +456,7 @@ export function ValidationLab({
 
     const resultMessage = t(run.cancelled ? "reportsWorkspace.validation.messages.partialComplete" : "reportsWorkspace.validation.messages.complete");
     setMessage(resultMessage);
+    if (!run.cancelled) void showDesktopNotification("validation_finished");
     if (labVisible.current) {
       await saveExport({ kind: "validation", run: buildValidationArchiveInput(run) }, resultMessage, projectId);
     }

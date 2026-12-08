@@ -16,6 +16,7 @@ import type { ProjectRestoreResult } from "./types/projectRegistrations";
 import type { ReportsExportReply, ReportsExportRequest } from "./utils/reportsExport";
 import type { GitHubAuthBridge } from "./types/githubAuth";
 import type { DiscordPresenceBridge } from "./lib/discordPresence";
+import type { WindowsIntegrationsBridge } from "./lib/desktopNotifications";
 import type { GitHubRepositoryCommand, GitHubRepositoryReply } from "../../../../packages/shared/src/desktopGithubRepository.js";
 import type { DesktopGitHubIssuesCommand, DesktopGitHubIssuesReply } from "../../../../packages/shared/src/desktopGitHubIssues.js";
 
@@ -47,6 +48,7 @@ declare global {
       };
       githubIssues?: { request(command: DesktopGitHubIssuesCommand): Promise<DesktopGitHubIssuesReply> };
       discordPresence?: DiscordPresenceBridge;
+      windowsIntegrations?: WindowsIntegrationsBridge;
       readonlyBackend?: {
         request: (input: { method: string; path: string; body?: unknown }) => Promise<{ status: number; data: unknown }>;
         status: () => Promise<OwnedDesktopStatus>;

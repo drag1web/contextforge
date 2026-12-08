@@ -14,7 +14,8 @@ function checkAgentsMarkdown(markdown) {
 }
 // Trusted host assembly. chooseRoot is main's native dialog, never a renderer callback.
 function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, githubAuth, openGitHubRepository, discordPresence, confirmDiscordPresence, chooseRoot, chooseProjectTrust, confirmProjectTrustRevocation,
-  confirmTaskPack, chooseExport, chooseAgentsExport, chooseReportExport, confirmAgentsWrite, copyTaskPackText, protectedDirectories }) {
+  confirmTaskPack, chooseExport, chooseAgentsExport, chooseReportExport, confirmAgentsWrite, copyTaskPackText, protectedDirectories,
+  windowsIntegrations, refreshWindowsLanguage }) {
   let selecting = false, restarting = null, taskDialog = false;
   let agentsPublication = null;
   let selectionGeneration = 0;
@@ -67,6 +68,13 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, githubAu
         return discordPresence.status();
       } finally { consentInFlight = false; }
     });
+  }
+  if (windowsIntegrations) {
+    handle("desktop:windows-integrations-status", () => windowsIntegrations.status());
+    handle("desktop:windows-integration-set", (_event, key, enabled) => windowsIntegrations.setEnabled(key, enabled));
+    handle("desktop:windows-integrations-language", event =>
+      refreshWindowsLanguage(() => trustedFrame(event, window, approvedUrl)));
+    handle("desktop:windows-notification", (_event, kind) => windowsIntegrations.show(window, kind));
   }
   handle("desktop:github-repository", async (event, input) => {
     if (!input || typeof input !== "object" || !validId(input.projectId) ||

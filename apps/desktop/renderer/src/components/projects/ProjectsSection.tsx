@@ -39,7 +39,6 @@ interface ProjectsSectionProps {
   onRetryRegistrations: () => void;
   isLoading: boolean;
   onAddProject: () => void;
-  onDropProjectFolder: (file: File) => Promise<boolean>;
   onRescanProject: (project: Project) => void;
   onGenerateAgents: (project: Project) => void;
   onCreateTaskPack: (project: Project) => void | Promise<void>;
@@ -75,11 +74,9 @@ function getSingleDroppedDirectory(dataTransfer: DataTransfer) {
 
 function ProjectFolderDropSurface({
   disabled,
-  onDropProjectFolder,
   children,
 }: {
   disabled: boolean;
-  onDropProjectFolder: (file: File) => Promise<boolean>;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -125,7 +122,7 @@ function ProjectFolderDropSurface({
         : "none";
   }
 
-  async function handleDrop(event: ReactDragEvent<HTMLDivElement>) {
+  function handleDrop(event: ReactDragEvent<HTMLDivElement>) {
     if (!hasExternalFileDrag(event.dataTransfer)) return;
 
     event.preventDefault();
@@ -142,8 +139,7 @@ function ProjectFolderDropSurface({
       return;
     }
 
-    const added = await onDropProjectFolder(directory);
-    if (!added) setFeedbackKey("dragAndDrop.invalidProjectFolder");
+    setFeedbackKey("dragAndDrop.projectFolderReadRequired");
   }
 
   return (
@@ -153,7 +149,7 @@ function ProjectFolderDropSurface({
       onDragEnter={handleDragEnter}
       onDragLeave={handleDragLeave}
       onDragOver={handleDragOver}
-      onDrop={(event) => void handleDrop(event)}
+      onDrop={handleDrop}
     >
       {children}
 
@@ -172,10 +168,10 @@ function ProjectFolderDropSurface({
                 <FolderOpen size={19} />
               </span>
               <p className="mt-3 text-sm font-semibold text-white">
-                {t("dragAndDrop.releaseProjectFolder")}
+                {t("dragAndDrop.projectFolderReadRequired")}
               </p>
               <p className="mt-1 text-xs leading-5 text-neutral-500">
-                {t("dragAndDrop.projectFolderUsesExistingFlow")}
+                {t("dragAndDrop.projectFolderAccessConfirmation")}
               </p>
             </div>
           </motion.div>
@@ -251,7 +247,6 @@ export function ProjectsSection({
   onRetryRegistrations,
   isLoading,
   onAddProject,
-  onDropProjectFolder,
   onRescanProject,
   onGenerateAgents,
   onCreateTaskPack,
@@ -440,7 +435,7 @@ export function ProjectsSection({
       return <ProjectLoadNotice registrations={registrations} onRetry={onRetryRegistrations} />;
     }
     return (
-      <ProjectFolderDropSurface disabled={isLoading} onDropProjectFolder={onDropProjectFolder}>
+      <ProjectFolderDropSurface disabled={isLoading}>
       <section className="cf-card flex min-h-72 flex-col items-center justify-center p-8 text-center">
         <div className="mb-5 flex size-12 items-center justify-center rounded-2xl border border-neutral-800 bg-neutral-950 text-neutral-300">
           <FolderOpen size={22} />
@@ -467,10 +462,7 @@ export function ProjectsSection({
   }
 
   return (
-    <ProjectFolderDropSurface
-      disabled={isLoading}
-      onDropProjectFolder={onDropProjectFolder}
-    >
+    <ProjectFolderDropSurface disabled={isLoading}>
     <section className="space-y-4">
       <WorkspacePageHeader
         icon={<FolderOpen size={18} />}

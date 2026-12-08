@@ -5,10 +5,16 @@ export type DesktopNavigationPage =
   | "reports"
   | "settings";
 
+export type DesktopNavigationRequest = {
+  id: number;
+  page: DesktopNavigationPage;
+};
+
 type DesktopNavigationBridge = {
-  consume: () => Promise<DesktopNavigationPage | null>;
+  peek: () => Promise<DesktopNavigationRequest | null>;
+  acknowledge: (id: number) => Promise<boolean>;
   onRequest: (
-    handler: (page: DesktopNavigationPage) => void,
+    handler: (request: DesktopNavigationRequest) => void,
   ) => () => void;
 };
 
@@ -22,18 +28,26 @@ function getDesktopBridge(): DesktopNavigationBridge | undefined {
   ).contextforge?.desktopNavigation;
 }
 
-export async function consumeDesktopNavigationRequest(): Promise<
-  DesktopNavigationPage | null
+export async function peekDesktopNavigationRequest(): Promise<
+  DesktopNavigationRequest | null
 > {
   try {
-    return (await getDesktopBridge()?.consume()) ?? null;
+    return (await getDesktopBridge()?.peek()) ?? null;
   } catch {
     return null;
   }
 }
 
+export async function acknowledgeDesktopNavigationRequest(id: number): Promise<boolean> {
+  try {
+    return (await getDesktopBridge()?.acknowledge(id)) === true;
+  } catch {
+    return false;
+  }
+}
+
 export function subscribeDesktopNavigationRequests(
-  handler: (page: DesktopNavigationPage) => void,
+  handler: (request: DesktopNavigationRequest) => void,
 ): () => void {
   try {
     return getDesktopBridge()?.onRequest(handler) ?? (() => {});

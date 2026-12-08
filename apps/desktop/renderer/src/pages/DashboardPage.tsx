@@ -27,9 +27,11 @@ import {
 import { setDesktopTaskbarProgress } from "../lib/desktopTaskbarProgress";
 import { showDesktopNotification } from "../lib/desktopNotifications";
 import {
-  consumeDesktopNavigationRequest,
+  acknowledgeDesktopNavigationRequest,
+  peekDesktopNavigationRequest,
   subscribeDesktopNavigationRequests,
   type DesktopNavigationPage,
+  type DesktopNavigationRequest,
 } from "../lib/desktopNavigation";
 
 import { StatusBar } from "../components/ui/StatusBar";
@@ -192,8 +194,6 @@ export function DashboardPage() {
     useState<"reports" | "validation_lab">("reports");
   const [operationPresenceActivity, setOperationPresenceActivity] =
     useState<DiscordPresenceActivity | null>(null);
-  const previousOperationForNotificationRef =
-    useRef<DiscordPresenceActivity | null>(null);
   const [pageDirection, setPageDirection] = useState(1);
   const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] =
@@ -380,27 +380,6 @@ export function DashboardPage() {
     },
     [],
   );
-
-  useEffect(() => {
-    const previousOperation = previousOperationForNotificationRef.current;
-    previousOperationForNotificationRef.current = operationPresenceActivity;
-
-    if (operationPresenceActivity !== null) {
-      return;
-    }
-
-    if (
-      previousOperation === "generating_task_pack" &&
-      dashboard.generatedTaskPack
-    ) {
-      void showDesktopNotification("task_pack_generated");
-      return;
-    }
-
-    if (previousOperation === "running_validation") {
-      void showDesktopNotification("validation_finished");
-    }
-  }, [dashboard.generatedTaskPack, operationPresenceActivity]);
 
   const openTaskPackBuilderLocation = useCallback(
     (session: TaskPackDraftSession) => {
@@ -616,6 +595,7 @@ export function DashboardPage() {
 
         if (outcome.kind === "generated") {
           handleOpenTaskPackResult(outcome.taskPack);
+          void showDesktopNotification("task_pack_generated");
           return;
         }
 
@@ -655,6 +635,7 @@ export function DashboardPage() {
 
         if (outcome?.kind === "generated") {
           handleOpenTaskPackResult(outcome.taskPack);
+          void showDesktopNotification("task_pack_generated");
         }
       } finally {
         setOperationPresenceActivity(null);
@@ -818,27 +799,53 @@ export function DashboardPage() {
     },
     [handleNavigate],
   );
+  const navigateFromDesktop = useRef(handleDesktopNavigationRequest);
+  const lastDesktopNavigationId = useRef(0);
+  const committedDesktopNavigationId = useRef(0);
+  const [desktopNavigationRequest, setDesktopNavigationRequest] = useState<DesktopNavigationRequest>();
+
+  useLayoutEffect(() => {
+    navigateFromDesktop.current = handleDesktopNavigationRequest;
+  }, [handleDesktopNavigationRequest]);
 
   useEffect(() => {
     let disposed = false;
 
-    void consumeDesktopNavigationRequest().then((page) => {
-      if (!disposed && page) {
-        handleDesktopNavigationRequest(page);
+    const accept = (request: DesktopNavigationRequest) => {
+      if (disposed || !Number.isSafeInteger(request.id) || request.id < lastDesktopNavigationId.current) return;
+      if (request.id > lastDesktopNavigationId.current) {
+        lastDesktopNavigationId.current = request.id;
+        navigateFromDesktop.current(request.page);
       }
-    }).catch(() => undefined).finally(() => {
+      setDesktopNavigationRequest(request);
+    };
+
+    const unsubscribe = subscribeDesktopNavigationRequests(accept);
+    void peekDesktopNavigationRequest().then((request) => {
+      if (request) accept(request);
+    }).finally(() => {
       if (!disposed) setDesktopLaunchReady(current => current.navigation ? current : { ...current, navigation: true });
     });
-
-    const unsubscribe = subscribeDesktopNavigationRequests(
-      handleDesktopNavigationRequest,
-    );
 
     return () => {
       disposed = true;
       unsubscribe();
     };
-  }, [handleDesktopNavigationRequest]);
+  }, []);
+
+  useEffect(() => {
+    if (!desktopNavigationRequest) return;
+    const { id, page } = desktopNavigationRequest;
+    if (committedDesktopNavigationId.current !== id &&
+        (activeLocation.surface !== "page" || activeLocation.page !== page)) return;
+
+    committedDesktopNavigationId.current = id;
+    void acknowledgeDesktopNavigationRequest(id).then((acknowledged) => {
+      if (acknowledged) {
+        setDesktopNavigationRequest((current) => current?.id === id ? undefined : current);
+      }
+    });
+  }, [activeLocation, desktopNavigationRequest]);
 
   const handleCloseTaskPackSurface = useCallback(() => {
     if (backLocation) {
@@ -1131,6 +1138,7 @@ export function DashboardPage() {
       if (detail) {
         setAppSettings(detail);
         void applyAppLanguage(detail.language ?? "system");
+        void window.contextforge?.windowsIntegrations?.refreshLanguage().catch(() => undefined);
       }
     }
     window.addEventListener("contextforge:settings-updated", handleSettingsUpdated);
@@ -1398,7 +1406,6 @@ export function DashboardPage() {
           onRetryRegistrations={dashboard.retryProjectRegistrations}
           isLoading={dashboard.isLoading}
           onAddProject={dashboard.handleSelectProject}
-          onDropProjectFolder={dashboard.handleDropProjectFolder}
           onRescanProject={dashboard.handleRescanProject}
           onGenerateAgents={dashboard.handleGenerateAgentsPreview}
           onCreateTaskPack={handleCreateTaskPackDraftWithNavigation}

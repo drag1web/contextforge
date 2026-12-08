@@ -27,24 +27,16 @@ const { createDiscordPresenceProfile } = require("./discord-presence-profile.cjs
 
 const { trustedFrame } = require("./ipc-authority.cjs");
 const { registerDesktopBridge } = require("./desktop-bridge.cjs");
-const { developmentRuntime, secureWindow } = require("./desktop-runtime.cjs");
+const { prepareDevelopmentRuntime, acquireProfileInstanceLock, developmentRuntime, secureWindow } = require("./desktop-runtime.cjs");
+const { findDesktopNavigationPage } = require("./desktop-navigation.cjs");
 const { createGitHubAuth, readGitHubClientId } = require("./github-auth.cjs");
+const { createWindowsIntegrations, developmentTaskLauncher } = require("./windows-integrations.cjs");
 
 const isDev = !app.isPackaged;
 let desktopWindow = null, runtime = null, quitting = false, stopping = false;
 const presentStartup = new WeakMap();
 const presentedWindows = new WeakSet();
-try {
-  runtime = developmentRuntime(app, status => {
-    if (desktopWindow && !desktopWindow.isDestroyed() && desktopWindow.webContents.getURL() === runtime.url.href) {
-      desktopWindow.webContents.send("desktop:state", status);
-    }
-  });
-} catch {
-  console.error("ContextForge Desktop profile or development configuration was rejected.");
-  app.exit(2);
-}
-const permittedLegacyIpc = new Set(["desktop-navigation:consume", "desktop-preferences:get",
+const permittedLegacyIpc = new Set(["desktop-navigation:peek", "desktop-navigation:acknowledge",
   "window:minimize", "window:toggle-maximize", "window:close", "window:is-maximized", "window:set-taskbar-progress",
   "window:startup-layout-ready"]);
 function guardedLegacy(channel, action) {
@@ -58,18 +50,14 @@ function guardedLegacy(channel, action) {
 const handleLegacy = (name, action) => ipcMain.handle(name, guardedLegacy(name, action));
 const onLegacy = (name, action) => ipcMain.on(name, guardedLegacy(name, action));
 const desktopHeartbeatIntervalMs = 60_000;
-const DESKTOP_NAVIGATION_PAGES = new Set([
-  "dashboard",
-  "projects",
-  "taskPacks",
-  "reports",
-  "settings"
-]);
 let desktopHeartbeatTimer = null;
 let desktopSyncService = null;
 let discordPresence = null;
+let windowsIntegrations = null;
+let windowsLanguageRequest = 0;
 let pendingDesktopLaunchRequest = null;
-let pendingDesktopNavigationPage = null;
+const desktopNavigationQueue = [];
+let nextDesktopNavigationId = 0;
 
 const appIconPath = path.join(
   __dirname,
@@ -77,94 +65,21 @@ const appIconPath = path.join(
   process.platform === "win32" ? "icon.ico" : "icon.png"
 );
 
-const DEFAULT_DESKTOP_PREFERENCES = Object.freeze({
-  discordRichPresence: false,
-  windowsNotifications: true,
-  taskbarActivity: true,
-  windowsJumpList: true
-});
-
-let desktopPreferences = { ...DEFAULT_DESKTOP_PREFERENCES };
-
-function getDesktopPreferencesPath() {
-  return path.join(app.getPath("userData"), "desktop-preferences.json");
+async function refreshWindowsLanguage(authorize) {
+  const request = ++windowsLanguageRequest;
+  const generation = runtime.backend.status().generation;
+  const result = await runtime.backend.request({ method: "GET", path: "/settings" });
+  authorize?.();
+  if (request !== windowsLanguageRequest || stopping || generation !== runtime.backend.status().generation ||
+      result.status !== 200) return;
+  const setting = result.data?.settings?.language;
+  const language = setting === "en" || setting === "ru" ? setting : systemWindowsLanguage();
+  windowsIntegrations?.setLanguage(language);
 }
 
-function sanitizeDesktopPreferences(input) {
-  const source = input && typeof input === "object" ? input : {};
-
-  return {
-    discordRichPresence:
-      typeof source.discordRichPresence === "boolean"
-        ? source.discordRichPresence
-        : DEFAULT_DESKTOP_PREFERENCES.discordRichPresence,
-    windowsNotifications:
-      typeof source.windowsNotifications === "boolean"
-        ? source.windowsNotifications
-        : DEFAULT_DESKTOP_PREFERENCES.windowsNotifications,
-    taskbarActivity:
-      typeof source.taskbarActivity === "boolean"
-        ? source.taskbarActivity
-        : DEFAULT_DESKTOP_PREFERENCES.taskbarActivity,
-    windowsJumpList:
-      typeof source.windowsJumpList === "boolean"
-        ? source.windowsJumpList
-        : DEFAULT_DESKTOP_PREFERENCES.windowsJumpList
-  };
+function systemWindowsLanguage() {
+  return app.getLocale().toLowerCase().startsWith("ru") ? "ru" : "en";
 }
-
-function readDesktopPreferences() {
-  try {
-    const raw = fs.readFileSync(getDesktopPreferencesPath(), "utf-8");
-    return sanitizeDesktopPreferences(JSON.parse(raw));
-  } catch {
-    return { ...DEFAULT_DESKTOP_PREFERENCES };
-  }
-}
-
-function writeDesktopPreferences(preferences) {
-  try {
-    fs.writeFileSync(
-      getDesktopPreferencesPath(),
-      JSON.stringify(preferences, null, 2),
-      "utf-8"
-    );
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function broadcastDesktopPreferences() {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) {
-      win.webContents.send("desktop-preferences:changed", desktopPreferences);
-    }
-  }
-}
-
-function clearTaskbarProgressForAllWindows() {
-  if (process.platform !== "win32") {
-    return;
-  }
-
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) {
-      win.setProgressBar(-1);
-    }
-  }
-}
-
-const DESKTOP_NOTIFICATION_COPY = Object.freeze({
-  task_pack_generated: {
-    title: "ContextForge",
-    body: "Task Pack generated successfully."
-  },
-  validation_finished: {
-    title: "ContextForge",
-    body: "Validation Lab run finished."
-  }
-});
 
 function getDesktopAppVersion() {
   if (!isDev) {
@@ -232,99 +147,18 @@ function focusMainWindow() {
   win.focus();
 }
 
-function findDesktopNavigationPage(commandLine) {
-  if (!Array.isArray(commandLine)) {
-    return null;
+function notifyDesktopNavigation() {
+  const request = desktopNavigationQueue[0];
+  if (request && desktopWindow && !desktopWindow.isDestroyed() &&
+      desktopWindow.webContents.getURL() === runtime?.url.href) {
+    try { desktopWindow.webContents.send("desktop-navigation:request", request); }
+    catch { /* The command remains queued if the renderer frame is being replaced. */ }
   }
-
-  const prefix = "--contextforge-page=";
-
-  for (const rawArg of commandLine) {
-    if (typeof rawArg !== "string" || !rawArg.startsWith(prefix)) {
-      continue;
-    }
-
-    const page = rawArg.slice(prefix.length);
-    return DESKTOP_NAVIGATION_PAGES.has(page) ? page : null;
-  }
-
-  return null;
 }
 
 function queueDesktopNavigationPage(page) {
-  if (!DESKTOP_NAVIGATION_PAGES.has(page)) {
-    return false;
-  }
-
-  pendingDesktopNavigationPage = page;
-
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) {
-      win.webContents.send("desktop-navigation:request", page);
-    }
-  }
-
-  focusMainWindow();
-  return true;
-}
-
-function getDesktopTaskLaunchArguments(page) {
-  const pageArg = `--contextforge-page=${page}`;
-
-  if (process.defaultApp && process.argv[1]) {
-    return `"${path.resolve(process.argv[1])}" ${pageArg}`;
-  }
-
-  return pageArg;
-}
-
-function registerWindowsUserTasks() {
-  if (process.platform !== "win32") {
-    return false;
-  }
-
-  return app.setUserTasks([
-    {
-      program: process.execPath,
-      arguments: getDesktopTaskLaunchArguments("dashboard"),
-      iconPath: appIconPath,
-      iconIndex: 0,
-      title: "Open Dashboard",
-      description: "Open the ContextForge dashboard"
-    },
-    {
-      program: process.execPath,
-      arguments: getDesktopTaskLaunchArguments("projects"),
-      iconPath: appIconPath,
-      iconIndex: 0,
-      title: "Open Projects",
-      description: "Open the ContextForge projects workspace"
-    },
-    {
-      program: process.execPath,
-      arguments: getDesktopTaskLaunchArguments("taskPacks"),
-      iconPath: appIconPath,
-      iconIndex: 0,
-      title: "Open Task Packs",
-      description: "Open the Task Pack archive"
-    },
-    {
-      program: process.execPath,
-      arguments: getDesktopTaskLaunchArguments("reports"),
-      iconPath: appIconPath,
-      iconIndex: 0,
-      title: "Open Reports",
-      description: "Open workspace reports"
-    },
-    {
-      program: process.execPath,
-      arguments: getDesktopTaskLaunchArguments("settings"),
-      iconPath: appIconPath,
-      iconIndex: 0,
-      title: "Open Settings",
-      description: "Open ContextForge settings"
-    }
-  ]);
+  desktopNavigationQueue.push({ id: ++nextDesktopNavigationId, page });
+  notifyDesktopNavigation();
 }
 
 function queueDesktopConnectUrl(rawUrl) {
@@ -603,6 +437,8 @@ function createWindow() {
     backend: runtime.backend,
     githubAuth,
     discordPresence,
+    windowsIntegrations,
+    refreshWindowsLanguage,
     confirmDiscordPresence: async (ru) => {
       const { response } = await dialog.showMessageBox(win, {
         type: "question",
@@ -776,10 +612,13 @@ handleLegacy("desktop-sync:peek-launch-request", async () =>
   pendingDesktopLaunchRequest
 );
 
-handleLegacy("desktop-navigation:consume", async () => {
-  const page = pendingDesktopNavigationPage;
-  pendingDesktopNavigationPage = null;
-  return page;
+handleLegacy("desktop-navigation:peek", () => desktopNavigationQueue[0] ?? null);
+handleLegacy("desktop-navigation:acknowledge", (_event, id) => {
+  const request = desktopNavigationQueue[0];
+  if (!request || request.id !== id) return false;
+  desktopNavigationQueue.shift();
+  notifyDesktopNavigation();
+  return true;
 });
 
 handleLegacy("desktop-sync:consume-launch-request", async () => {
@@ -888,46 +727,6 @@ handleLegacy("window:is-maximized", (event) => {
   return Boolean(win?.isMaximized());
 });
 
-handleLegacy("desktop-preferences:get", async () => ({
-  ...desktopPreferences
-}));
-
-handleLegacy("desktop-preferences:update", async (_event, input) => {
-  const next = {
-    ...desktopPreferences
-  };
-
-  if (typeof input?.windowsNotifications === "boolean") {
-    next.windowsNotifications = input.windowsNotifications;
-  }
-
-  if (typeof input?.taskbarActivity === "boolean") {
-    next.taskbarActivity = input.taskbarActivity;
-  }
-
-  if (typeof input?.windowsJumpList === "boolean") {
-    next.windowsJumpList = input.windowsJumpList;
-  }
-
-  desktopPreferences = sanitizeDesktopPreferences(next);
-  writeDesktopPreferences(desktopPreferences);
-
-  if (!desktopPreferences.taskbarActivity) {
-    clearTaskbarProgressForAllWindows();
-  }
-
-  if (process.platform === "win32") {
-    if (desktopPreferences.windowsJumpList) {
-      registerWindowsUserTasks();
-    } else {
-      app.setUserTasks([]);
-    }
-  }
-
-  broadcastDesktopPreferences();
-  return { ...desktopPreferences };
-});
-
 let taskbarRequest = 0;
 handleLegacy("window:set-taskbar-progress", async (event, active) => {
   if (process.platform !== "win32") {
@@ -953,52 +752,28 @@ handleLegacy("window:set-taskbar-progress", async (event, active) => {
   return show;
 });
 
-handleLegacy("desktop-notification:show", (event, kind) => {
-  if (!desktopPreferences.windowsNotifications) {
-    return false;
+try {
+  app.setName("ContextForge");
+  const configuration = prepareDevelopmentRuntime(app);
+  if (acquireProfileInstanceLock(app, configuration)) {
+    runtime = developmentRuntime(app, configuration, status => {
+      if (windowsIntegrations && status.state === "ready") void refreshWindowsLanguage();
+      if (desktopWindow && !desktopWindow.isDestroyed() && desktopWindow.webContents.getURL() === runtime.url.href) {
+        desktopWindow.webContents.send("desktop:state", status);
+      }
+    });
   }
+} catch {
+  console.error("ContextForge Desktop profile or development configuration was rejected.");
+  app.exit(2);
+}
 
-  if (
-    typeof kind !== "string" ||
-    !Object.prototype.hasOwnProperty.call(DESKTOP_NOTIFICATION_COPY, kind) ||
-    !Notification.isSupported()
-  ) {
-    return false;
-  }
-
-  const win = getWindowFromEvent(event);
-
-  if (
-    win &&
-    !win.isDestroyed() &&
-    win.isFocused() &&
-    !win.isMinimized()
-  ) {
-    return false;
-  }
-
-  const copy = DESKTOP_NOTIFICATION_COPY[kind];
-  const notification = new Notification({
-    title: copy.title,
-    body: copy.body,
-    icon: appIconPath
-  });
-
-  notification.on("click", () => {
-    focusMainWindow();
-  });
-
-  notification.show();
-  return true;
-});
-
-app.setName("ContextForge");
-
-const hasSingleInstanceLock = runtime !== null && app.requestSingleInstanceLock();
-
-if (!hasSingleInstanceLock) {
+if (!runtime) {
   app.quit();
 } else {
+  const initialNavigationPage = findDesktopNavigationPage(process.argv);
+  if (initialNavigationPage) queueDesktopNavigationPage(initialNavigationPage);
+
   app.on("second-instance", (_event, commandLine) => {
     const deepLink = findDesktopConnectUrl(commandLine);
     if (deepLink) queueDesktopConnectUrl(deepLink);
@@ -1022,10 +797,26 @@ if (process.platform === "win32") {
 }
 
 app.whenReady().then(async () => {
-  if (!hasSingleInstanceLock) return;
+  if (!runtime) return;
   Menu.setApplicationMenu(null);
-  // External services and persistent legacy preferences are deferred in M2.
-  desktopPreferences = { ...DEFAULT_DESKTOP_PREFERENCES, windowsJumpList: false };
+  if (process.platform === "win32") {
+    const local = runtime.backend.status().profileMode === "local";
+    windowsIntegrations = createWindowsIntegrations({
+      directory: runtime.storageDirectory,
+      icon: appIconPath,
+      Notification,
+      setJumpList: local ? categories => app.setJumpList(categories) : undefined,
+      launcher: local ? developmentTaskLauncher(runtime.sourceDirectory, process.env.CONTEXTFORGE_DESKTOP_DEV_NODE) : null,
+      language: systemWindowsLanguage(),
+      focus: focusMainWindow,
+      onStatus: status => {
+        if (desktopWindow && !desktopWindow.isDestroyed() && desktopWindow.webContents.getURL() === runtime.url.href) {
+          try { desktopWindow.webContents.send("desktop:windows-integrations-changed", status); }
+          catch { /* The next renderer can read the current status. */ }
+        }
+      },
+    });
+  }
   discordPresence = createDiscordPresenceProfile({
     directory: runtime.storageDirectory ?? runtime.profile,
     onStatus: status => {
@@ -1037,8 +828,6 @@ app.whenReady().then(async () => {
     },
   });
   discordPresence.restore();
-  const initialNavigationPage = findDesktopNavigationPage(process.argv);
-  if (initialNavigationPage) pendingDesktopNavigationPage = initialNavigationPage;
   void runtime.backend.start().catch(() => { /* Expose the sanitized status over IPC. */ });
   createWindow();
 

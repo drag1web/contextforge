@@ -7,18 +7,13 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import {
-  getDesktopPreferences,
-  subscribeDesktopPreferences,
-  updateDesktopPreferences,
-  type DesktopPreferences,
-} from "../../lib/desktopPreferences";
 import { Switch } from "../ui/Switch";
 import { getAppSettings, updateDesktopPreferences as saveLocalPreferences } from "../../api/client";
 import { setDesktopTaskbarProgress } from "../../lib/desktopTaskbarProgress";
 import type { DiscordPresenceStatus } from "../../lib/discordPresence";
+import type { WindowsIntegrationKey, WindowsIntegrationsStatus } from "../../lib/desktopNotifications";
 
-type PreferenceKey = keyof DesktopPreferences;
+type PreferenceKey = "discordRichPresence" | "taskbarActivity" | WindowsIntegrationKey;
 
 function DiscordMark({
   size = 16,
@@ -47,34 +42,45 @@ export function DesktopExperiencePanel() {
   const { t, i18n } = useTranslation();
   const localDesktop = Boolean(window.contextforge?.readonlyBackend);
   const discord = window.contextforge?.discordPresence;
+  const windows = window.contextforge?.windowsIntegrations;
   const [discordStatus, setDiscordStatus] = useState<DiscordPresenceStatus | null>(null);
   const [discordLoadError, setDiscordLoadError] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [preferences, setPreferences] = useState<DesktopPreferences | null>(null);
+  const [taskbarActivity, setTaskbarActivity] = useState<boolean | null>(null);
+  const [windowsStatus, setWindowsStatus] = useState<WindowsIntegrationsStatus | null>(null);
+  const [windowsLoadError, setWindowsLoadError] = useState(false);
+  const [windowsRetry, setWindowsRetry] = useState(0);
   const [savingKey, setSavingKey] = useState<PreferenceKey | null>(null);
 
   useEffect(() => {
     let disposed = false;
 
-    const settings = localDesktop ? getAppSettings().then(value => ({
-      discordRichPresence: false, windowsNotifications: false, windowsJumpList: false,
-      taskbarActivity: value.taskbarActivity === true,
-    })) : getDesktopPreferences();
-    void settings.then(next => {
-      if (!disposed) setPreferences(next);
+    if (!localDesktop) return;
+    void getAppSettings().then(next => {
+      if (!disposed) setTaskbarActivity(next.taskbarActivity === true);
     }).catch(() => {
       if (!disposed) setFailed(true);
     });
 
-    const unsubscribe = subscribeDesktopPreferences((next) => {
-      if (!disposed) setPreferences(next);
-    });
-
-    return () => {
-      disposed = true;
-      unsubscribe();
-    };
+    return () => { disposed = true; };
   }, [localDesktop]);
+
+  function acceptWindowsStatus(next: WindowsIntegrationsStatus) {
+    setWindowsStatus(previous => !previous || next.revision >= previous.revision ? next : previous);
+  }
+
+  useEffect(() => {
+    if (!windows) return;
+    let disposed = false;
+    const accept = (status: WindowsIntegrationsStatus) => {
+      if (!disposed) { setWindowsLoadError(false); acceptWindowsStatus(status); }
+    };
+    const unsubscribe = windows.onStatus(accept);
+    void windows.getStatus().then(accept).catch(() => {
+      if (!disposed) setWindowsLoadError(true);
+    });
+    return () => { disposed = true; unsubscribe(); };
+  }, [windows, windowsRetry]);
 
   function acceptDiscordStatus(next: DiscordPresenceStatus) {
     setDiscordStatus(previous => !previous || next.revision >= previous.revision ? next : previous);
@@ -98,10 +104,10 @@ export function DesktopExperiencePanel() {
     key: PreferenceKey,
     value: boolean,
   ) => {
-    if (!preferences || savingKey || (localDesktop && key !== "taskbarActivity" && key !== "discordRichPresence")) return;
+    if (savingKey) return;
     if (key === "discordRichPresence" && (!discord || !discordStatus)) return;
-
-    const previous = preferences;
+    if (key === "taskbarActivity" && taskbarActivity === null) return;
+    if ((key === "notifications" || key === "quickActions") && (!windows || !windowsStatus)) return;
     setSavingKey(key);
     setFailed(false);
 
@@ -109,23 +115,23 @@ export function DesktopExperiencePanel() {
       if (key === "discordRichPresence" && discord) {
         const language = i18n.resolvedLanguage?.startsWith("ru") ? "ru" : "en";
         acceptDiscordStatus(await discord.setEnabled(value, language));
-      } else if (localDesktop) {
+      } else if (key === "taskbarActivity") {
         const next = await saveLocalPreferences({ taskbarActivity: value });
-        setPreferences({ ...previous, taskbarActivity: next.taskbarActivity === true });
+        setTaskbarActivity(next.taskbarActivity === true);
         if (next.taskbarActivity !== true) await setDesktopTaskbarProgress(false);
-      } else {
-        setPreferences(await updateDesktopPreferences({ [key]: value }));
+      } else if (windows && (key === "notifications" || key === "quickActions")) {
+        acceptWindowsStatus(await windows.setEnabled(key, value));
       }
     } catch {
       if (key === "discordRichPresence") setDiscordLoadError(true);
-      else { setFailed(true); setPreferences(previous); }
+      else if (key === "taskbarActivity") setFailed(true);
+      else setWindowsLoadError(true);
     } finally {
       setSavingKey(null);
     }
   };
 
-  const rows = preferences
-    ? [
+  const rows = [
         {
           key: "discordRichPresence" as const,
           icon: DiscordMark,
@@ -133,7 +139,7 @@ export function DesktopExperiencePanel() {
           description: t("desktopExperience.discordDescription"),
         },
         {
-          key: "windowsNotifications" as const,
+          key: "notifications" as const,
           icon: Bell,
           title: t("desktopExperience.notificationsTitle"),
           description: t("desktopExperience.notificationsDescription"),
@@ -145,13 +151,12 @@ export function DesktopExperiencePanel() {
           description: t("desktopExperience.taskbarDescription"),
         },
         {
-          key: "windowsJumpList" as const,
+          key: "quickActions" as const,
           icon: ListTree,
           title: t("desktopExperience.jumpListTitle"),
           description: t("desktopExperience.jumpListDescription"),
         },
-      ]
-    : [];
+      ];
 
   return (
     <section className="overflow-hidden rounded-[1.65rem] border border-neutral-900 bg-black/25">
@@ -174,17 +179,28 @@ export function DesktopExperiencePanel() {
       </div>
 
       {failed && <p role="alert" className="px-5 pt-4 text-sm text-rose-300">{t("settings.operationFailed")}</p>}
-      {rows.length === 0 ? !failed && (
-        <div className="px-5 py-6 text-sm text-neutral-600">
-          {t("desktopExperience.loading")}
-        </div>
-      ) : (
-        rows.map((row, index) => {
+      {(windowsStatus?.storageError || windowsLoadError) && (
+        <p role="alert" className="px-5 pt-4 text-sm text-rose-300">
+          {t(`desktopExperience.${windowsStatus?.storageError ? "windowsStorageError" : "windowsRequestError"}`)}
+          {windowsLoadError && (
+            <button type="button" className="ml-2 underline hover:text-white" onClick={() => setWindowsRetry(value => value + 1)}>
+              {t("desktopExperience.retryWindowsOperation")}
+            </button>
+          )}
+        </p>
+      )}
+      {rows.map((row, index) => {
           const Icon = row.icon;
           const isDiscord = row.key === "discordRichPresence";
-          const checked = isDiscord ? discordStatus?.enabled ?? false : preferences![row.key];
-          const restricted = isDiscord ? !discord : localDesktop && row.key !== "taskbarActivity";
+          const windowsKey = row.key === "notifications" || row.key === "quickActions" ? row.key : null;
+          const integration = windowsKey ? windowsStatus?.[windowsKey] : null;
+          const checked = isDiscord ? discordStatus?.enabled ?? false : windowsKey ? integration?.enabled ?? false : taskbarActivity === true;
+          const restricted = isDiscord ? !discord : windowsKey ? !windows || (integration?.state === "unavailable" && !checked) : !localDesktop;
+          const loading = isDiscord ? !discordStatus : windowsKey ? !windowsStatus : taskbarActivity === null;
           const discordConnection = discordLoadError ? "unavailable" : discordStatus?.state ?? "loading";
+          const windowsState = windowsKey && (integration?.state ??
+            (windows && !windowsLoadError ? "loading" : "unavailable"));
+          const quickActionsError = windowsState === "registrationError" || windowsState === "removalError";
 
           return (
             <motion.div
@@ -219,7 +235,7 @@ export function DesktopExperiencePanel() {
                     {row.title}
                   </p>
                   <p className="mt-1 max-w-4xl text-xs leading-5 text-neutral-600">
-                    {restricted ? t(`settings.desktopOperationRestricted.${row.key}`) : row.description}
+                    {isDiscord && restricted ? t("settings.desktopOperationRestricted.discordRichPresence") : row.description}
                   </p>
                   {isDiscord && discord && (
                     <p role={discordStatus?.storageError || discordLoadError ? "alert" : "status"}
@@ -228,18 +244,29 @@ export function DesktopExperiencePanel() {
                       {discordStatus?.storageError && ` ${t("desktopExperience.discordStorageError")}`}
                     </p>
                   )}
+                  {windowsState && windowsState !== "disabled" && (
+                    <p role={quickActionsError || windowsState === "error" ? "alert" : "status"} className="mt-1 text-xs leading-5 text-neutral-400">
+                      {t(`desktopExperience.windowsState.${windowsState}`)}
+                      {quickActionsError && (
+                        <button type="button" className="ml-2 underline hover:text-white" disabled={savingKey !== null}
+                          onClick={() => void updatePreference("quickActions", checked)}>
+                          {t("desktopExperience.retryWindowsOperation")}
+                        </button>
+                      )}
+                    </p>
+                  )}
                 </div>
               </div>
 
               <div className="flex shrink-0 items-center gap-3">
                 <span className="hidden min-w-10 text-right text-[10px] font-medium uppercase tracking-[0.12em] text-neutral-600 sm:block">
-                  {checked
+                  {!loading && (checked
                     ? t("desktopExperience.enabled")
-                    : t("desktopExperience.disabled")}
+                    : t("desktopExperience.disabled"))}
                 </span>
                 <Switch
                   checked={checked}
-                  disabled={savingKey !== null || restricted || (isDiscord && !discordStatus)}
+                  disabled={savingKey !== null || restricted || loading}
                   label={t("desktopExperience.preferenceToggle", {
                     name: row.title,
                     state: checked
@@ -254,8 +281,7 @@ export function DesktopExperiencePanel() {
               </div>
             </motion.div>
           );
-        })
-      )}
+      })}
     </section>
   );
 }

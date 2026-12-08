@@ -87,24 +87,25 @@ contextBridge.exposeInMainWorld("contextforge", {
       return webFrame.getZoomFactor();
     }
   },
-  desktopPreferences: {
-    get: () =>
-      ipcRenderer.invoke("desktop-preferences:get"),
-    onChanged: (handler) => {
-      const listener = (_event, preferences) => handler(preferences);
-      ipcRenderer.on("desktop-preferences:changed", listener);
-
-      return () => {
-        ipcRenderer.removeListener("desktop-preferences:changed", listener);
-      };
-    }
-  },
+  ...(process.platform === "win32" && { windowsIntegrations: {
+    getStatus: () => invokeDesktop("desktop:windows-integrations-status"),
+    setEnabled: (key, enabled) => invokeDesktop("desktop:windows-integration-set", key, enabled),
+    refreshLanguage: () => invokeDesktop("desktop:windows-integrations-language"),
+    notify: kind => invokeDesktop("desktop:windows-notification", kind),
+    onStatus: handler => {
+      const listener = (_event, status) => handler(status);
+      ipcRenderer.on("desktop:windows-integrations-changed", listener);
+      return () => ipcRenderer.removeListener("desktop:windows-integrations-changed", listener);
+    },
+  } }),
 
   desktopNavigation: {
-    consume: () =>
-      ipcRenderer.invoke("desktop-navigation:consume"),
+    peek: () =>
+      ipcRenderer.invoke("desktop-navigation:peek"),
+    acknowledge: (id) =>
+      ipcRenderer.invoke("desktop-navigation:acknowledge", id),
     onRequest: (handler) => {
-      const listener = (_event, page) => handler(page);
+      const listener = (_event, request) => handler(request);
       ipcRenderer.on("desktop-navigation:request", listener);
 
       return () => {

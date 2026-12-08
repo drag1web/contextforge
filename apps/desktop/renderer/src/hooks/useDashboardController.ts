@@ -425,11 +425,6 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
     }
   }
 
-  async function handleDropProjectFolder(_file: File) {
-    setStatusMessage(desktopNotice("Для доступа на чтение выберите папку через «Добавить проект».", "Use Add project to grant folder READ access."));
-    return false;
-  }
-
   async function handleRescanProject(project: Project) {
     let completed = false;
     try {
@@ -1245,7 +1240,6 @@ export function useDashboardController(draftCallbacks: DraftSessionCallbacks = {
     handleSelectProject,
     handleRestoreProject,
     handleRevokeProjectTrust,
-    handleDropProjectFolder,
     handleRescanProject,
     handleGenerateAgentsPreview,
     handleOpenProjectContextFile,
