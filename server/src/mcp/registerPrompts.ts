@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 
 const workflowPromptSchema = {
   projectId: z.string().trim().regex(/^\d+$/, "projectId must be a positive integer"),
@@ -29,7 +30,7 @@ const workflowDefinitions = [
   },
 ] as const;
 
-export function registerContextForgePrompts(server: McpServer) {
+export function registerContextForgePrompts(server: McpServer, hasProjectRead?: (projectId: number) => Promise<boolean>) {
   for (const definition of workflowDefinitions) {
     server.registerPrompt(
       definition.name,
@@ -38,29 +39,36 @@ export function registerContextForgePrompts(server: McpServer) {
         description: `Prepare a safe ${definition.taskType} workflow using verified ContextForge context.`,
         argsSchema: workflowPromptSchema,
       },
-      ({ projectId, task }) => ({
-        description: definition.title,
-        messages: [
-          {
-            role: "user" as const,
-            content: {
-              type: "text" as const,
-              text: [
-                `Prepare this ${definition.taskType} task for ContextForge project ${projectId}:`,
-                task,
-                "",
-                "Workflow:",
-                `1. Call contextforge_get_project_overview with projectId=${projectId}.`,
-                "2. Read enabled Project Memory with contextforge_list_project_memory.",
-                "3. Look for a suitable saved Task Pack; create one only if write permission is enabled and the user explicitly confirms.",
-                "4. Stop and ask for the required decision if ContextForge returns clarification_required.",
-                "5. Do not edit code when selection is blocked, needs_review is unresolved, or safe authorization is absent.",
-                "6. Preserve ContextForge provenance and warnings; do not invent missing metadata.",
-              ].join("\n"),
+      async ({ projectId, task }) => {
+        const id = Number(projectId);
+        if (hasProjectRead && (!Number.isSafeInteger(id) || id <= 0 || !await hasProjectRead(id))) {
+          throw new McpError(ErrorCode.InvalidRequest, "MCP_PROJECT_NOT_FOUND: Desktop project READ is unavailable.");
+        }
+        return {
+          description: definition.title,
+          messages: [
+            {
+              role: "user" as const,
+              content: {
+                type: "text" as const,
+                text: [
+                  `Prepare this ${definition.taskType} task for ContextForge project ${projectId}:`,
+                  task,
+                  "",
+                  "Workflow:",
+                  `1. Call contextforge_get_project_overview with projectId=${projectId}.`,
+                  "2. Read enabled Project Memory with contextforge_list_project_memory.",
+                  hasProjectRead ? "3. Look for a suitable saved Task Pack."
+                    : "3. Look for a suitable saved Task Pack; create one only if write permission is enabled and the user explicitly confirms.",
+                  "4. Stop and ask for the required decision if ContextForge returns clarification_required.",
+                  "5. Do not edit code when selection is blocked, needs_review is unresolved, or safe authorization is absent.",
+                  "6. Preserve ContextForge provenance and warnings; do not invent missing metadata.",
+                ].join("\n"),
+              },
             },
-          },
-        ],
-      }),
+          ],
+        };
+      },
     );
   }
 }

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { z } from "zod";
 
 import type {
   ProjectRecord,
@@ -22,6 +23,15 @@ const MAX_MEMORY_CONTENT_CHARS = 12_000;
 const MAX_TASK_PROMPT_CHARS = 120_000;
 const MAX_RAW_TASK_CHARS = 12_000;
 const MAX_SANITIZED_ARRAY_ITEMS = 100;
+const memorySnapshot = z.object({ projectMemory: z.array(z.object({
+  id: z.number().int().positive(),
+  title: z.string().max(120),
+  content: z.string().max(1200),
+  category: z.enum(["architecture", "do_not_change", "style", "verification", "workflow", "custom"]),
+})).max(256) });
+
+export type McpReadStorage = Pick<StorageAdapter, "listProjects" | "getProjectById" |
+  "listProjectMemories" | "listTaskPacks" | "getTaskPackById" | "getTaskPackRevisionHistorySnapshot">;
 
 interface ResolvedTaskPackRead {
   taskPack: TaskPackRecord;
@@ -232,10 +242,11 @@ async function defaultTaskPackCreator(input: CreateTaskPackRequest) {
 
 export class ContextForgeMcpServices {
   constructor(
-    private readonly storage: StorageAdapter,
+    private readonly storage: McpReadStorage,
     private readonly permissions: ContextForgeMcpPermissions,
     private readonly createTaskPackUsingPipeline: TaskPackCreator =
       defaultTaskPackCreator,
+    private readonly desktopReadOnly = false,
   ) {}
 
   async listProjects(input: {
@@ -254,7 +265,7 @@ export class ContextForgeMcpServices {
       operation: "contextforge_list_projects",
       data: {
         projects: returned.map((project) =>
-          projectSummary(project, input.includeLocalPath === true),
+          projectSummary(project, !this.desktopReadOnly && input.includeLocalPath === true),
         ),
         returnedCount: returned.length,
         totalCount: projects.length,
@@ -287,7 +298,7 @@ export class ContextForgeMcpServices {
       projectId: project.id,
       data: {
         project: {
-          ...projectSummary(project, input.includeLocalPath === true),
+          ...projectSummary(project, !this.desktopReadOnly && input.includeLocalPath === true),
           ...(input.includeScripts === false
             ? {}
             : {
@@ -324,7 +335,7 @@ export class ContextForgeMcpServices {
     await this.requireProject(input.projectId);
     const limit = normalizeLimit(input.limit);
     const offset = normalizeOffset(input.offset);
-    const enabledOnly = input.enabledOnly !== false;
+    const enabledOnly = this.desktopReadOnly || input.enabledOnly !== false;
     const memories = (await this.storage.listProjectMemories(input.projectId))
       .filter((memory) => (enabledOnly ? memory.isEnabled : true))
       .filter((memory) =>
@@ -334,9 +345,9 @@ export class ContextForgeMcpServices {
       const content = truncateText(memory.content, MAX_MEMORY_CONTENT_CHARS);
       return {
         memoryId: memory.id,
-        title: memory.title,
+        title: this.desktopReadOnly ? sanitizeStoredValue(memory.title) : memory.title,
         category: memory.category,
-        content: content.value,
+        content: this.desktopReadOnly ? sanitizeStoredValue(content.value) : content.value,
         contentTruncated: content.truncated,
         enabled: memory.isEnabled,
         createdAt: memory.createdAt,
@@ -371,7 +382,7 @@ export class ContextForgeMcpServices {
     taskType?: string;
     targetTool?: string;
   }) {
-    if (input.projectId !== undefined) {
+    if (input.projectId !== undefined && !this.desktopReadOnly) {
       await this.requireProject(input.projectId);
     }
     const limit = normalizeLimit(input.limit);
@@ -509,6 +520,7 @@ export class ContextForgeMcpServices {
     const recipe = sanitizeStoredValue(taskPack.generationRecipe) as
       | Record<string, unknown>
       | null;
+    const storedMemory = memorySnapshot.safeParse(taskPack.generationRecipe);
 
     return createMcpSuccess({
       operation: "contextforge_explain_task_pack",
@@ -528,7 +540,7 @@ export class ContextForgeMcpServices {
           recipe?.acceptanceCriteria ?? "unavailable",
         generationDiagnostics:
           recipe?.generationDiagnostics ?? "unavailable",
-        usedProjectMemories: "unavailable",
+        usedProjectMemories: storedMemory.success ? storedMemory.data.projectMemory.map(note => sanitizeStoredValue(note)) : "unavailable",
         qualityStatus:
           (recipe?.selectorDiagnostics as { qualityStatus?: unknown } | undefined)
             ?.qualityStatus ?? "unavailable",
@@ -540,7 +552,7 @@ export class ContextForgeMcpServices {
         ...(recipe?.executionContract
           ? []
           : ["Execution contract metadata is unavailable for this Task Pack."]),
-        "Project Memory usage was not persisted for this Task Pack.",
+        ...(storedMemory.success ? [] : ["Project Memory usage was not persisted for this Task Pack."]),
         ...taskPackSafetyWarnings(taskPack.generationRecipe),
       ],
     });
@@ -549,7 +561,7 @@ export class ContextForgeMcpServices {
   async createTaskPack(
     input: CreateTaskPackRequest & { confirmCreate: true },
   ) {
-    if (!this.permissions.allowCreateTaskPacks) {
+    if (this.desktopReadOnly || !this.permissions.allowCreateTaskPacks) {
       throw new ContextForgeMcpError(
         "MCP_WRITE_DISABLED",
         "Task Pack creation is disabled. Enable it explicitly in ContextForge MCP settings or with CONTEXTFORGE_MCP_ALLOW_CREATE_TASK_PACKS=true.",
@@ -667,13 +679,14 @@ export class ContextForgeMcpServices {
     }
     const { aggregate } = snapshot;
     const { revision } = snapshot.revisions[index];
-    const project = await this.requireProject(aggregate.projectId);
+    const project = this.desktopReadOnly ? await this.storage.getProjectById(aggregate.projectId)
+      : await this.requireProject(aggregate.projectId);
     return {
       // Explicit whitelist; never return the snapshot, events or mutable drafts.
       taskPack: {
         id: aggregate.id,
         projectId: aggregate.projectId,
-        projectName: project.name,
+        ...(project && { projectName: project.name }),
         title: aggregate.title,
         rawTask: revision.rawTask,
         taskType: revision.taskType,

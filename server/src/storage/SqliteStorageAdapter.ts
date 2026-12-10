@@ -174,10 +174,12 @@ type ProjectMemoryRow = {
 const defaultReadinessReport = { score: 0, checks: [], issues: [] };
 const require = createRequire(import.meta.url);
 const localProfileMetadataKey = "desktop_unified_profile_id";
+const desktopOwnedMetadataKey = "desktop_owned_profile_v1";
 
 export interface SqliteStorageAdapterOptions {
   readonly migrationBackupDirectory?: string;
   readonly localProfile?: boolean;
+  readonly desktopProfile?: boolean;
   readonly createPreMigrationBackup?: (
     input: SqlitePreMigrationBackupInput,
   ) => SqlitePreMigrationBackupResult;
@@ -575,6 +577,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
       await this.setStorageMetadata(localProfileMetadataKey, this.localProfileIdentity);
     }
     await this.runMigrations();
+    if (this.options.desktopProfile) await this.setStorageMetadata(desktopOwnedMetadataKey, true);
 
     this.insertDefaultSetting("ollama_url", "http://localhost:11434");
     this.insertDefaultSetting("generation_mode", "template");
@@ -1445,10 +1448,12 @@ export class SqliteStorageAdapter implements StorageAdapter {
   @sqliteOperation
   async createTaskPackWithInitialRevision(
     input: CreateTaskPackWithInitialRevisionInput,
+    authorize?: () => void,
   ): Promise<TaskPackRecord> {
     const timestamp = nowIso();
     const content = input.revisionContent;
     const createdTaskPackId = await this.withTransaction(async () => {
+      authorize?.();
       await this.run(
         `INSERT INTO task_packs (
           project_id, title, raw_task, task_type, target_tool, generated_prompt,
@@ -1501,7 +1506,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
         verifyContentHash: true,
       });
       return taskPackId;
-    });
+    }, authorize);
 
     const row = await this.getOne<TaskPackRow>(
       `SELECT tp.*, p.name AS project_name
@@ -2553,6 +2558,11 @@ export class SqliteStorageAdapter implements StorageAdapter {
       if (bytes !== null) this.validateImage(bytes, true);
       const db = new this.sqlJs.Database(bytes);
       try {
+        if (bytes !== null && !this.options.desktopProfile && !this.options.localProfile &&
+            db.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_storage_metadata'").length &&
+            db.exec("SELECT 1 FROM app_storage_metadata WHERE key IN (?, ?)", [desktopOwnedMetadataKey, localProfileMetadataKey]).length) {
+          throw new SqliteStorageError("SQLITE_PROFILE_MISMATCH");
+        }
         if (bytes !== null && this.localProfileIdentity) {
           const profileValue = JSON.stringify(this.localProfileIdentity);
           try {
@@ -2719,12 +2729,14 @@ export class SqliteStorageAdapter implements StorageAdapter {
     );
   }
 
-  private async withTransaction<T>(work: () => Promise<T>): Promise<T> {
+  private async withTransaction<T>(work: () => Promise<T>, beforeCommit?: () => void): Promise<T> {
     const db = await this.getDatabase();
     db.run("BEGIN IMMEDIATE;");
     let result: T;
     try {
       result = await work();
+      // The guard and COMMIT run in the same turn, before publishing the image.
+      beforeCommit?.();
       db.run("COMMIT;");
     } catch (error) {
       try {

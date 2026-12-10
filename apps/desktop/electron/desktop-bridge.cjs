@@ -15,7 +15,7 @@ function checkAgentsMarkdown(markdown) {
 // Trusted host assembly. chooseRoot is main's native dialog, never a renderer callback.
 function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, githubAuth, openGitHubRepository, discordPresence, confirmDiscordPresence, chooseRoot, chooseProjectTrust, confirmProjectTrustRevocation,
   confirmTaskPack, chooseExport, chooseAgentsExport, chooseReportExport, confirmAgentsWrite, copyTaskPackText, protectedDirectories,
-  windowsIntegrations, refreshWindowsLanguage }) {
+  windowsIntegrations, refreshWindowsLanguage, mcpConfiguration, confirmMcpClient, confirmMcpTaskPack, copyMcpConfiguration }) {
   let selecting = false, restarting = null, taskDialog = false;
   let agentsPublication = null;
   let selectionGeneration = 0;
@@ -75,6 +75,72 @@ function registerDesktopBridge({ ipcMain, window, approvedUrl, backend, githubAu
     handle("desktop:windows-integrations-language", event =>
       refreshWindowsLanguage(() => trustedFrame(event, window, approvedUrl)));
     handle("desktop:windows-notification", (_event, kind) => windowsIntegrations.show(window, kind));
+  }
+  if (mcpConfiguration) {
+    let mcpDialog = false;
+    const status = async () => ({
+      ...await backend.mcpStatus(), configuration: mcpConfiguration(),
+    });
+    handle("desktop:mcp-status", status);
+    handle("desktop:mcp-self-test", async event => {
+      if (!mcpConfiguration().ready) throw new Error("desktop_mcp_unavailable");
+      const generation = backend.sessionGeneration();
+      await backend.mcpSelfTest();
+      verifySession(event, generation);
+    });
+    handle("desktop:mcp-set-enabled", async (_event, enabled) => {
+      if (typeof enabled !== "boolean") throw new Error("desktop_mcp_invalid");
+      await backend.setMcpEnabled(enabled);
+      return status();
+    });
+    handle("desktop:mcp-disconnect", async () => {
+      await backend.disconnectMcp();
+      return status();
+    });
+    handle("desktop:mcp-set-create", async (_event, enabled) => {
+      if (typeof enabled !== "boolean") throw new Error("desktop_mcp_invalid");
+      await backend.setMcpCreatePermission(enabled);
+      return status();
+    });
+    handle("desktop:mcp-review-create", async (event, language) => {
+      if (!["ru", "en"].includes(language) || mcpDialog || taskDialog) throw new Error("desktop_mcp_invalid");
+      mcpDialog = taskDialog = true;
+      try {
+        const generation = backend.sessionGeneration();
+        const accessEpoch = selectionGeneration;
+        const pending = await backend.pendingMcpCreate();
+        verifySession(event, generation);
+        if (!pending) return { kind: "unavailable" };
+        const accepted = await confirmMcpTaskPack(pending, language === "ru");
+        verifySession(event, generation);
+        const result = await backend.completeMcpCreate(pending.id, accepted);
+        verifySession(event, generation);
+        if (result?.kind === "review" && accessEpoch !== selectionGeneration) return { kind: "unavailable" };
+        return result;
+      } finally { mcpDialog = taskDialog = false; }
+    });
+    handle("desktop:mcp-review-client", async (event, language) => {
+      if (!["ru", "en"].includes(language) || mcpDialog) throw new Error("desktop_mcp_invalid");
+      mcpDialog = true;
+      try {
+        const generation = backend.sessionGeneration();
+        const pending = await backend.pendingMcpClient();
+        verifySession(event, generation);
+        if (pending && /^[a-f0-9]{32}$/u.test(pending.id) && /^\d{6}$/u.test(pending.code)) {
+          const allowed = await confirmMcpClient(pending.code, language === "ru");
+          verifySession(event, generation);
+          if (allowed) await backend.approveMcpClient(pending.id);
+          else await backend.rejectMcpClient(pending.id);
+        }
+        return status();
+      } finally { mcpDialog = false; }
+    });
+    handle("desktop:mcp-copy-config", (_event, kind) => {
+      const configuration = mcpConfiguration();
+      if (!configuration.ready || (kind !== "command" && kind !== "config")) return false;
+      copyMcpConfiguration(configuration[kind]);
+      return true;
+    });
   }
   handle("desktop:github-repository", async (event, input) => {
     if (!input || typeof input !== "object" || !validId(input.projectId) ||

@@ -1,6 +1,20 @@
 # ContextForge MCP Server
 
-ContextForge MCP is a local Model Context Protocol server that exposes verified ContextForge project records, enabled Project Memory, and saved Task Packs to coding clients such as Codex. It runs as a child process over stdio and uses the same storage and guarded Task Pack pipeline as the desktop backend.
+ContextForge MCP exposes verified project records, enabled Project Memory, and saved Task Packs to local MCP clients over stdio. ContextForge Desktop and the standalone legacy server have separate entrypoints and storage boundaries.
+
+## ContextForge Desktop
+
+Use the command or TOML snippet in **Integrations → Local MCP** after building the server. Keep Desktop open, enable Local MCP for the current Desktop session, start the configured MCP client, and review its request in Desktop. Compare the verification code printed by that client with the code in the native approval dialog. The code identifies the pending connection and does not authorize it.
+
+Desktop accepts one approved client at a time through its existing loopback listener. The stdio bridge never opens SQLite or starts a backend. Disconnect the client or turn Local MCP off to revoke that connection. Each Desktop restart starts with Local MCP disabled. Project metadata and enabled memory require current Desktop READ. Saved, reviewed Task Packs and their revisions keep their existing Desktop access rules.
+
+To create a Task Pack, separately enable **Create Task Packs** in Local MCP for the current Desktop session. The client must send `confirmCreate: true`, then the user must review and approve that specific request in the native dialog. An approved request uses the Desktop Task Pack pipeline. If automatic selection reports that review is required, Desktop opens Context Review and the tool returns `MCP_CONTEXT_REVIEW_REQUIRED`. The user can complete the review and save from Desktop while the authorization is still active.
+
+**Test connection** launches the configured stdio entrypoint and uses the MCP SDK to check initialization, read tool discovery, resource templates, and workflow prompts. The diagnostic connection has no project data access. It leaves the approved client connected and requires Local MCP to be enabled.
+
+## Standalone legacy server
+
+The remaining standalone commands and settings apply to legacy storage only. Desktop profiles require the Desktop MCP bridge.
 
 MCP is not **Run in Codex**. MCP lets a client discover and call ContextForge tools, resources, and prompts. It does not launch a Codex task, control the Codex App Server, edit source files, run shell commands, or mutate Git.
 
@@ -44,12 +58,12 @@ The MCP server is read-only by default:
 - absolute local project paths are omitted unless a supported operation explicitly requests one;
 - secret-like paths and credential-shaped fields are redacted.
 
-`contextforge_create_task_pack` is the only write operation. It writes a new Task Pack to ContextForge storage only when both conditions are true:
+`contextforge_create_task_pack` is the only write operation. The standalone server uses these conditions:
 
-1. `CONTEXTFORGE_MCP_ALLOW_CREATE_TASK_PACKS=true` or the matching desktop permission is enabled;
+1. `CONTEXTFORGE_MCP_ALLOW_CREATE_TASK_PACKS=true`;
 2. the individual tool call contains `confirmCreate: true`.
 
-Creation runs the same Task Pack pipeline as `POST /api/task-packs`. It preserves clarification, context selection, ownership, grounding, quality, and authorization guards. It does not write repository files, execute commands, or change Git.
+Standalone creation runs the same Task Pack pipeline as `POST /api/task-packs`. It preserves clarification, context selection, ownership, grounding, quality, and authorization guards. Both entrypoints write only to ContextForge storage. They do not write repository files, execute commands, or change Git.
 
 MCP audit events contain operation names, safe IDs, status, and timestamps. They do not contain the full task, generated prompt, snippets, secrets, or provider keys. Stdio reserves stdout for JSON-RPC; diagnostics and audit events use stderr.
 
@@ -93,19 +107,15 @@ npm run build
 npm run mcp:start
 ```
 
-The built entrypoint is:
+The standalone built entrypoint is:
 
 ```text
 server/dist/mcp/index.js
 ```
 
-The desktop Integrations workspace reports `Needs build` until this file exists.
+## Legacy Codex CLI setup
 
-## Codex CLI setup
-
-Build the server first, then use the command generated in **Integrations → Local MCP**. Its paths are derived from the current installation and quoted for the current platform.
-
-Generic form:
+Build the server first, then configure the legacy SQLite path explicitly:
 
 ```powershell
 codex mcp add contextforge --env STORAGE_DRIVER=sqlite --env "SQLITE_DB_PATH=<absolute-path-to-contextforge.sqlite>" -- node "<absolute-path-to-contextforge>/server/dist/mcp/index.js"
@@ -137,18 +147,6 @@ tool_timeout_sec = 120.0
 
 On Windows, TOML basic strings require escaped backslashes, for example `C:\\ContextForge\\server\\dist\\mcp\\index.js`. The generated desktop snippet applies the required escaping automatically.
 
-## Desktop controls
-
-Open **Integrations → Local MCP** to:
-
-- enable or disable the local server;
-- keep Task Pack creation disabled or explicitly opt in;
-- inspect built entrypoint and database readiness without displaying the database path as a status field;
-- copy the generated `codex mcp add` command or `config.toml` block;
-- run a real initialize/list-tools/list-resources/list-prompts handshake.
-
-The connection test starts a child process with a timeout and closes it in all success and failure paths. It never creates a Task Pack or changes global Codex configuration.
-
 ## MCP Inspector
 
 Build the server and run:
@@ -171,7 +169,7 @@ Start ContextForge once to initialize its normal database, or set `SQLITE_DB_PAT
 
 ### Server is disabled
 
-Enable it in **Integrations → Local MCP**, or set:
+Set the standalone environment override:
 
 ```text
 CONTEXTFORGE_MCP_ENABLED=true
@@ -181,7 +179,7 @@ An explicit environment value overrides the stored desktop setting.
 
 ### Task Pack creation is denied
 
-Enable **Create Task Packs** in the MCP permission panel or set:
+For standalone legacy storage, set:
 
 ```text
 CONTEXTFORGE_MCP_ALLOW_CREATE_TASK_PACKS=true
@@ -191,7 +189,7 @@ The client must still send `confirmCreate: true`. Blocked selection and required
 
 ### Windows paths contain spaces
 
-Use the generated command. If writing one manually, quote each path argument separately. In TOML, escape backslashes inside double-quoted strings.
+Quote each path argument separately. In TOML, escape backslashes inside double-quoted strings.
 
 ### Connection test times out
 

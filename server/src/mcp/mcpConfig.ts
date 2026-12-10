@@ -133,6 +133,13 @@ export function assertContextForgeMcpDatabaseAvailable() {
       "The configured ContextForge SQLite database does not exist. Start ContextForge once or set SQLITE_DB_PATH to the existing database.",
     );
   }
+  const directory = path.dirname(fs.realpathSync.native(config.sqliteDatabasePath));
+  if (/^contextforge-m3-profile-/iu.test(path.basename(directory)) ||
+      [".contextforge-unified-local-v1", ".contextforge-synthetic-storage", "mcp-desktop-v1.json"]
+        .some(marker => fs.existsSync(path.join(directory, marker)))) {
+    throw new ContextForgeMcpError("MCP_STORAGE_UNAVAILABLE",
+      "Desktop profiles require the ContextForge Desktop MCP bridge.");
+  }
 }
 
 export const contextForgeApplicationRoot = applicationRoot;

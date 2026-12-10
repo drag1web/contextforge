@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { config } from "../config/index.js";
+import { mcpVersion } from "./mcpVersion.js";
 
 export const CONTEXTFORGE_MCP_SERVER_NAME = "contextforge";
 
@@ -75,7 +75,7 @@ export function createMcpProvenance(
     ...ids,
     source,
     generatedAt: new Date().toISOString(),
-    contextForgeVersion: config.appVersion,
+    contextForgeVersion: process.env.APP_VERSION ?? mcpVersion,
   };
 }
 

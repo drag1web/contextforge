@@ -435,6 +435,34 @@ function createWindow() {
     window: win,
     approvedUrl: runtime.url.href,
     backend: runtime.backend,
+    mcpConfiguration: () => {
+      const entry = path.join(runtime.sourceDirectory, "server", "dist", "mcp", "desktopStdio.js");
+      const endpoint = path.join(runtime.storageDirectory, "mcp-desktop-v1.json");
+      const quote = value => "'" + value.replace(/'/g, "''") + "'";
+      const args = [entry, endpoint];
+      return {
+        ready: fs.existsSync(entry),
+        command: `codex mcp add contextforge -- node ${args.map(quote).join(" ")}`,
+        config: [
+          "[mcp_servers.contextforge]", 'command = "node"',
+          `args = ${JSON.stringify(args)}`, "startup_timeout_sec = 75.0",
+        ].join("\n"),
+      };
+    },
+    confirmMcpClient: async (code, ru) => {
+      const { response } = await dialog.showMessageBox(win, {
+        type: "question",
+        title: ru ? "Подключение Local MCP" : "Local MCP connection",
+        message: ru ? `Разрешить клиенту с кодом ${code} подключение?` : `Allow the client showing code ${code} to connect?`,
+        detail: ru
+          ? "Сверьте код с кодом в журнале клиента. Клиент сможет читать сохранённые пакеты задач, метаданные и активные заметки проектов с доступом READ. Подключение можно отключить в ContextForge."
+          : "Match this code with the client's output. The client can read saved Task Packs and read-enabled projects' metadata and active notes. You can disconnect it in ContextForge.",
+        buttons: ru ? ["Отклонить", "Разрешить"] : ["Deny", "Allow"],
+        defaultId: 0, cancelId: 0, noLink: true,
+      });
+      return response === 1;
+    },
+    copyMcpConfiguration: text => clipboard.writeText(text),
     githubAuth,
     discordPresence,
     windowsIntegrations,
@@ -497,6 +525,34 @@ function createWindow() {
         noLink: true,
       });
       return response === 1;
+    },
+    confirmMcpTaskPack: async ({ projectName, operation, digest }, ru) => {
+      const { authoring, rawTask, selectedFilePaths, clarifications } = operation;
+      const label = (ruText, enText, value) => (ru ? ruText : enText) + "\n" + value;
+      const result = await dialog.showMessageBox(win, {
+        type: "question",
+        title: ru ? "Запрос Local MCP" : "Local MCP request",
+        message: ru ? "Разрешить создание Task Pack для «" + projectName + "»?" : "Allow Task Pack creation for “" + projectName + "”?",
+        detail: [
+          label("Задача от подключённого клиента", "Task from the connected client", rawTask),
+          label("Агент и тип задачи", "Agent and task type", authoring.targetTool + " / " + authoring.taskType),
+          authoring.templateId && label("Шаблон", "Template", authoring.templateId),
+          authoring.ruleProfileId && label("Профиль правил", "Rule profile", authoring.ruleProfileId),
+          authoring.enabledRuleIds.length > 0 && label("Правила каталога", "Catalog rules", authoring.enabledRuleIds.join(", ")),
+          authoring.customRules.length > 0 && label("Дополнительные правила", "Additional rules", authoring.customRules.join("\n")),
+          authoring.acceptanceCriteriaPresetId && label("Набор критериев", "Criteria preset", authoring.acceptanceCriteriaPresetId),
+          authoring.acceptanceCriteria.length > 0 && label("Критерии приёмки", "Acceptance criteria", authoring.acceptanceCriteria.join("\n")),
+          clarifications.length > 0 && label("Уточнения", "Clarifications", clarifications.map(x => x.question + "\n" + x.answer).join("\n")),
+          selectedFilePaths?.length ? label("Выбранные файлы", "Selected files", selectedFilePaths.join("\n"))
+            : (ru ? "Автоматический подбор с проверкой контекста при необходимости." : "Automatic selection with Context Review if required."),
+          ru ? "Разрешение действует один раз. Файлы проекта останутся без изменений."
+            : "This approval applies once. Project files stay unchanged.",
+          "SHA-256: " + digest,
+        ].filter(Boolean).join("\n\n"),
+        buttons: ru ? ["Отмена", "Разрешить один раз"] : ["Cancel", "Allow once"],
+        defaultId: 0, cancelId: 0, noLink: true,
+      });
+      return result.response === 1;
     },
     confirmTaskPack: async (draft, ru) => {
       const result = await dialog.showMessageBox(win, {

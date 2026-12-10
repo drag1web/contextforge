@@ -29,6 +29,9 @@ import sourceFs, { createProjectAccess, ProjectAccessError, snapshotFiles, sourc
 import type { DesktopGitResult } from "./gitReadService.js";
 import { createDesktopGitHubRepositories } from "./githubRepositories.js";
 import { createDesktopGitHubIssues } from "./githubIssues.js";
+import { createDesktopMcp } from "./desktopMcp.js";
+import { createDesktopMcpTaskPacks } from "./desktopMcpTaskPacks.js";
+import { ContextForgeMcpError } from "../mcp/mcpErrors.js";
 
 const denied = () => ({ ok: false, code: "desktop_access_denied", message: "Project READ access is unavailable" });
 const unavailable = () => ({ ok: false, code: "desktop_operation_denied", message: "Operation unavailable in the READ development session" });
@@ -153,7 +156,9 @@ export async function startOwnedServer(init: { credential: string; instance: str
     throw new SqliteStorageError("SQLITE_UNSAFE_PATH");
   }
   const storageDirectory = path.dirname(init.databasePath);
-  const db = new SqliteStorageAdapter(init.databasePath, { migrationBackupDirectory: storageDirectory, localProfile: init.localProfile });
+  const db = new SqliteStorageAdapter(init.databasePath, {
+    migrationBackupDirectory: storageDirectory, localProfile: init.localProfile, desktopProfile: true,
+  });
   const access = createProjectAccess();
   const projects = new Map<number, SessionProject>();
   const durableIds = new Map<number, number>();
@@ -162,7 +167,8 @@ export async function startOwnedServer(init: { credential: string; instance: str
   const taskPacks = createLocalTaskPacks(db, access, key => {
     const project = projects.get(key), storageId = durableIds.get(key);
     return project && storageId !== undefined ? { name: project.name, localPath: project.localPath, storageId } : undefined;
-  }, Date.now, taskAnalysis.selection, readProjectMemory);
+  }, (input, authorize) => db.createTaskPackWithInitialRevision(input, authorize),
+  Date.now, taskAnalysis.selection, readProjectMemory);
   const agentsDocument = createLocalAgentsDocument(access, key => {
     const project = projects.get(key), storageId = durableIds.get(key);
     return project && storageId !== undefined ? { name: project.name, localPath: project.localPath, storageId } : undefined;
@@ -501,16 +507,17 @@ export async function startOwnedServer(init: { credential: string; instance: str
     res.json({ ok: true, taskPacks: local.map(pack => ({ ...pack, generationRecipe: null })) });
   });
   const historyRouter = express.Router();
+  const reviewedHistory = (packId: number) => runSqliteOperation(db, async () => {
+    const pack = await db.getTaskPackCurrentRecordById(packId);
+    if (!pack || !isLocalTaskPack(pack)) return null;
+    const snapshot = await db.getTaskPackRevisionHistorySnapshot(packId);
+    if (!snapshot || snapshot.revisions.length > 128 || !snapshot.revisions.every(item => isReviewedRevision(item.revision))) {
+      throw new Error("desktop_revision_history_invalid");
+    }
+    return snapshot;
+  });
   registerTaskPackRevisionHistoryRoutes(historyRouter, createTaskPackRevisionHistoryApplicationService({
-    getTaskPackRevisionHistorySnapshot: packId => runSqliteOperation(db, async () => {
-      const pack = await db.getTaskPackCurrentRecordById(packId);
-      if (!pack || !isLocalTaskPack(pack)) return null;
-      const snapshot = await db.getTaskPackRevisionHistorySnapshot(packId);
-      if (!snapshot || snapshot.revisions.length > 128 || !snapshot.revisions.every(item => isReviewedRevision(item.revision))) {
-        throw new Error("desktop_revision_history_invalid");
-      }
-      return snapshot;
-    }),
+    getTaskPackRevisionHistorySnapshot: reviewedHistory,
   }));
   const workflow = createTaskPackApplicationService(db);
   async function isReviewedPack(id: number) {
@@ -766,8 +773,54 @@ export async function startOwnedServer(init: { credential: string; instance: str
   server.headersTimeout = 5_000;
   const address = server.address();
   if (!address || typeof address === "string" || address.address !== "127.0.0.1") throw new Error("desktop_listen_invalid");
+  async function mcpActiveProject(storageId: number) {
+    for (const [sessionId, persistedId] of durableIds) {
+      if (persistedId !== storageId) continue;
+      const selected = projects.get(sessionId);
+      if (selected && await access.isApproved(selected.localPath) && projects.get(sessionId) === selected &&
+          durableIds.get(sessionId) === storageId) return selected;
+    }
+    return null;
+  }
+  async function mcpProject(storageId: number) {
+    const project = await mcpActiveProject(storageId);
+    return project && { ...project, id: storageId };
+  }
+  const mcp = await createDesktopMcp({
+    server, directory: storageDirectory, port: address.port,
+    accessEpoch: () => changingTrust ? null : generation,
+    taskPacks: createDesktopMcpTaskPacks(taskPacks, taskAnalysis, async storageId => {
+      const project = await mcpActiveProject(storageId);
+      return project && { id: project.id, name: project.name, localPath: project.localPath };
+    }, readProjectMemory),
+    storage: {
+      async listProjects() {
+        const active = await activeProjects();
+        return active.flatMap(project => {
+          const storageId = durableIds.get(project.id);
+          return storageId === undefined ? [] : [{ ...project, id: storageId }];
+        });
+      },
+      getProjectById: mcpProject,
+      async listProjectMemories(storageId) {
+        const before = generation;
+        if (await mcpProject(storageId)) {
+          const notes = await db.listProjectMemories(storageId);
+          if (before === generation && await mcpProject(storageId)) return notes;
+        }
+        throw new ContextForgeMcpError("MCP_PROJECT_NOT_FOUND", "Desktop project READ is unavailable.");
+      },
+      listTaskPacks: async () => (await db.listTaskPackCurrentRecords()).filter(isLocalTaskPack),
+      async getTaskPackById(packId) {
+        const pack = await db.getTaskPackCurrentRecordById(packId);
+        return pack && isLocalTaskPack(pack) ? pack : null;
+      },
+      getTaskPackRevisionHistorySnapshot: reviewedHistory,
+    },
+  });
   async function close() {
     session.revoke(); revoke();
+    await mcp.close();
     server.closeAllConnections();
     try { await new Promise<void>(resolve => server.close(() => resolve())); }
     finally { await db.close(); }
@@ -778,6 +831,6 @@ export async function startOwnedServer(init: { credential: string; instance: str
     githubIssues: createDesktopGitHubIssues(githubRepositories),
     projectName: async (reference: string) => registrationOf(reference, await db.listRegisteredProjects()).name.slice(0, 128),
     projectExportRoots: async () => [...new Set([...(await db.listRegisteredProjects()).map(row => row.localPath), ...access.roots()])],
-    revoke, close, taskPacks, taskAnalysis, agentsDocument });
+    revoke, close, taskPacks, taskAnalysis, agentsDocument, mcp });
 }
 

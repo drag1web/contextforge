@@ -61,6 +61,25 @@ process.on("message", async (message: unknown) => {
         else if (input.type === "retire-legacy-github-credential") await server.retireLegacyGitHubCredential();
         else if (input.type === "github-repository") value = await server.githubRepository(input.payload);
         else if (input.type === "github-issues") value = await server.githubIssues(input.payload);
+        else if (input.type === "mcp-status") value = server.mcp.status();
+        else if (input.type === "mcp-self-test") value = await server.mcp.selfTest();
+        else if (input.type === "mcp-enable" && typeof input.enabled === "boolean") value = server.mcp.setEnabled(input.enabled);
+        else if (input.type === "mcp-disconnect") value = server.mcp.disconnect();
+        else if (input.type === "mcp-pending") value = server.mcp.pendingClient();
+        else if (input.type === "mcp-create-permission" && typeof input.enabled === "boolean") {
+          value = server.mcp.setAllowCreate(input.enabled);
+        }
+        else if (input.type === "mcp-create-pending") value = server.mcp.pendingCreate();
+        else if (input.type === "mcp-create-complete" && typeof input.createId === "string" &&
+            /^[a-f0-9]{32}$/u.test(input.createId) && typeof input.accepted === "boolean") {
+          value = await server.mcp.completeCreate(input.createId, input.accepted);
+        }
+        else if (typeof input.peerId === "string" && /^[a-f0-9]{32}$/u.test(input.peerId) && input.type === "mcp-approve") {
+          value = await server.mcp.approve(input.peerId);
+        }
+        else if (typeof input.peerId === "string" && /^[a-f0-9]{32}$/u.test(input.peerId) && input.type === "mcp-reject") {
+          value = server.mcp.reject(input.peerId);
+        }
         else if (input.type === "task-pack-understand") value = await server.taskAnalysis.understand(input.payload, signal);
         else if (input.type === "task-pack-preview") value = await server.taskAnalysis.composer(input.payload, signal);
         else if (input.type === "task-pack-candidates") value = await server.taskPacks.candidates(input.payload);

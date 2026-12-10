@@ -34,7 +34,7 @@ function registerSafeTool<Args extends z.ZodRawShape>(
     inputSchema: Args;
     annotations: typeof readOnlyAnnotations;
   },
-  handler: (args: z.infer<z.ZodObject<Args>>) => Promise<unknown>,
+  handler: (args: z.infer<z.ZodObject<Args>>, signal: AbortSignal) => Promise<unknown>,
 ) {
   server.registerTool(
     name,
@@ -42,10 +42,10 @@ function registerSafeTool<Args extends z.ZodRawShape>(
       ...config,
       outputSchema: mcpResultEnvelopeSchema,
     } as never,
-    (async (args: unknown) => {
+    (async (args: unknown, extra: { signal: AbortSignal }) => {
       audit.record("tool_called", { tool: name });
       try {
-        const envelope = await handler(args as z.infer<z.ZodObject<Args>>);
+        const envelope = await handler(args as z.infer<z.ZodObject<Args>>, extra.signal);
         audit.record("tool_succeeded", { tool: name });
         return toMcpToolResult(envelope as never);
       } catch (error) {
@@ -62,10 +62,28 @@ function registerSafeTool<Args extends z.ZodRawShape>(
   );
 }
 
+export interface DesktopMcpCreateInput {
+  projectId: number;
+  rawTask: string;
+  taskType: string;
+  targetTool: string;
+  selectedFilePaths?: string[];
+  clarifications?: z.infer<typeof taskClarificationsSchema>;
+  templateId?: string;
+  ruleProfileId?: string;
+  enabledRuleIds?: string[];
+  customRules?: string[];
+  acceptanceCriteriaPresetId?: string;
+  acceptanceCriteria?: string[];
+  confirmCreate: boolean;
+}
+
 export function registerContextForgeTools(input: {
   server: McpServer;
   services: ContextForgeMcpServices;
   audit: ContextForgeMcpAuditLogger;
+  readOnly?: boolean;
+  desktopCreate?: (args: DesktopMcpCreateInput, signal: AbortSignal) => Promise<unknown>;
 }) {
   const { server, services, audit } = input;
 
@@ -175,14 +193,15 @@ export function registerContextForgeTools(input: {
     (args) => services.getTaskPack(args),
   );
 
-  registerSafeTool(
+  if (!input.readOnly || input.desktopCreate) registerSafeTool(
     server,
     audit,
     "contextforge_create_task_pack",
     {
       title: "Create Task Pack",
-      description:
-        "Run the existing ContextForge Task Pack pipeline. Requires write opt-in and confirmCreate=true; never edits project files.",
+      description: input.desktopCreate
+        ? "Create a local Task Pack through Desktop. Requires separate opt-in, confirmCreate=true, and native approval. If Desktop requires Context Review, continue there. With selectedFilePaths use the manual workflow. Never edits project files."
+        : "Run the existing ContextForge Task Pack pipeline. Requires write opt-in and confirmCreate=true; never edits project files.",
       inputSchema: {
         projectId: z.number().int().positive(),
         rawTask: z.string().trim().min(3).max(6_000),
@@ -220,7 +239,8 @@ export function registerContextForgeTools(input: {
       },
       annotations: createAnnotations,
     },
-    async (args) => {
+    async (args, signal) => {
+      if (input.desktopCreate) return input.desktopCreate(args, signal);
       const result = await services.createTaskPack(args as never);
       audit.record("task_pack_created", {
         projectId: args.projectId,
@@ -248,5 +268,5 @@ export function registerContextForgeTools(input: {
     (args) => services.explainTaskPack(args),
   );
 
-  audit.record("tools_listed", { count: 7 });
+  audit.record("tools_listed", { count: input.readOnly && !input.desktopCreate ? 6 : 7 });
 }

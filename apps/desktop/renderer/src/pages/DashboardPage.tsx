@@ -83,7 +83,8 @@ import {
   buildContextComposerReviewedSelection,
   taskContextDraftsMatch,
 } from "../utils/contextComposerReviewedDraft";
-import { canOrdinaryGenerateTaskPackDraft, taskPackDraftSessionKey } from "../utils/taskPackDraftSession";
+import { canOrdinaryGenerateTaskPackDraft, createTransientTaskPackDraftSession, taskPackDraftSessionKey } from "../utils/taskPackDraftSession";
+import type { DesktopMcpContextReview } from "../types/desktopMcp";
 import {
   getWorkspaceDensityPadding,
   resolveWorkspaceDensity,
@@ -451,6 +452,15 @@ export function DashboardPage() {
     openTaskPackBuilderLocation(draft);
     return true;
   }, [dashboard.handleCreateTaskPackDraftFromIssue, appSettings, openTaskPackBuilderLocation]);
+
+  const handleOpenMcpContextReview = useCallback(({ draft, preview }: DesktopMcpContextReview) => {
+    const session = createTransientTaskPackDraftSession(crypto.randomUUID(), draft);
+    dashboard.setTaskPackDraftSession(session);
+    dashboard.setContextComposerPreview(preview);
+    updateContextDiffSession(session.sessionId, preview);
+    setPageDirection(1);
+    navigateToLocation({ page: "integrations", surface: "context-composer", session, preview });
+  }, [dashboard.setTaskPackDraftSession, dashboard.setContextComposerPreview, navigateToLocation, updateContextDiffSession]);
 
   const handleOpenTaskContextComposerWithNavigation = useCallback(async () => {
     const session = dashboard.taskPackDraftSession;
@@ -1524,6 +1534,8 @@ export function DashboardPage() {
           onOpenGitHub={() => handleNavigate("github")}
           onOpenSettings={() => handleNavigate("settings")}
           onOpenAccountSync={() => handleNavigate("accountSync")}
+          onMcpContextReview={handleOpenMcpContextReview}
+          onMcpTaskPackSaved={() => void dashboard.refreshLocalPacks()}
         />
       );
     }
@@ -1559,6 +1571,7 @@ export function DashboardPage() {
     handleCreateTaskPackFromContext,
     handleExternalTaskPackCreatedWithNavigation,
     handleImportGitHubIssue,
+    handleOpenMcpContextReview,
     handleNavigate,
     handleOpenProjectDetails,
     handleOpenTaskContextComposerWithNavigation,

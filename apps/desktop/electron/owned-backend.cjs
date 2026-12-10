@@ -123,7 +123,7 @@ class OwnedBackend {
       return epoch === this.#epoch && this.#state === "ready" ? reply : errorReply("desktop_disconnected");
     } catch { return errorReply("desktop_transport_failed"); }
   }
-  async #control(type, args = {}) {
+  async #control(type, args = {}, timeoutMs = 7000) {
     if (this.#state !== "ready" || !this.#child || this.#pending.size >= 32) throw new Error("desktop_disconnected");
     const child = this.#child, requestId = random();
     return new Promise((resolve, reject) => {
@@ -133,7 +133,7 @@ class OwnedBackend {
           if (child.connected) child.send({ type: "cancel-analysis", requestId }, () => {});
           reject(new Error("task_pack_timeout"));
         } else reject(new Error("desktop_control_timeout"));
-      }, 7000);
+      }, timeoutMs);
       this.#pending.set(requestId, (error, value) => {
         clearTimeout(timer);
         if (this.#child !== child || this.#state !== "ready") reject(new Error("desktop_disconnected"));
@@ -151,6 +151,16 @@ class OwnedBackend {
   retireLegacyGitHubCredential() { return this.#control("retire-legacy-github-credential"); }
   githubRepository(payload) { return this.#control("github-repository", { payload }); }
   githubIssues(payload) { return this.#control("github-issues", { payload }); }
+  mcpStatus() { return this.#control("mcp-status"); }
+  mcpSelfTest() { return this.#control("mcp-self-test", {}, 12000); }
+  setMcpEnabled(enabled) { return this.#control("mcp-enable", { enabled }); }
+  disconnectMcp() { return this.#control("mcp-disconnect"); }
+  pendingMcpClient() { return this.#control("mcp-pending"); }
+  setMcpCreatePermission(enabled) { return this.#control("mcp-create-permission", { enabled }); }
+  pendingMcpCreate() { return this.#control("mcp-create-pending"); }
+  completeMcpCreate(createId, accepted) { return this.#control("mcp-create-complete", { createId, accepted }, 45000); }
+  approveMcpClient(peerId) { return this.#control("mcp-approve", { peerId }); }
+  rejectMcpClient(peerId) { return this.#control("mcp-reject", { peerId }); }
   diagnosticsFromHost() { return this.#control("diagnostics"); }
   sessionGeneration() {
     if (this.#state !== "ready") throw new Error("desktop_disconnected");

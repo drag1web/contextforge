@@ -80,6 +80,16 @@ contextBridge.exposeInMainWorld("contextforge", {
       return () => ipcRenderer.removeListener("desktop:state", handler);
     }
   },
+  desktopMcp: {
+    status: () => invokeDesktop("desktop:mcp-status"),
+    selfTest: () => invokeDesktop("desktop:mcp-self-test"),
+    setEnabled: enabled => invokeDesktop("desktop:mcp-set-enabled", enabled),
+    disconnect: () => invokeDesktop("desktop:mcp-disconnect"),
+    reviewClient: language => invokeDesktop("desktop:mcp-review-client", language),
+    setCreateAllowed: enabled => invokeDesktop("desktop:mcp-set-create", enabled),
+    reviewCreate: language => invokeDesktop("desktop:mcp-review-create", language),
+    copyConfiguration: kind => invokeDesktop("desktop:mcp-copy-config", kind),
+  },
   workspaceZoom: {
     getFactor: () => webFrame.getZoomFactor(),
     setFactor: (factor) => {

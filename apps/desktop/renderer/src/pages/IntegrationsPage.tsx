@@ -46,6 +46,7 @@ import {
 } from "../components/ai/aiToolOptions";
 import { WorkspacePageHeader } from "../components/layout/WorkspacePageHeader";
 import { McpIntegrationPanel } from "../components/integrations/McpIntegrationPanel";
+import type { DesktopMcpContextReview } from "../types/desktopMcp";
 import { Button } from "../components/ui/Button";
 import { CustomSelect, type SelectOption } from "../components/ui/CustomSelect";
 import { HorizontalSlidingSelector } from "../components/ui/SlidingSelectors";
@@ -598,10 +599,14 @@ export function IntegrationsPage({
   onOpenGitHub,
   onOpenSettings,
   onOpenAccountSync,
+  onMcpContextReview,
+  onMcpTaskPackSaved,
 }: {
   onOpenGitHub?: () => void;
   onOpenSettings?: () => void;
   onOpenAccountSync?: () => void;
+  onMcpContextReview: (review: DesktopMcpContextReview) => void;
+  onMcpTaskPackSaved: () => void;
 }) {
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState<IntegrationTab>("overview");
@@ -970,7 +975,7 @@ export function IntegrationsPage({
         headingLevel={1}
       />
 
-      {error ? (
+      {error && activeTab !== "mcp" ? (
         <motion.div
           initial={{ opacity: 0, y: -6 }}
           animate={{ opacity: 1, y: 0 }}
@@ -1478,7 +1483,7 @@ export function IntegrationsPage({
             </div>
           ) : null}
 
-          {activeTab === "mcp" ? <McpIntegrationPanel /> : null}
+          {activeTab === "mcp" ? <McpIntegrationPanel onContextReview={onMcpContextReview} onTaskPackSaved={onMcpTaskPackSaved} /> : null}
 
           {activeTab === "security" ? (
             <div className="space-y-5">

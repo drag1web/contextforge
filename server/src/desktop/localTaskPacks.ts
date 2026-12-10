@@ -5,7 +5,7 @@ import { desktopAdditionalRuleLimit, instructionKey } from "../../../packages/sh
 import { isTemplateCompatible } from "../../../packages/shared/src/templateCompatibility.mjs";
 import { isSecretLikePath } from "../selection/safetyPolicy.js";
 import { containsSensitiveTaskText, desktopGitHubIssueSource } from "../taskPacks/desktopGitHubIssueSource.js";
-import type { ProjectMemoryRecord, ProjectRecord, StorageAdapter, TaskPackRecord } from "../storage/types.js";
+import type { CreateTaskPackWithInitialRevisionInput, ProjectMemoryRecord, ProjectRecord, StorageAdapter, TaskPackRecord } from "../storage/types.js";
 import { buildTaskPackRulesTemplatePromptFromCatalog, composeRulesAndTemplatesCatalog } from "../rules/rulesService.js";
 import type { DesktopIntelligentSelection } from "./taskPackAnalysis.js";
 import sourceFs, { isProtectedProjectPath, ProjectAccessError, taskPackSnapshot, type createProjectAccess } from "./projectAccess.js";
@@ -215,6 +215,7 @@ export function createLocalTaskPacks(
   storage: StorageAdapter,
   access: ReturnType<typeof createProjectAccess>,
   activeProject: (id: number) => ActiveProject | undefined,
+  publish: (input: CreateTaskPackWithInitialRevisionInput, authorize: () => void) => Promise<TaskPackRecord>,
   now = Date.now,
   intelligentSelection?: DesktopIntelligentSelection,
   readProjectMemory?: ReadProjectMemory,
@@ -404,12 +405,13 @@ export function createLocalTaskPacks(
       expiresAt: revision.expiresAt, projectName: "", sources: [], bytes: 0, revision: true,
     } : summary(validDraft(draftId));
   }
-  async function save(raw: unknown) {
+  async function save(raw: unknown, assertAuthorized?: () => void) {
     const input = parse(saveInput, raw);
     return exclusive(async () => {
       expire();
       const revision = revisions.get(input.draftId);
       if (revision) {
+        if (assertAuthorized) unavailable("task_pack_invalid");
         if (revision.documentSha256 !== input.documentSha256) unavailable("task_pack_stale");
         const current = await saved({ packId: revision.packId });
         const base = await storage.getTaskPackRevisionById(revision.packId, revision.baseRevisionId);
@@ -451,13 +453,21 @@ export function createLocalTaskPacks(
       if (draft.previewId && (!("seal" in snapshot) || snapshot.seal !== draft.contextSeal)) unavailable("task_pack_stale");
       if (draft !== validDraft(input.draftId) || snapshot.grant !== draft.grant ||
           JSON.stringify(snapshot.sources) !== JSON.stringify(draft.sources)) unavailable("task_pack_stale");
+      const authorize = () => {
+        assertAuthorized?.();
+        if ("assertCurrent" in snapshot) snapshot.assertCurrent();
+      };
+      authorize();
       drafts.delete(draft.draftId);
-      if (existing) return { id: existing.id, title: existing.title, alreadySaved: true };
+      if (existing) {
+        if ("finishMcpReview" in snapshot) snapshot.finishMcpReview();
+        return { id: existing.id, title: existing.title, alreadySaved: true };
+      }
       const recipe = { ...draft.recipe, ...(draft.contextSeal ? { contextSeal: draft.contextSeal, contextMode: "intelligent" } : {}),
         format: packFormat, documentSha256: draft.documentSha256, sources: publicSources(draft.sources),
         ...issueRecipe({ desktopGitHubIssue: draft.githubIssue }),
-        ...(draft.projectMemory.length && { projectMemory: draft.projectMemory }) };
-      const pack = await storage.createTaskPackWithInitialRevision({
+        projectMemory: draft.projectMemory };
+      const pack = await publish({
         projectId: draft.storageId, title: draft.title, generatedAt: new Date(now()).toISOString(),
         compatibilityGenerationRecipe: recipe,
         revisionContent: {
@@ -466,7 +476,12 @@ export function createLocalTaskPacks(
           generationMessage: null, generationUsedFallback: false, generationDurationMs: null,
           generationRecipe: recipe, diagnostics: null, groundedContextSnapshot: null, freshnessBasis: null,
         },
-      }).catch(() => unavailable("task_pack_save_failed"));
+      }, authorize).catch(error => {
+        authorize();
+        if (error instanceof LocalTaskPackError) throw error;
+        return unavailable("task_pack_save_failed");
+      });
+      if ("finishMcpReview" in snapshot) snapshot.finishMcpReview();
       return { id: pack.id, title: pack.title, alreadySaved: false };
     });
   }

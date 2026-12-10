@@ -46,6 +46,7 @@ export function createDesktopTaskPackAnalysis(
   const previews = new Map<number, {
     id: string; seal: string; expires: number; description: string; taskType: string; targetTool: string; preferences: string;
     preview: Awaited<ReturnType<typeof buildContextComposerPreview>>; digests: ReturnType<typeof acquiredSourceDigests>;
+    authorize?: () => void;
   }>();
   let pending = false;
   function project(projectId: number) {
@@ -177,6 +178,12 @@ export function createDesktopTaskPackAnalysis(
     if (!receipt || receipt.id !== previewId || receipt.expires <= Date.now() || receipt.description !== description ||
         receipt.taskType !== taskType || receipt.targetTool !== targetTool ||
         !["v2_ready", "v2_review_required"].includes(receipt.preview.contextEngine?.status ?? "")) return deny();
+    const assertCurrent = () => {
+      if (previews.get(projectId) !== receipt || receipt.expires <= Date.now()) deny();
+      try { receipt.authorize?.(); }
+      catch { deny(); }
+    };
+    assertCurrent();
     const settings = await readSettings();
     if (receipt.preferences !== preferenceIdentity(settings) ||
         paths.length > getSelectionLimit(settings, receipt.preview.task.effectiveTaskArea)) return deny();
@@ -198,15 +205,22 @@ export function createDesktopTaskPackAnalysis(
         sources.push({ ...file, sha256, text: excerpt, excerpt: excerpt !== text });
       }
       if (receipt.preferences !== preferenceIdentity(await readSettings())) return deny();
+      assertCurrent();
       const references = receipt.preview.selectedFiles.filter(file => paths.includes(file.path)).map(({ path, reason, usage }) => ({ path, reason, usage }));
       return { grant: snapshot.grant, sources, references, warnings: receipt.preview.selectionQuality.warnings,
         limitations: [...receipt.preview.selectionQuality.blockingReasons, ...(receipt.preview.contextEngine?.limitations ?? [])],
         clarifications: receipt.preview.task.clarifications,
-        engine: receipt.preview.contextEngine!.status, seal: receipt.seal };
+        engine: receipt.preview.contextEngine!.status, seal: receipt.seal, assertCurrent,
+        finishMcpReview: () => { if (receipt.authorize && previews.get(projectId) === receipt) previews.delete(projectId); } };
     }, undefined, true);
   }
   return { understand: (raw: unknown, signal?: AbortSignal) => analyze(raw, false, signal),
     composer: (raw: unknown, signal?: AbortSignal) => analyze(raw, true, signal), selection,
+    bindMcpReview(projectId: number, previewId: string, authorize: () => void) {
+      const receipt = previews.get(projectId);
+      if (!receipt || receipt.id !== previewId || receipt.authorize) return deny();
+      receipt.authorize = authorize;
+    },
     clear: () => { receipts.clear(); previews.clear(); } };
 }
 
